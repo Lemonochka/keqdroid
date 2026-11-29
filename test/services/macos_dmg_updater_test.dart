@@ -159,7 +159,7 @@ void main() {
 
         expect(applied, isTrue);
         expect(exitCodes, [0]);
-        expect(dmgFile.existsSync(), isFalse);
+        expect(dmgFile.existsSync(), isTrue);
 
         // Verify silent mount flags and order of operations.
         expect(
@@ -186,11 +186,11 @@ void main() {
         expect(beforeRestartIdx, greaterThan(detachIdx));
         expect(detachedIdx, greaterThan(beforeRestartIdx));
 
-        // Detached script receives [script, pid, stagedApp, targetApp].
         final scriptArgs = detachedArgs.single;
         expect(scriptArgs[1], '42424');
         expect(p.dirname(scriptArgs[2]), installRoot.path);
         expect(scriptArgs[3], installedApp.path);
+        expect(scriptArgs[4], dmgFile.path);
         expect(File(scriptArgs[0]).existsSync(), isTrue);
       },
     );
@@ -392,11 +392,13 @@ void main() {
         );
         final script = File(p.join(tmp.path, 'swap.sh'))
           ..writeAsStringSync(MacosDmgUpdater.updaterScript(relaunch: false));
+        final dmg = File(p.join(tmp.path, 'update.dmg'))
+          ..writeAsStringSync('dmg');
 
         final sleeper = await Process.start('/bin/sleep', ['0.3']);
         final res = await Process.run(
           '/bin/sh',
-          [script.path, '${sleeper.pid}', staged.path, target.path],
+          [script.path, '${sleeper.pid}', staged.path, target.path, dmg.path],
           environment: {'TMPDIR': tmp.path},
         );
 
@@ -408,6 +410,7 @@ void main() {
           'bin-0.40.2',
         );
         expect(staged.existsSync(), isFalse);
+        expect(dmg.existsSync(), isFalse);
         expect(script.existsSync(), isFalse);
         expect(apps.listSync().where((e) => e.path.contains('.old.')), isEmpty);
       },
@@ -450,7 +453,7 @@ exec /bin/mv "$@"
           },
         );
 
-        expect(res.exitCode, 0, reason: '${res.stderr}');
+        expect(res.exitCode, 1, reason: '${res.stderr}');
         expect(
           File(
             p.join(target.path, 'Contents', 'MacOS', 'keqdroid'),
@@ -458,6 +461,58 @@ exec /bin/mv "$@"
           'bin-0.40.1',
         );
         expect(staged.existsSync(), isFalse);
+        expect(script.existsSync(), isFalse);
+        expect(apps.listSync().where((e) => e.path.contains('.old.')), isEmpty);
+      },
+      skip: Platform.isWindows ? 'requires a POSIX shell' : false,
+    );
+
+    test(
+      'updater restores and reopens the previous app when the new launch fails',
+      () async {
+        final apps = Directory(p.join(tmp.path, 'Apps'))..createSync();
+        final target = _createFakeAppBundle(apps, version: '0.40.1');
+        final staged = _createFakeAppBundle(
+          apps,
+          name: '.keqdroid_update_test.app',
+          version: '0.40.2',
+        );
+        final launched = File(p.join(tmp.path, 'launched'));
+        final dmg = File(p.join(tmp.path, 'update.dmg'))
+          ..writeAsStringSync('dmg');
+        final fakeOpen = File(p.join(tmp.path, 'open'))
+          ..writeAsStringSync(r'''#!/bin/sh
+set -eu
+bin=$(cat "$2/Contents/MacOS/keqdroid")
+printf '%s\n' "$bin" >> "$KEQ_OPEN_LOG"
+[ "$bin" = bin-0.40.1 ]
+''');
+        await Process.run('/bin/chmod', ['+x', fakeOpen.path]);
+        final script = File(p.join(tmp.path, 'swap.sh'))
+          ..writeAsStringSync(
+            MacosDmgUpdater.updaterScript().replaceAll(
+              '/usr/bin/open',
+              '"${fakeOpen.path}"',
+            ),
+          );
+        final sleeper = await Process.start('/bin/sleep', ['0.3']);
+
+        final result = await Process.run(
+          '/bin/sh',
+          [script.path, '${sleeper.pid}', staged.path, target.path, dmg.path],
+          environment: {'TMPDIR': tmp.path, 'KEQ_OPEN_LOG': launched.path},
+        );
+
+        expect(result.exitCode, 1, reason: '${result.stderr}');
+        expect(launched.readAsLinesSync(), ['bin-0.40.2', 'bin-0.40.1']);
+        expect(
+          File(
+            p.join(target.path, 'Contents', 'MacOS', 'keqdroid'),
+          ).readAsStringSync(),
+          'bin-0.40.1',
+        );
+        expect(staged.existsSync(), isFalse);
+        expect(dmg.existsSync(), isTrue);
         expect(script.existsSync(), isFalse);
         expect(apps.listSync().where((e) => e.path.contains('.old.')), isEmpty);
       },
@@ -519,7 +574,7 @@ exec /bin/mv "$@"
         final applied = await MacosDmgUpdater.applyDmgUpdate(dmgPath: dmgPath);
         expect(applied, isTrue);
         expect(capturedArgs, isNotNull);
-        expect(File(dmgPath).existsSync(), isFalse);
+        expect(File(dmgPath).existsSync(), isTrue);
 
         final stagedApp = capturedArgs![2];
         expect(

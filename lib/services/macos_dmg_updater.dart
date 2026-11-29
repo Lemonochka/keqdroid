@@ -246,16 +246,13 @@ class MacosDmgUpdater {
         '${currentPid()}',
         stagedApp,
         targetApp,
+        dmgPath,
       ]);
     } catch (_) {
       _deleteQuietly(Directory(stagedApp));
       _deleteQuietly(scriptFile);
       rethrow;
     }
-
-    try {
-      await File(dmgPath).delete();
-    } catch (_) {}
 
     await cleanupBeforeExit();
     await Future<void>.delayed(const Duration(milliseconds: 150));
@@ -286,12 +283,36 @@ trap '' HUP
 APPPID="\$1"
 STAGED="\$2"
 TARGET="\$3"
+DMG="\${4:-}"
 SCRIPT="\$0"
 LOG="\${TMPDIR:-/tmp}/keqdroid_update.log"
 BACKUP="\${TARGET}.old.\$\$"
+trap 'rm -f "\$SCRIPT" 2>/dev/null' EXIT
 
 log() {
   printf '%s  %s\\n' "\$(date '+%Y-%m-%dT%H:%M:%S' 2>/dev/null)" "\$1" >>"\$LOG" 2>/dev/null
+}
+
+launch_app() {
+  /usr/bin/touch "\$TARGET" 2>/dev/null || true
+  ${relaunch ? '/usr/bin/open -n "\$TARGET" >/dev/null 2>&1' : ':'}
+}
+
+restore_previous() {
+  if [ ! -e "\$BACKUP" ]; then return 1; fi
+  if [ -e "\$TARGET" ]; then
+    if [ -e "\$STAGED" ] || ! mv "\$TARGET" "\$STAGED" 2>>"\$LOG"; then
+      log "could not move failed update; previous bundle kept at \$BACKUP"
+      return 1
+    fi
+  fi
+  if ! mv "\$BACKUP" "\$TARGET" 2>>"\$LOG"; then
+    log "could not restore previous bundle; kept at \$BACKUP"
+    return 1
+  fi
+  rm -rf "\$STAGED" 2>/dev/null
+  log "restored previous bundle at \$TARGET"
+  if ! launch_app; then log "could not relaunch previous app"; fi
 }
 
 log "=== macOS update: pid=\$APPPID staged=\$STAGED target=\$TARGET"
@@ -305,40 +326,40 @@ done
 
 if kill -0 "\$APPPID" 2>/dev/null; then
   log "app pid \$APPPID did not exit in time; aborting swap"
-  rm -rf "\$STAGED" "\$SCRIPT" 2>/dev/null
+  rm -rf "\$STAGED" 2>/dev/null
   exit 1
 fi
 sleep 0.3
 
 if [ ! -d "\$STAGED" ]; then
   log "staged bundle missing: \$STAGED"
-  rm -f "\$SCRIPT" 2>/dev/null
   exit 1
 fi
 
-rm -rf "\$BACKUP" 2>/dev/null
 if [ -e "\$TARGET" ]; then
-  if ! mv "\$TARGET" "\$BACKUP" 2>>"\$LOG"; then
+  if [ -e "\$BACKUP" ] || ! mv "\$TARGET" "\$BACKUP" 2>>"\$LOG"; then
     log "failed to move current bundle to backup"
-    rm -rf "\$STAGED" "\$SCRIPT" 2>/dev/null
-    ${relaunch ? '/usr/bin/open -n "\$TARGET" >/dev/null 2>&1' : ':'}
+    rm -rf "\$STAGED" 2>/dev/null
+    launch_app
     exit 1
   fi
 fi
 
-if mv "\$STAGED" "\$TARGET" 2>>"\$LOG"; then
-  log "swapped updated bundle into \$TARGET"
-  rm -rf "\$BACKUP" 2>/dev/null
-else
+if ! mv "\$STAGED" "\$TARGET" 2>>"\$LOG"; then
   log "failed to move staged bundle into \$TARGET; rolling back"
-  if [ -e "\$BACKUP" ]; then
-    mv "\$BACKUP" "\$TARGET" 2>>"\$LOG"
-  fi
-  rm -rf "\$STAGED" 2>/dev/null
+  restore_previous
+  exit 1
 fi
+log "swapped updated bundle into \$TARGET"
 
-/usr/bin/touch "\$TARGET" 2>/dev/null || true
-${relaunch ? 'if /usr/bin/open -n "\$TARGET" >/dev/null 2>&1; then log "relaunched \$TARGET"; else log "relaunch failed"; fi' : 'log "relaunch skipped (test mode)"'}
-rm -f "\$SCRIPT" 2>/dev/null
+if ! launch_app; then
+  log "relaunch failed; rolling back"
+  restore_previous
+  exit 1
+fi
+log "updated bundle ready at \$TARGET"
+rm -rf "\$BACKUP" 2>/dev/null
+if [ -n "\$DMG" ]; then rm -f "\$DMG" 2>/dev/null; fi
+exit 0
 ''';
 }
