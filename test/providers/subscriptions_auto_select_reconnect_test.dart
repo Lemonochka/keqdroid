@@ -3,18 +3,21 @@ import 'dart:async';
 import 'package:dio/dio.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:keqdroid/models/app_settings.dart';
 import 'package:keqdroid/models/server_item.dart';
 import 'package:keqdroid/models/subscription.dart';
 import 'package:keqdroid/providers/providers.dart';
 import 'package:keqdroid/services/auto_select_home.dart';
 import 'package:keqdroid/services/subscription_service.dart';
 import 'package:keqdroid/services/vpn_engine.dart';
+import 'package:keqdroid/tunnel/vpn_backend.dart';
 
 import '../helpers/fake_tunnel_backend.dart';
 import '../helpers/test_storage.dart';
 
 class _Backend extends FakeTunnelBackend {
   final sessions = <TunnelSessionRequest>[];
+  final reloaded = <TunnelSessionRequest>[];
   final _states = StreamController<VpnState>.broadcast();
   VpnState current = VpnState.disconnected;
 
@@ -28,6 +31,12 @@ class _Backend extends FakeTunnelBackend {
   Future<void> startSession(TunnelSessionRequest request) async {
     sessions.add(request);
     current = const VpnState(status: VpnStatus.connected);
+  }
+
+  @override
+  Future<bool> reloadMihomoConfig(TunnelSessionRequest request) async {
+    reloaded.add(request);
+    return true;
   }
 
   @override
@@ -50,6 +59,7 @@ String _vless(String host, String name) =>
 Future<(ProviderContainer, _Backend)> _connected({
   required bool auto,
   required List<String> served,
+  String vpnCore = AppSettings.vpnCoreXray,
 }) async {
   final sub = Subscription(
     id: 'a',
@@ -63,6 +73,7 @@ Future<(ProviderContainer, _Backend)> _connected({
     subscriptionId: 'a',
   );
   final storage = await buildStorageService();
+  await storage.saveSettings(AppSettings(vpnCore: vpnCore));
   await storage.saveSubscriptions([sub]);
   await storage.saveServers([gone]);
   await storage.setActiveServerId(gone.id);
@@ -97,6 +108,58 @@ Future<void> _settle(_Backend backend, int sessions) async {
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
+
+  test('Авто применяет новый адрес узла без смены его имени и ID', () async {
+    final (c, backend) = await _connected(
+      auto: true,
+      served: [_vless('198.51.100.11', 'Old')],
+    );
+    final original = c.read(serversProvider).activeServerId;
+    expect(backend.sessions.single.xrayConfig.contains('198.51.100.10'), true);
+
+    final sub = c.read(subscriptionsProvider).value!.single;
+    await c.read(subscriptionsProvider.notifier).refresh(sub);
+    await _settle(backend, 2);
+
+    expect(c.read(serversProvider).activeServerId, original);
+    expect(c.read(serversProvider).activeServer?.address, '198.51.100.11');
+    expect(backend.sessions.last.xrayConfig.contains('198.51.100.11'), true);
+  });
+
+  test('mihomo применяет новый адрес узла на ходу', () async {
+    final (c, backend) = await _connected(
+      auto: true,
+      vpnCore: AppSettings.vpnCoreMihomo,
+      served: [_vless('198.51.100.11', 'Old')],
+    );
+    expect(backend.sessions.single.vpnBackend, VpnBackend.mihomo);
+    expect(backend.sessions.single.mihomoConfig, contains('198.51.100.10'));
+
+    final sub = c.read(subscriptionsProvider).value!.single;
+    await c.read(subscriptionsProvider.notifier).refresh(sub);
+    for (var i = 0; i < 100 && backend.reloaded.isEmpty; i++) {
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+    }
+
+    expect(backend.sessions, hasLength(1));
+    expect(backend.reloaded, hasLength(1));
+    expect(backend.reloaded.single.mihomoConfig, contains('198.51.100.11'));
+  });
+
+  test('ручной режим сохраняет работающую сессию при смене адреса', () async {
+    final (c, backend) = await _connected(
+      auto: false,
+      served: [_vless('198.51.100.11', 'Old')],
+    );
+
+    final sub = c.read(subscriptionsProvider).value!.single;
+    await c.read(subscriptionsProvider.notifier).refresh(sub);
+    await _settle(backend, 2);
+
+    expect(c.read(serversProvider).activeServer?.address, '198.51.100.11');
+    expect(backend.sessions, hasLength(1));
+    expect(backend.sessions.single.xrayConfig.contains('198.51.100.10'), true);
+  });
 
   test('авто: VPN включён, выбранный пропал из подписки, туннель переезжает '
       'на подставленный', () async {

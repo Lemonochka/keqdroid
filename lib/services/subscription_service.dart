@@ -1628,13 +1628,24 @@ class SubscriptionService {
         );
       }
 
-      if (activeId != null) {
-        final wasInThisSub = oldServers.any((s) => s.id == activeId);
-        final stillExists = servers.any((s) => s.id == activeId);
-        if (wasInThisSub && !stillExists) {
-          await _storage.setActiveServerId(
-            await _autoSelectReplacement(sub, activeId, oldServers, servers),
+      if (activeId != null &&
+          activeConfig != null &&
+          _storage.getActiveServerId() == activeId) {
+        final current = servers.where((s) => s.id == activeId).firstOrNull;
+        if (current == null) {
+          final replacement = await _autoSelectReplacement(
+            sub,
+            activeId,
+            oldServers,
+            servers,
           );
+          if (_storage.getActiveServerId() == activeId) {
+            await _storage.setActiveServerId(replacement);
+          }
+        } else if (current.sameServerKey != sameServerKeyOf(activeConfig) &&
+            await _autoSelectionFor(sub.id, activeId) != null &&
+            _storage.getActiveServerId() == activeId) {
+          await AutoSelectFollowStore.save(activeId);
         }
       }
 
@@ -1693,6 +1704,20 @@ class SubscriptionService {
     }
   }
 
+  Future<({String ownerId, AutoSelectHome? home})?> _autoSelectionFor(
+    String subscriptionId,
+    String serverId,
+  ) async {
+    final owner = (await _storage.getSubscriptions())
+        .where((s) => s.autoSelect)
+        .firstOrNull;
+    if (owner == null) return null;
+    final home = await AutoSelectHomeStore.load();
+    final held = home?.subscriptionId == owner.id && home?.pickedId == serverId;
+    if (owner.id != subscriptionId && !held) return null;
+    return (ownerId: owner.id, home: held ? home : null);
+  }
+
   // в режиме авто пустой выбор выключил бы и сам автовыбор: сторож ведёт только выбранный сервер
   Future<String?> _autoSelectReplacement(
     Subscription sub,
@@ -1701,23 +1726,17 @@ class SubscriptionService {
     List<ServerItem> servers,
   ) async {
     try {
-      final owner = (await _storage.getSubscriptions())
-          .where((s) => s.autoSelect)
-          .firstOrNull;
-      if (owner == null) return null;
-      final home = await AutoSelectHomeStore.load();
-      final ledHere =
-          home != null &&
-          home.subscriptionId == owner.id &&
-          home.pickedId == goneId;
-      if (owner.id != sub.id && !ledHere) return null;
+      final selection = await _autoSelectionFor(sub.id, goneId);
+      if (selection == null || _storage.getActiveServerId() != goneId) {
+        return null;
+      }
       final pick = AutoServerSelect.pick(servers, subscriptionId: sub.id);
       if (pick == null) return null;
-      if (ledHere) {
+      if (selection.home != null) {
         await AutoSelectHomeStore.save(
           AutoSelectHome.afterNeighbourFailover(
-            home,
-            subscriptionId: owner.id,
+            selection.home,
+            subscriptionId: selection.ownerId,
             fromId: goneId,
             toId: pick.id,
           ),

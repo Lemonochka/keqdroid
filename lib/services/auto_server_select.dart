@@ -4,6 +4,7 @@ import '../models/server_item.dart';
 
 abstract final class AutoServerSelect {
   static const historyWindow = Duration(hours: 24);
+  static const _recentSelectionWindow = Duration(minutes: 5);
 
   static const failurePenalty = 1000;
 
@@ -78,6 +79,7 @@ abstract final class AutoServerSelect {
     required String subscriptionId,
     String? exclude,
     String? excludeHost,
+    String? preferRecentlyTested,
     DateTime? now,
   }) {
     final group = eligible(
@@ -102,7 +104,19 @@ abstract final class AutoServerSelect {
           ];
     final pool = candidates.isEmpty ? group : candidates;
 
-    return _ranked(pool, now ?? DateTime.now()).first;
+    final at = now ?? DateTime.now();
+    final preferred = pool
+        .where((s) => s.id == preferRecentlyTested)
+        .firstOrNull;
+    final testedAt = preferred?.lastTestedAt;
+    if (preferred != null &&
+        preferred.lastPingType == 'url' &&
+        preferred.pingMs != null &&
+        testedAt != null &&
+        at.difference(testedAt).abs() <= _recentSelectionWindow) {
+      return preferred;
+    }
+    return _ranked(pool, at).first;
   }
 
   static List<ServerItem> candidatesToMeasure(
@@ -111,6 +125,7 @@ abstract final class AutoServerSelect {
     required ServerItem current,
     int limit = 10,
     Set<String> include = const {},
+    Set<String> skip = const {},
     DateTime? now,
   }) {
     final group = [
@@ -125,7 +140,7 @@ abstract final class AutoServerSelect {
         if (include.contains(server.id) && server.id != current.id) server,
     ];
     final others = _ranked(
-      group.where((s) => !include.contains(s.id)),
+      group.where((s) => !include.contains(s.id) && !skip.contains(s.id)),
       now ?? DateTime.now(),
     );
     return [current, ...forced, ...others].take(limit).toList();

@@ -25,6 +25,9 @@ class _AutoSelectMonitor {
 
   Timer? _probeTimer;
   Timer? _listenTimer;
+  bool _foreground = true;
+  int _generation = 0;
+  DateTime? _lastHealthCheck;
   int _seenReceived = 0;
   int _seenSent = 0;
   int? _seenFailures;
@@ -34,8 +37,6 @@ class _AutoSelectMonitor {
   DateTime? _quietUntil;
   bool _busy = false;
 
-  bool _listening = false;
-
   Timer? _recheckTimer;
   DateTime? _recheckAt;
   NeighbourHomePace _homePace = const NeighbourHomePace();
@@ -43,26 +44,45 @@ class _AutoSelectMonitor {
   SubscriptionOutage _outage = const SubscriptionOutage();
   int _deadRounds = 0;
   int? _networkMark;
+  String? _searchServerId;
+  final _checkedBackups = <String>{};
 
-  void start() {
-    if (_probeTimer != null) return;
-    _probeTimer = Timer.periodic(
+  void start({required bool foreground}) {
+    _foreground = foreground;
+    _lastHealthCheck ??= _now();
+    _probeTimer ??= Timer.periodic(
       AutoSelectWatchdog.probeEvery,
       (_) => unawaited(probe()),
     );
-    _listenTimer = Timer.periodic(
+    if (!foreground) {
+      _stopForegroundTimers();
+      return;
+    }
+    _listenTimer ??= Timer.periodic(
       AutoSelectWatchdog.listenEvery,
       (_) => unawaited(listenOnce()),
     );
-    _recheckTimer = Timer.periodic(
+    _recheckTimer ??= Timer.periodic(
       NeighbourHomePace.every,
       (_) => unawaited(recheckTick()),
     );
   }
 
   void stop() {
+    if (_probeTimer != null) _generation++;
     _probeTimer?.cancel();
     _probeTimer = null;
+    _lastHealthCheck = null;
+    _checkedBackups.clear();
+    _stopForegroundTimers();
+  }
+
+  void _stopForegroundTimers() {
+    if (_listenTimer != null) {
+      _seenFailures = null;
+      _silence = const SilenceStreak();
+      _counters = null;
+    }
     _listenTimer?.cancel();
     _listenTimer = null;
     _recheckTimer?.cancel();
@@ -74,7 +94,7 @@ class _AutoSelectMonitor {
   }
 
   Future<void> _clearUnusedHome(AutoSelectHome? home) async {
-    if (home == null) return;
+    if (home == null || !ref.mounted) return;
     final subs =
         ref.read(subscriptionsProvider).value ?? const <Subscription>[];
     if (!subs.any((s) => s.id == home.subscriptionId && s.autoSelect)) {
@@ -83,7 +103,7 @@ class _AutoSelectMonitor {
   }
 
   Future<_AutoTarget?> _target() async {
-    if (_vpnState?.status != VpnStatus.connected) return null;
+    if (!ref.mounted || _vpnState?.status != VpnStatus.connected) return null;
     final server = ref.read(serversProvider).activeServer;
     final subId = server?.subscriptionId;
     if (server == null || subId == null) return null;
@@ -97,13 +117,54 @@ class _AutoSelectMonitor {
     if (owner == null) return null;
     // в соседней подписке ведём только сервер, куда увёз сам автовыбор: выбранный из трея или горячей клавишей не наш
     final home = await AutoSelectHomeStore.load();
-    if (home == null ||
+    if (!ref.mounted ||
+        home == null ||
         home.subscriptionId != owner.id ||
         home.pickedId != server.id ||
         !_family(owner.id).contains(subId)) {
       return null;
     }
     return (server: server, subId: subId, ownerId: owner.id);
+  }
+
+  bool _validRound(int generation) => ref.mounted && generation == _generation;
+
+  Future<bool> _stillCurrent(_AutoTarget target, int generation) async {
+    if (!_validRound(generation)) return false;
+    final current = await _target();
+    return _validRound(generation) &&
+        current?.server.id == target.server.id &&
+        current?.ownerId == target.ownerId;
+  }
+
+  bool _selectionUnchanged(
+    _AutoTarget target,
+    int generation,
+    String serverId,
+  ) =>
+      _validRound(generation) &&
+      _vpnState?.status == VpnStatus.connected &&
+      ref.read(serversProvider).activeServerId == serverId &&
+      (ref
+              .read(subscriptionsProvider)
+              .value
+              ?.any((s) => s.id == target.ownerId && s.autoSelect) ??
+          false);
+
+  Future<void> _run(Future<void> Function(int generation) action) async {
+    if (_busy || _probeTimer == null) return;
+    _busy = true;
+    try {
+      await action(_generation);
+    } catch (e, st) {
+      AppLogger.instance.debug(
+        'Auto select check failed',
+        error: e,
+        stackTrace: st,
+      );
+    } finally {
+      _busy = false;
+    }
   }
 
   List<String> _family(String ownerId) {
@@ -130,6 +191,25 @@ class _AutoSelectMonitor {
     latencyMs,
     _now(),
   );
+
+  ServerItem? _eligibleServer(ServersState state, String id) {
+    final server = state.byId[id];
+    if (server == null ||
+        (server.autoSkip && !AutoServerSelect.canPick(state.servers, id))) {
+      return null;
+    }
+    return server;
+  }
+
+  Iterable<ServerLatency> _eligibleResults(
+    String currentId,
+    Iterable<ServerLatency> results,
+  ) {
+    final state = ref.read(serversProvider);
+    return results.where(
+      (r) => r.id == currentId || _eligibleServer(state, r.id) != null,
+    );
+  }
 
   // Android знает, есть ли под туннелем сеть вообще: без неё замер только жжёт батарею
   Future<bool> _offline() async {
@@ -167,29 +247,35 @@ class _AutoSelectMonitor {
     return false;
   }
 
-  Future<String> _testUrl() async {
-    final settings = await ref.read(storageProvider).getSettings();
-    final custom = settings.pingTestUrlCustom.trim();
-    return settings.pingTestTarget == 'custom' && custom.isNotEmpty
-        ? custom
-        : kDefaultPingTestUrl;
-  }
-
   _AutoSelectMeasure _startMeasure(
     ServerItem current,
     String subId, {
     int limit = AutoSelectWatchdog.candidateLimit,
     Set<String> include = const {},
-  }) => _measure(
-    current.id,
-    AutoServerSelect.candidatesToMeasure(
-      ref.read(serversProvider).servers,
-      subscriptionId: subId,
-      current: current,
-      limit: limit,
-      include: include,
-    ),
-  );
+    bool recovery = false,
+  }) {
+    final servers = ref.read(serversProvider).servers;
+    if (_searchServerId != current.id) {
+      _searchServerId = current.id;
+      _checkedBackups.clear();
+    }
+    List<ServerItem> candidates(Set<String> skip) =>
+        AutoServerSelect.candidatesToMeasure(
+          servers,
+          subscriptionId: subId,
+          current: current,
+          limit: limit,
+          include: include,
+          skip: skip,
+        );
+
+    var batch = candidates(recovery ? _checkedBackups : const {});
+    if (recovery && batch.length == 1 && _checkedBackups.isNotEmpty) {
+      _checkedBackups.clear();
+      batch = candidates(const {});
+    }
+    return _measure(batch);
+  }
 
   Future<void> _record(List<PingResult> results) =>
       ref.read(serversProvider.notifier).updatePingResults({
@@ -200,29 +286,33 @@ class _AutoSelectMonitor {
           ),
       });
 
-  _AutoSelectMeasure _measure(String currentId, List<ServerItem> servers) {
-    final measure = _AutoSelectMeasure(currentId);
+  _AutoSelectMeasure _measure(List<ServerItem> servers, {bool record = true}) {
+    final generation = _generation;
+    final measure = _AutoSelectMeasure();
     ServerLatency entry(PingResult r) =>
         (id: r.serverId, success: r.success, latencyMs: r.latencyMs);
     measure.done = () async {
       try {
-        final settings = await ref.read(storageProvider).getSettings();
+        final storage = ref.read(storageProvider);
+        final settings = await storage.getSettings();
+        if (!_validRound(generation)) return;
         final results = await PingService.pingUrlBatch(
           servers,
           settings,
-          testUrl: await _testUrl(),
+          testUrl: PingTestConfig.resolveTestUrl(settings),
           timeoutSeconds: AutoSelectWatchdog.judgeTimeoutSeconds,
           onResult: (r) => measure.add(entry(r)),
           templateServers: templateServerIds(
             servers,
             settings,
-            ref.read(storageProvider).getClashTemplate,
+            storage.getClashTemplate,
           ),
         );
         for (final r in results) {
           measure.results[r.serverId] = entry(r);
         }
         measure.pings = results;
+        if (!record || !_validRound(generation)) return;
         unawaited(ref.read(serversProvider.notifier).refreshIpv6Exits(results));
         if (AutoServerSelect.worthRecording(measure.results.values)) {
           unawaited(_record(results));
@@ -241,18 +331,10 @@ class _AutoSelectMonitor {
   }
 
   // замер только после вызова судьи: трафик замера считается ответом сервера и сбивает счёт тишины
-  Future<void> listenOnce() async {
-    if (_listening) return;
-    _listening = true;
-    try {
-      await _listen();
-    } finally {
-      _listening = false;
-    }
-  }
+  Future<void> listenOnce() => _run(_listen);
 
-  Future<void> _listen() async {
-    if (_busy) return;
+  Future<void> _listen(int generation) async {
+    if (!_foreground) return;
     final target = await _target();
     if (target == null) {
       _seenFailures = null;
@@ -300,9 +382,16 @@ class _AutoSelectMonitor {
       return;
     }
     if (await _offline()) return;
+    if (!await _stillCurrent(target, generation)) return;
     await _decide(
       target,
-      _startMeasure(target.server, target.subId, limit: _limit(target)),
+      _startMeasure(
+        target.server,
+        target.subId,
+        limit: _limit(target),
+        recovery: true,
+      ),
+      generation,
       reason: stalled
           ? 'nothing came back for ${_silence.silent} s'
           : '$newFailures failed dial(s) in the core log',
@@ -326,8 +415,9 @@ class _AutoSelectMonitor {
     );
   }
 
-  Future<void> probe() async {
-    if (_busy) return;
+  Future<void> probe() => _run(_probe);
+
+  Future<void> _probe(int generation) async {
     final target = await _target();
     if (target == null) return;
     final received = _vpnState?.totalDownload ?? 0;
@@ -339,30 +429,55 @@ class _AutoSelectMonitor {
     _seenReceived = received;
     _seenSent = sent;
     if (await _quiet()) return;
-    if (!AutoSelectWatchdog.shouldProbe(
-      connected: true,
-      autoSelectOn: true,
-      trafficMoved: moved,
-      trafficSent: wentOut,
-    )) {
-      return;
-    }
+    final trafficStalled =
+        _foreground &&
+        AutoSelectWatchdog.shouldProbe(
+          connected: true,
+          autoSelectOn: true,
+          trafficMoved: moved,
+          trafficSent: wentOut,
+        );
+    final lastHealthCheck = _lastHealthCheck;
+    final healthDue =
+        lastHealthCheck != null &&
+        _now().difference(lastHealthCheck) >=
+            AutoSelectWatchdog.healthCheckEvery;
+    if (!trafficStalled && !healthDue) return;
     if (await _offline()) return;
+    if (!await _stillCurrent(target, generation)) return;
+    if (!trafficStalled) {
+      _lastHealthCheck = _now();
+      final current = _measure([target.server], record: false);
+      await current.done;
+      if (!await _stillCurrent(target, generation)) return;
+      final answered = current.results[target.server.id]?.success;
+      if (answered != false) {
+        if (answered == true) _checkedBackups.clear();
+        return;
+      }
+    }
     await _decide(
       target,
-      _startMeasure(target.server, target.subId, limit: _limit(target)),
-      reason:
-          'nothing received for ${AutoSelectWatchdog.probeEvery.inSeconds} s',
+      _startMeasure(
+        target.server,
+        target.subId,
+        limit: _limit(target),
+        recovery: true,
+      ),
+      generation,
+      reason: trafficStalled
+          ? 'nothing received for ${AutoSelectWatchdog.probeEvery.inSeconds} s'
+          : 'the periodic check did not get a response',
     );
   }
 
   Future<void> _decide(
     _AutoTarget target,
-    _AutoSelectMeasure measure, {
+    _AutoSelectMeasure measure,
+    int generation, {
     required String reason,
   }) async {
-    if (_busy) return;
-    _busy = true;
+    _lastHealthCheck = _now();
     final server = target.server;
     var switched = false;
     var dead = false;
@@ -372,37 +487,44 @@ class _AutoSelectMonitor {
     try {
       var verdict = AutoServerSelect.judge(
         currentId: server.id,
-        results: measure.results.values,
+        results: _eligibleResults(server.id, measure.results.values),
         batchComplete: measure.complete,
         score: _score,
       );
       while (!verdict.decided) {
         await measure.changed;
+        if (!_validRound(generation)) return;
         verdict = AutoServerSelect.judge(
           currentId: server.id,
-          results: measure.results.values,
+          results: _eligibleResults(server.id, measure.results.values),
           batchComplete: measure.complete,
           score: _score,
         );
       }
+      if (!await _stillCurrent(target, generation)) return;
       var nextId = verdict.nextId;
       if (nextId == null) {
         if (measure.results[server.id]?.success == true) {
+          _checkedBackups.clear();
           _outage = const SubscriptionOutage();
           AppLogger.instance.info(
             'Auto select: ${server.displayName} answered, staying',
           );
           return;
         }
-        final across = await _across(target, measure);
+        if (measure.results[server.id]?.success == false) {
+          _checkedBackups.addAll(
+            measure.results.keys.where((id) => id != server.id),
+          );
+        }
+        final across = await _across(target, measure, generation);
         dead = !across.answered;
         nextId = across.nextId;
         if (nextId == null) return;
       } else {
         _outage = const SubscriptionOutage();
       }
-      if (_vpnState?.status != VpnStatus.connected) return;
-      if (ref.read(serversProvider).activeServer?.id != server.id) return;
+      if (!await _stillCurrent(target, generation)) return;
 
       final now = _now();
       _switches.removeWhere(
@@ -416,36 +538,42 @@ class _AutoSelectMonitor {
         );
         return;
       }
-      final next = ref
-          .read(serversProvider)
-          .servers
-          .where((s) => s.id == nextId)
-          .firstOrNull;
-      if (next == null) return;
-      AppLogger.instance.info(
-        'Auto select: ${server.displayName} did not answer, '
-        '${next.displayName} did — switching',
-      );
       final previous = await AutoSelectHomeStore.load();
+      if (!await _stillCurrent(target, generation) ||
+          _eligibleServer(ref.read(serversProvider), nextId) == null) {
+        return;
+      }
       await AutoSelectHomeStore.save(
         target.subId == target.ownerId
             ? AutoSelectHome.afterFailover(
                 previous,
                 subscriptionId: target.ownerId,
                 fromId: server.id,
-                toId: next.id,
+                toId: nextId,
               )
             : AutoSelectHome.afterNeighbourFailover(
                 previous,
                 subscriptionId: target.ownerId,
                 fromId: server.id,
-                toId: next.id,
+                toId: nextId,
               ),
+      );
+      if (!_selectionUnchanged(target, generation, server.id)) return;
+      final next = _eligibleServer(ref.read(serversProvider), nextId);
+      if (next == null) {
+        await AutoSelectHomeStore.save(previous);
+        return;
+      }
+      AppLogger.instance.info(
+        'Auto select: ${server.displayName} did not answer, '
+        '${next.displayName} did — switching',
       );
       switched = true;
       _switches.add(now);
       await ref.read(serversProvider.notifier).setActive(next);
-      await _reconnect();
+      if (_selectionUnchanged(target, generation, next.id)) {
+        await _reconnect();
+      }
     } catch (e, st) {
       AppLogger.instance.debug(
         'Auto select decision failed',
@@ -470,7 +598,6 @@ class _AutoSelectMonitor {
               : AutoSelectWatchdog.quietAfterCheck,
         );
       }
-      _busy = false;
     }
   }
 
@@ -478,6 +605,7 @@ class _AutoSelectMonitor {
   Future<({String? nextId, bool answered})> _across(
     _AutoTarget target,
     _AutoSelectMeasure own,
+    int generation,
   ) async {
     final server = target.server;
     if (!own.results.containsKey(server.id)) {
@@ -502,9 +630,13 @@ class _AutoSelectMonitor {
       'Auto select: nobody in the subscription answered, '
       'asking ${controls.length} servers of the neighbouring ones',
     );
-    final control = _measure(server.id, controls);
+    final control = _measure(controls);
     await control.done;
-    final answered = AutoServerSelect.worthRecording(control.results.values);
+    if (!await _stillCurrent(target, generation)) {
+      return (nextId: null, answered: true);
+    }
+    final results = _eligibleResults(server.id, control.results.values);
+    final answered = AutoServerSelect.worthRecording(results);
     _outage = _outage.afterRound(
       subscriptionId: target.subId,
       ownAnswered: false,
@@ -530,10 +662,7 @@ class _AutoSelectMonitor {
     }
     final verdict = AutoServerSelect.judge(
       currentId: server.id,
-      results: [
-        (id: server.id, success: false, latencyMs: null),
-        ...control.results.values,
-      ],
+      results: [(id: server.id, success: false, latencyMs: null), ...results],
       batchComplete: true,
       score: _score,
     );
@@ -545,41 +674,62 @@ class _AutoSelectMonitor {
   }
 
   // один таймер на обе: два одновременных накладывали бы замеры каждые 5 минут
-  Future<void> recheckTick() {
+  Future<void> recheckTick() => _run(_recheckTick);
+
+  Future<void> _recheckTick(int generation) async {
+    if (!_foreground) return;
     final now = _now();
     final last = _recheckAt ??= now;
     final scheduled =
         now.difference(last) >=
         AutoSelectWatchdog.recheckEvery - NeighbourHomePace.every ~/ 2;
     if (scheduled) _recheckAt = now;
-    return _recheck(homeOnly: !scheduled);
+    await _recheck(generation, homeOnly: !scheduled);
   }
 
-  Future<void> _recheck({bool homeOnly = false}) async {
-    if (_busy) return;
+  Future<void> _recheck(int generation, {required bool homeOnly}) async {
     final target = await _target();
     var home = await AutoSelectHomeStore.load();
+    if (!_validRound(generation)) return;
     if (target == null) {
       await _clearUnusedHome(home);
       _recheckSeenBytes = null;
       _homePace = const NeighbourHomePace();
       return;
     }
+    final away = target.subId != target.ownerId;
+    String? homeId;
     if (home != null) {
-      final waiting = home.stillWaiting(
+      home = home.stillWaiting(
         activeId: target.server.id,
         autoSubscriptionId: target.ownerId,
-        homeExists: AutoServerSelect.canPick(
-          ref.read(serversProvider).servers,
-          home.homeId,
-        ),
       );
-      if (waiting == null) await AutoSelectHomeStore.save(null);
-      home = waiting;
+      if (home != null) {
+        final servers = ref.read(serversProvider).servers;
+        if (AutoServerSelect.canPick(servers, home.homeId)) {
+          homeId = home.homeId;
+        } else if (away) {
+          homeId = AutoServerSelect.pick(
+            servers,
+            subscriptionId: target.ownerId,
+            now: _now(),
+          )?.id;
+          if (homeId != null) {
+            home = home.withReturnTarget(homeId);
+            _homePace = const NeighbourHomePace();
+            await AutoSelectHomeStore.save(home);
+          } else if (home.aliveStreak > 0) {
+            home = home.afterCheck(homeAnswered: false);
+            await AutoSelectHomeStore.save(home);
+          }
+        } else {
+          home = null;
+        }
+      }
+      if (home == null) await AutoSelectHomeStore.save(null);
     }
-    final away = home != null && target.subId != target.ownerId;
     if (!away) _homePace = const NeighbourHomePace();
-    if (homeOnly && (!away || !_homePace.due(_now()))) {
+    if (homeOnly && (!away || homeId == null || !_homePace.due(_now()))) {
       return;
     }
 
@@ -590,8 +740,8 @@ class _AutoSelectMonitor {
 
     final quietUntil = _quietUntil;
     if (quietUntil != null && _now().isBefore(quietUntil)) return;
+    if (!await _stillCurrent(target, generation)) return;
 
-    final homeId = home?.homeId;
     final measure = _startMeasure(
       target.server,
       target.subId,
@@ -603,52 +753,46 @@ class _AutoSelectMonitor {
     await _decide(
       target,
       measure,
+      generation,
       reason: homeOnly ? 'checking the own subscription' : 'scheduled check',
     );
-    if (home == null) return;
+    if (home == null || homeId == null) return;
 
-    _busy = true;
-    try {
-      await measure.done;
-      if (_vpnState?.status != VpnStatus.connected) return;
-      if (ref.read(serversProvider).activeServer?.id != target.server.id) {
-        return;
-      }
-      final homeAnswered = measure.results[home.homeId]?.success == true;
-      if (homeOnly) {
-        _homePace = _homePace.afterCheck(
-          homeAnswered: homeAnswered,
-          now: _now(),
+    await measure.done;
+    if (!await _stillCurrent(target, generation)) return;
+    final homeResult = measure.results[homeId];
+    final homeLatency = homeResult?.latencyMs;
+    final currentLatency = measure.results[target.server.id]?.latencyMs;
+    final homeReady =
+        homeResult?.success == true &&
+        _eligibleServer(ref.read(serversProvider), homeId) != null &&
+        (away ||
+            (homeLatency != null &&
+                currentLatency != null &&
+                homeLatency <= currentLatency));
+    if (homeOnly) {
+      _homePace = _homePace.afterCheck(homeAnswered: homeReady, now: _now());
+      if (_homePace.pausedUntil != null) {
+        AppLogger.instance.info(
+          'Auto select: the own subscription did not answer '
+          '${NeighbourHomePace.missesBeforePause} checks in a row, '
+          'next tries in ${NeighbourHomePace.pause.inMinutes} min',
         );
-        if (_homePace.pausedUntil != null) {
-          AppLogger.instance.info(
-            'Auto select: the own subscription did not answer '
-            '${NeighbourHomePace.missesBeforePause} checks in a row, '
-            'next tries in ${NeighbourHomePace.pause.inMinutes} min',
-          );
-        }
       }
-      home = home.afterCheck(homeAnswered: homeAnswered);
-      if (!home.shouldReturn) {
-        await AutoSelectHomeStore.save(home);
-        return;
-      }
-    } finally {
-      _busy = false;
     }
-    await _returnHome(target.server, home);
-  }
-
-  Future<void> _returnHome(ServerItem from, AutoSelectHome home) async {
-    final back = ref
-        .read(serversProvider)
-        .servers
-        .where((s) => s.id == home.homeId)
-        .firstOrNull;
-    if (back == null) {
-      await AutoSelectHomeStore.save(null);
+    home = home.afterCheck(homeAnswered: homeReady);
+    if (!home.shouldReturn) {
+      await AutoSelectHomeStore.save(home);
       return;
     }
+    await _returnHome(target, home, generation);
+  }
+
+  Future<void> _returnHome(
+    _AutoTarget target,
+    AutoSelectHome home,
+    int generation,
+  ) async {
     final now = _now();
     _switches.removeWhere(
       (t) => now.difference(t) >= AutoSelectWatchdog.switchWindow,
@@ -657,16 +801,23 @@ class _AutoSelectMonitor {
       await AutoSelectHomeStore.save(home);
       return;
     }
+    await AutoSelectHomeStore.save(null);
+    if (!_selectionUnchanged(target, generation, target.server.id)) return;
+    final back = _eligibleServer(ref.read(serversProvider), home.homeId);
+    if (back == null) {
+      await AutoSelectHomeStore.save(home.afterCheck(homeAnswered: false));
+      return;
+    }
     AppLogger.instance.info(
       'Auto select: ${back.displayName} answered ${home.aliveStreak} checks '
-      'in a row — returning from ${from.displayName}',
+      'in a row — returning from ${target.server.displayName}',
     );
-    await AutoSelectHomeStore.save(null);
-    _busy = true;
     _switches.add(now);
     try {
       await ref.read(serversProvider.notifier).setActive(back);
-      await _reconnect();
+      if (_selectionUnchanged(target, generation, back.id)) {
+        await _reconnect();
+      }
     } catch (e, st) {
       AppLogger.instance.debug(
         'Auto select return failed',
@@ -678,7 +829,6 @@ class _AutoSelectMonitor {
       _silence = const SilenceStreak();
       _counters = null;
       _quietUntil = _now().add(AutoSelectWatchdog.quietAfterSwitch);
-      _busy = false;
     }
   }
 
@@ -701,10 +851,6 @@ class _AutoSelectMonitor {
 }
 
 class _AutoSelectMeasure {
-  _AutoSelectMeasure(this.serverId);
-
-  final String serverId;
-
   final results = <String, ServerLatency>{};
   List<PingResult> pings = const [];
   bool complete = false;

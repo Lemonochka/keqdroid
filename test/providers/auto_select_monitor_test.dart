@@ -2,6 +2,8 @@ import 'dart:async';
 
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:keqdroid/models/app_settings.dart';
+import 'package:keqdroid/models/ping_test_config.dart';
 import 'package:keqdroid/models/probe_results.dart';
 import 'package:keqdroid/models/server_item.dart';
 import 'package:keqdroid/models/subscription.dart';
@@ -21,7 +23,14 @@ import '../helpers/test_storage.dart';
 // сервер и что делает, когда замер никто не прошёл. Тесты идут на ПК-ветке кода
 // (Platform.isAndroid ложно), поэтому порог тишины здесь пять секунд, а не две.
 
-const _hosts = {'own1': 11, 'own2': 12, 'own3': 13, 'nb1': 21, 'nb2': 22};
+final _hosts = {
+  'own1': 11,
+  'own2': 12,
+  'own3': 13,
+  'nb1': 21,
+  'nb2': 22,
+  for (var i = 4; i <= 20; i++) 'own$i': 30 + i,
+};
 
 String _ip(String id) => '198.51.100.${_hosts[id]}';
 
@@ -65,6 +74,7 @@ class _Backend extends FakeTunnelBackend {
   // задержка ответа в мс; кого здесь нет, тот молчит
   final latency = <String, int>{};
   final measured = <String>[];
+  final testUrls = <String>[];
   Completer<void>? hold;
   bool held = false;
 
@@ -121,6 +131,7 @@ class _Backend extends FakeTunnelBackend {
     int concurrency = 16,
     UrlTestProgress? onEach,
   }) async {
+    testUrls.add(testUrl);
     final gate = hold;
     if (gate != null) {
       held = true;
@@ -138,13 +149,16 @@ class _Backend extends FakeTunnelBackend {
     String testUrl = 'https://connectivitycheck.gstatic.com/generate_204',
     int timeoutMs = 15000,
     bool keepAlive = true,
-  }) async => [
-    for (final (id, config) in items)
-      _answer(
-        _hosts.keys.firstWhere((s) => config.contains('"${_ip(s)}"')),
-        id,
-      ),
-  ];
+  }) async {
+    testUrls.add(testUrl);
+    return [
+      for (final (id, config) in items)
+        _answer(
+          _hosts.keys.firstWhere((s) => config.contains('"${_ip(s)}"')),
+          id,
+        ),
+    ];
+  }
 
   @override
   void dispose() {
@@ -233,9 +247,21 @@ class _Rig {
   }
 }
 
-Future<_Rig> _rig({bool neighbours = false, bool autoSelect = true}) async {
-  final servers = [..._own, if (neighbours) ..._neighbours];
+Future<_Rig> _rig({
+  bool neighbours = false,
+  bool autoSelect = true,
+  int ownCount = 3,
+  String? pingTarget,
+}) async {
+  final servers = [
+    ..._own,
+    for (var i = 4; i <= ownCount; i++) _server('own$i', 'own'),
+    if (neighbours) ..._neighbours,
+  ];
   final storage = await buildStorageService();
+  if (pingTarget != null) {
+    await storage.saveSettings(AppSettings(pingTestTarget: pingTarget));
+  }
   await storage.saveSubscriptions([
     Subscription(
       id: 'own',
@@ -328,6 +354,81 @@ void main() {
   });
 
   group('когда просыпается', () {
+    for (final target in [
+      PingTestConfig.targetCloudflare,
+      PingTestConfig.targetMicrosoft,
+    ]) {
+      test('Авто использует выбранный адрес URL-теста $target', () async {
+        final rig = await _rig(pingTarget: target);
+        rig.backend.latency['own1'] = 75;
+        await rig.stall();
+        expect(rig.backend.testUrls, [PingTestConfig.presetUrls[target]]);
+      });
+    }
+
+    test(
+      'резервная проверка находит отвал даже при входящем трафике',
+      () async {
+        final rig = await _rig();
+        rig.backend.latency['own2'] = 100;
+        await rig.totals(sent: 1000, received: 1000);
+        await rig.vpn.debugAutoSelectProbe();
+        expect(rig.backend.measured, isEmpty);
+
+        _wait(const Duration(minutes: 1));
+        await rig.totals(sent: 2000, received: 2000);
+        await rig.vpn.debugAutoSelectProbe();
+
+        expect(rig.active, 'own2');
+        expect(rig.backend.sessions, ['own1', 'own2']);
+      },
+    );
+
+    test('на паузе резервная проверка сначала меряет только текущий', () async {
+      final rig = await _rig();
+      rig.backend.latency['own1'] = 100;
+
+      _wait(const Duration(minutes: 1));
+      await rig.vpn.debugAutoSelectProbe();
+
+      expect(rig.backend.measured, ['own1']);
+      expect(rig.backend.sessions, ['own1']);
+      expect(rig.server('own1').lastTestedAt, isNull);
+    });
+
+    test(
+      'в фоне остаётся только резервная проверка и она переключает сервер',
+      () async {
+        final rig = await _rig();
+        final [probe, listen, recheck] = rig.timers;
+        rig.backend.latency['own2'] = 100;
+
+        rig.vpn.debugAutoSelectForeground(false);
+        expect(probe.isActive, isTrue);
+        expect(listen.isActive, isFalse);
+        expect(recheck.isActive, isFalse);
+        await rig.stall();
+        expect(rig.backend.counterReads, 0);
+
+        _wait(const Duration(minutes: 1));
+        await rig.capture(rig.vpn.debugAutoSelectProbe);
+        expect(rig.backend.sessions, ['own1', 'own2']);
+
+        await rig.capture(() async => rig.vpn.debugAutoSelectForeground(true));
+        expect(
+          [
+            for (final timer in rig.timers.where((timer) => timer.isActive))
+              timer.period,
+          ],
+          [
+            const Duration(seconds: 30),
+            const Duration(seconds: 1),
+            const Duration(minutes: 1),
+          ],
+        );
+      },
+    );
+
     test('таймеры: прослушка читает счётчики, перепроверка раз в 5 минут, '
         'проверка на 30 с меряет; закрытие провайдера гасит все три', () async {
       final rig = await _rig();
@@ -605,6 +706,51 @@ void main() {
   });
 
   group('когда меняет сервер', () {
+    test('запасной исключён во время замера: Авто выбирает другого', () async {
+      final rig = await _rig();
+      rig.backend.latency.addAll({'own2': 40, 'own3': 80});
+      final gate = Completer<void>();
+      rig.backend.hold = gate;
+      for (var i = 0; i < 5; i++) {
+        await rig.second();
+      }
+      final checking = rig.second();
+      final notifier = rig.container.read(serversProvider.notifier);
+      try {
+        await _until(() => rig.backend.held);
+        expect(rig.backend.held, isTrue);
+        notifier.toggleAutoSkip('own2');
+      } finally {
+        gate.complete();
+        await checking;
+        await notifier.flushAutoSkip();
+      }
+      expect(rig.backend.sessions, ['own1', 'own3']);
+    });
+
+    test('отключённое во время замера Авто не переключает сервер', () async {
+      final rig = await _rig();
+      rig.backend.latency['own2'] = 100;
+      final gate = Completer<void>();
+      rig.backend.hold = gate;
+      for (var i = 0; i < 5; i++) {
+        await rig.second();
+      }
+      final checking = rig.second();
+      try {
+        await _until(() => rig.backend.held);
+        expect(rig.backend.held, isTrue);
+        await rig.container
+            .read(subscriptionsProvider.notifier)
+            .editMeta('own', autoSelect: false);
+      } finally {
+        gate.complete();
+        await checking;
+      }
+      expect(rig.backend.sessions, ['own1']);
+      expect(await AutoSelectHomeStore.load(), isNull);
+    });
+
     test(
       'текущий ответил: остаётся, и 15 с тишина проверку не будит',
       () async {
@@ -701,6 +847,27 @@ void main() {
   });
 
   group('что делает, когда замер никто не прошёл', () {
+    test(
+      'единственный рабочий сервер за пределами двух пачек находится',
+      () async {
+        final rig = await _rig(ownCount: 20);
+        rig.backend.latency['own20'] = 50;
+        for (var i = 0; i < 2; i++) {
+          await rig.stall();
+          expect(rig.active, 'own1');
+          expect(rig.backend.measured, hasLength(10));
+          expect(rig.backend.measured, isNot(contains('own20')));
+          await _drain();
+          expect(rig.server('own1').lastTestedAt, isNull);
+          rig.backend.measured.clear();
+          _wait(const Duration(minutes: 2));
+        }
+        await rig.stall();
+        expect(rig.backend.measured, contains('own20'));
+        expect(rig.backend.sessions, ['own1', 'own20']);
+      },
+    );
+
     test('соседей нет: виновата сеть, сервер прежний, отказы не пишутся, '
         'пауза растёт 15, 30 с, а пошедший трафик её снимает', () async {
       final rig = await _rig();
@@ -794,6 +961,66 @@ void main() {
   });
 
   group('перепроверка и возврат домой', () {
+    test(
+      'исходный сервер исчез: Авто продолжает вести соседнюю подписку',
+      () async {
+        final rig = await _rig(neighbours: true);
+        await _jumpToNeighbour(rig);
+        await rig.container.read(serversProvider.notifier).delete('own1');
+        await rig.vpn.debugAutoSelectRecheck();
+        rig.backend.latency.remove('nb1');
+        _wait(const Duration(minutes: 2));
+        await rig.stall();
+        expect(rig.backend.sessions, ['own1', 'nb1', 'nb2']);
+        expect((await AutoSelectHomeStore.load())?.subscriptionId, 'own');
+      },
+    );
+
+    test('исходный сервер исключён во время проверки возврата', () async {
+      final rig = await _rig();
+      rig.backend.latency['own2'] = 100;
+      await rig.stall();
+      rig.backend.latency['own1'] = 50;
+      await rig.vpn.debugAutoSelectRecheck();
+      for (var i = 0; i < 2; i++) {
+        await rig.recheckAfter(const Duration(minutes: 5));
+      }
+      expect((await AutoSelectHomeStore.load())?.aliveStreak, 1);
+      final gate = Completer<void>();
+      rig.backend.hold = gate;
+      final checking = rig.recheckAfter(const Duration(minutes: 5));
+      final notifier = rig.container.read(serversProvider.notifier);
+      try {
+        await _until(() => rig.backend.held);
+        expect(rig.backend.held, isTrue);
+        notifier.toggleAutoSkip('own1');
+      } finally {
+        gate.complete();
+        await checking;
+        await notifier.flushAutoSkip();
+      }
+      expect(rig.backend.sessions, ['own1', 'own2']);
+    });
+
+    test(
+      'два ответа медленного сервера не уводят с быстрого запасного',
+      () async {
+        final rig = await _rig();
+        rig.backend.latency['own2'] = 100;
+        await rig.stall();
+        expect(rig.active, 'own2');
+
+        rig.backend.latency['own1'] = 1000;
+        await rig.vpn.debugAutoSelectRecheck();
+        for (var i = 0; i < 3; i++) {
+          await rig.recheckAfter(const Duration(minutes: 5));
+        }
+
+        expect(rig.active, 'own2');
+        expect(rig.backend.sessions, ['own1', 'own2']);
+      },
+    );
+
     test('плановая раз в 5 минут и только когда шёл трафик', () async {
       final rig = await _rig();
       rig.backend.latency.addAll({'own1': 100, 'own2': 120, 'own3': 140});

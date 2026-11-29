@@ -27,6 +27,7 @@ abstract final class AutoSelectWatchdog {
   static const controlsPerSubscription = 2;
 
   static const probeEvery = Duration(seconds: 30);
+  static const healthCheckEvery = Duration(minutes: 1);
 
   static const recheckEvery = Duration(minutes: 5);
 

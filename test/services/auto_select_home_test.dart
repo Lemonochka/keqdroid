@@ -134,54 +134,35 @@ void main() {
 
     test('всё на месте — ждём', () {
       expect(
-        home.stillWaiting(
-          activeId: 'b',
-          autoSubscriptionId: 's1',
-          homeExists: true,
-        ),
+        home.stillWaiting(activeId: 'b', autoSubscriptionId: 's1'),
         same(home),
       );
     });
 
     test('сервер сменил не автовыбор', () {
       expect(
-        home.stillWaiting(
-          activeId: 'z',
-          autoSubscriptionId: 's1',
-          homeExists: true,
-        ),
+        home.stillWaiting(activeId: 'z', autoSubscriptionId: 's1'),
         isNull,
       );
     });
 
     test('«Авто» горит в другой подписке или погасло', () {
       expect(
-        home.stillWaiting(
-          activeId: 'b',
-          autoSubscriptionId: 's2',
-          homeExists: true,
-        ),
+        home.stillWaiting(activeId: 'b', autoSubscriptionId: 's2'),
         isNull,
       );
       expect(
-        home.stillWaiting(
-          activeId: 'b',
-          autoSubscriptionId: null,
-          homeExists: true,
-        ),
+        home.stillWaiting(activeId: 'b', autoSubscriptionId: null),
         isNull,
       );
     });
 
-    test('своего сервера больше нет в подписке', () {
-      expect(
-        home.stillWaiting(
-          activeId: 'b',
-          autoSubscriptionId: 's1',
-          homeExists: false,
-        ),
-        isNull,
-      );
+    test('смена цели для возврата оставляет запасной под управлением Авто', () {
+      final next = home.afterCheck(homeAnswered: true).withReturnTarget('c');
+      expect(next.homeId, 'c');
+      expect(next.pickedId, 'b');
+      expect(next.subscriptionId, 's1');
+      expect(next.aliveStreak, 0);
     });
   });
 

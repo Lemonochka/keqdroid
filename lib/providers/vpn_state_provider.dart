@@ -59,6 +59,12 @@ class VpnStateNotifier extends AsyncNotifier<VpnState> {
   @visibleForTesting
   Future<void> debugAutoSelectRecheck() => _autoSelect.recheckTick();
 
+  @visibleForTesting
+  void debugAutoSelectForeground(bool foreground) {
+    _autoSelectInForeground = foreground;
+    _syncAutoSelect();
+  }
+
   late final _namesFallback = _NamesFallbackMonitor(
     ref: () => ref,
     live: () => _live,
@@ -246,8 +252,8 @@ class VpnStateNotifier extends AsyncNotifier<VpnState> {
     final enabled =
         ref.read(subscriptionsProvider).value?.any((s) => s.autoSelect) ??
         false;
-    if (_autoSelectInForeground && connected && enabled) {
-      _autoSelect.start();
+    if (connected && enabled) {
+      _autoSelect.start(foreground: _autoSelectInForeground);
     } else {
       _autoSelect.stop();
     }
@@ -255,7 +261,7 @@ class VpnStateNotifier extends AsyncNotifier<VpnState> {
 
   void _onAndroidBackground() {
     _autoSelectInForeground = false;
-    _autoSelect.stop();
+    _syncAutoSelect();
     _stopAndroidPolling();
   }
 
@@ -266,6 +272,7 @@ class VpnStateNotifier extends AsyncNotifier<VpnState> {
     unawaited(syncFromNative());
     _startAndroidPolling();
     _syncAutoSelect();
+    unawaited(_autoSelect.probe());
   }
 
   @override

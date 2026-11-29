@@ -877,7 +877,7 @@ class _AutoSelectButton extends ConsumerWidget {
       return;
     }
     await subs.handAutoSelectTo(subscription.id);
-    await _autoSelectNow(ref, subscription.id);
+    await _autoSelectNow(ref, subscription.id, keepRecentSelection: true);
   }
 
   @override
@@ -899,10 +899,16 @@ class _AutoSelectButton extends ConsumerWidget {
   }
 }
 
-Future<void> _autoSelectNow(WidgetRef ref, String subscriptionId) async {
+Future<void> _autoSelectNow(
+  WidgetRef ref,
+  String subscriptionId, {
+  bool keepRecentSelection = false,
+}) async {
+  final servers = ref.read(serversProvider);
   final pick = AutoServerSelect.pick(
-    ref.read(serversProvider).servers,
+    servers.servers,
     subscriptionId: subscriptionId,
+    preferRecentlyTested: keepRecentSelection ? servers.activeServerId : null,
   );
   if (pick == null) return;
   await ref.read(subscriptionsProvider.notifier).releaseMainGroup(pick);

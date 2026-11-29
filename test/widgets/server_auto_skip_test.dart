@@ -17,6 +17,7 @@ import '../helpers/test_storage.dart';
 // долгое нажатие на Авто: отмеченные серверы автовыбор не берёт
 var _skipped = <String>{};
 var _auto = true;
+var _recentManualPing = false;
 
 ServerItem _node(int i, int ping) => ServerItem(
   id: 'n$i',
@@ -26,7 +27,8 @@ ServerItem _node(int i, int ping) => ServerItem(
   type: ServerItemType.subscription,
   subscriptionId: 's1',
   pingMs: ping,
-  lastTestedAt: DateTime(2026, 11, 2),
+  lastTestedAt: _recentManualPing ? DateTime.now() : DateTime(2026, 11, 2),
+  lastPingType: _recentManualPing ? 'url' : null,
   autoSkip: _skipped.contains('n$i'),
 );
 
@@ -34,7 +36,7 @@ class _FakeServers extends ServersNotifier {
   @override
   ServersState build() => ServersState(
     servers: [_node(0, 40), _node(1, 90), _node(2, 60)],
-    activeServerId: 'n0',
+    activeServerId: _recentManualPing ? 'n1' : 'n0',
   );
 }
 
@@ -118,6 +120,23 @@ void main() {
   setUp(() {
     _skipped = {};
     _auto = true;
+    _recentManualPing = false;
+  });
+
+  testWidgets('включение Авто сохраняет недавно проверенный ручной выбор', (
+    tester,
+  ) async {
+    _auto = false;
+    _recentManualPing = true;
+    await _pump(tester);
+
+    await _tapAndSettle(tester, find.text('Auto'));
+
+    expect(
+      _container.read(subscriptionsProvider).value!.single.autoSelect,
+      true,
+    );
+    expect(_container.read(serversProvider).activeServerId, 'n1');
   });
 
   testWidgets('обычное нажатие на Авто выделение не включает', (tester) async {

@@ -63,13 +63,17 @@ class AutoSelectHome {
   AutoSelectHome? stillWaiting({
     required String activeId,
     required String? autoSubscriptionId,
-    required bool homeExists,
   }) {
     if (autoSubscriptionId != subscriptionId) return null;
-    if (!homeExists) return null;
     if (activeId != pickedId) return null;
     return this;
   }
+
+  AutoSelectHome withReturnTarget(String id) => AutoSelectHome(
+    subscriptionId: subscriptionId,
+    homeId: id,
+    pickedId: pickedId,
+  );
 
   AutoSelectHome afterCheck({required bool homeAnswered}) => AutoSelectHome(
     subscriptionId: subscriptionId,
@@ -126,7 +130,7 @@ abstract final class AutoSelectHomeStore {
   }
 }
 
-// сервер, который обновление подписки подставило вместо пропавшего: туннель ещё на прежнем
+// обновление подписки поменяло активный сервер или его конфиг, ядро об этом пока не знает
 abstract final class AutoSelectFollowStore {
   static const _key = 'auto_select_follow';
 

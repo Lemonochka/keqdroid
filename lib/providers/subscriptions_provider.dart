@@ -190,8 +190,7 @@ class SubscriptionsNotifier extends AsyncNotifier<List<Subscription>> {
     unawaited(_followAutoSelect());
   }
 
-  // выбранный сервер пропал из подписки и автовыбор подставил другой: туннель переезжает за ним,
-  // иначе на экране один сервер, а трафик и замеры сторожа идут через прежний
+  // список уже обновился, а ядро ещё работает с прежним конфигом
   Future<void> _followAutoSelect() async {
     try {
       final id = await AutoSelectFollowStore.take();
@@ -202,8 +201,7 @@ class SubscriptionsNotifier extends AsyncNotifier<List<Subscription>> {
       if (!ref.mounted || vpn.status != VpnStatus.connected) return;
       if (ref.read(serversProvider).activeServerId != id) return;
       AppLogger.instance.info(
-        'Auto select: the tunnel follows the server '
-        'picked by the subscription update',
+        'Auto select: applying the active server from the subscription update',
       );
       await ref.read(vpnStateProvider.notifier).reconnectToActiveServer();
     } catch (e, st) {
