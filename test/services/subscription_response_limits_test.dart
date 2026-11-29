@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:dio/dio.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -50,6 +51,20 @@ void main() {
   );
 
   group('response size limit', () {
+    for (final status in [200, 502]) {
+      test(
+        'Dio stops reading a chunked response at the limit (HTTP $status)',
+        () async {
+          final adapter = _ChunkedAdapter(status);
+          await expectLater(
+            service(adapter).fetchRaw(_url, identity: _pinnedIdentity),
+            throwsA(tooLarge()),
+          );
+          expect(adapter.chunksRead, 3);
+        },
+      );
+    }
+
     test('applies to the primary response', () async {
       final subject = service(_ScriptedAdapter([_Reply(200, _oversized)]));
 
@@ -203,6 +218,37 @@ class _Reply {
   final int statusCode;
   final String body;
   final String contentType;
+}
+
+class _ChunkedAdapter implements HttpClientAdapter {
+  _ChunkedAdapter(this.status);
+
+  final int status;
+  var chunksRead = 0;
+
+  Stream<Uint8List> _body() async* {
+    final chunk = Uint8List(4 * 1024 * 1024);
+    for (var i = 0; i < 4; i++) {
+      chunksRead++;
+      yield chunk;
+    }
+  }
+
+  @override
+  Future<ResponseBody> fetch(
+    RequestOptions options,
+    Stream<Uint8List>? requestStream,
+    Future<void>? cancelFuture,
+  ) async => ResponseBody(
+    _body(),
+    status,
+    headers: {
+      Headers.contentTypeHeader: ['text/plain'],
+    },
+  );
+
+  @override
+  void close({bool force = false}) {}
 }
 
 class _ScriptedAdapter implements HttpClientAdapter {

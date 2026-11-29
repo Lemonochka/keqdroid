@@ -150,6 +150,29 @@ class _ResponseTooLargeException extends SubscriptionFetchException {
     : super('Response too large (>10MB)', url: url);
 }
 
+class _BoundedSubscriptionAdapter implements HttpClientAdapter {
+  _BoundedSubscriptionAdapter(this._inner);
+
+  final HttpClientAdapter _inner;
+
+  @override
+  Future<ResponseBody> fetch(
+    RequestOptions options,
+    Stream<Uint8List>? requestStream,
+    Future<void>? cancelFuture,
+  ) async {
+    final response = await _inner.fetch(options, requestStream, cancelFuture);
+    response.stream = SubscriptionService._limitedBody(
+      response.stream,
+      url: options.uri.toString(),
+    );
+    return response;
+  }
+
+  @override
+  void close({bool force = false}) => _inner.close(force: force);
+}
+
 class SubscriptionService {
   final StorageService _storage;
   final Dio _dio;
@@ -189,7 +212,29 @@ class SubscriptionService {
     HttpClient Function()? httpClientFactory,
   }) : _localProxyPort = localProxyPort,
        _httpClientFactory = httpClientFactory ?? HttpClient.new,
-       _dio = dio ?? _buildDio(localProxyPort: localProxyPort);
+       _dio = dio ?? _buildDio(localProxyPort: localProxyPort) {
+    final adapter = _dio.httpClientAdapter;
+    if (adapter is! _BoundedSubscriptionAdapter) {
+      _dio.httpClientAdapter = _BoundedSubscriptionAdapter(adapter);
+    }
+  }
+
+  Future<Response<String>> _getSubscription(
+    String url, {
+    CancelToken? cancelToken,
+    Options? options,
+  }) async {
+    try {
+      return await _dio.get<String>(
+        url,
+        cancelToken: cancelToken,
+        options: options,
+      );
+    } on DioException catch (e) {
+      if (e.error case final _ResponseTooLargeException error) throw error;
+      rethrow;
+    }
+  }
 
   // при включённом VPN только через локальный инбаунд: пакет приложения исключён из TUN
   static Dio _buildDio({LocalProxyPortResolver? localProxyPort}) {
@@ -441,7 +486,7 @@ class SubscriptionService {
             ? savedUserAgent
             : await appUserAgent());
     try {
-      Response<String> response = await _dio.get<String>(
+      Response<String> response = await _getSubscription(
         url,
         cancelToken: cancelToken,
         options: _hwidOptions({'User-Agent': initialUa, ...hwidHeaders}),
@@ -848,13 +893,23 @@ class SubscriptionService {
     required String url,
   }) async {
     final bytes = BytesBuilder();
-    await for (final chunk in body) {
-      if (bytes.length + chunk.length > _maxBodyLength) {
-        throw _ResponseTooLargeException(url);
-      }
+    await for (final chunk in _limitedBody(body, url: url)) {
       bytes.add(chunk);
     }
     return bytes.takeBytes();
+  }
+
+  // Dio собирает plain-ответ целиком, поэтому ограничиваем ещё поток адаптера
+  static Stream<T> _limitedBody<T extends List<int>>(
+    Stream<T> body, {
+    required String url,
+  }) async* {
+    var length = 0;
+    await for (final chunk in body) {
+      length += chunk.length;
+      if (length > _maxBodyLength) throw _ResponseTooLargeException(url);
+      yield chunk;
+    }
   }
 
   static Future<String> _decodeHttpBody(
@@ -1249,7 +1304,7 @@ class SubscriptionService {
     for (final ua in userAgents) {
       if (skipUserAgents.contains(ua)) continue;
       try {
-        final resp = await _dio.get<String>(
+        final resp = await _getSubscription(
           url,
           cancelToken: cancelToken,
           options: Options(
@@ -1323,7 +1378,7 @@ class SubscriptionService {
         if (!isSafeUrl(u)) continue;
         reqCount++;
         try {
-          final resp = await _dio.get<String>(u, cancelToken: cancelToken);
+          final resp = await _getSubscription(u, cancelToken: cancelToken);
           if (resp.statusCode != 200) continue;
           final rawBody = resp.data ?? '';
           _throwIfBodyTooLarge(rawBody, url: u);
