@@ -56,32 +56,49 @@ class ServersNotifier extends Notifier<ServersState> {
     return ServersState(isLoading: true);
   }
 
+  Future<void> autoPingAll() => _enqueueAutoPing(null);
+
+  Future<void> autoPingSubscription(String subscriptionId) =>
+      _enqueueAutoPing(subscriptionId);
+
+  Future<void> _autoPingTail = Future<void>.value();
+  final _pendingAutoPings = <String?>{};
+
+  Future<void> _enqueueAutoPing(String? subscriptionId) {
+    if (!_pendingAutoPings.add(subscriptionId)) return Future<void>.value();
+    return _autoPingTail = _autoPingTail.then((_) async {
+      try {
+        if (!ref.mounted) return;
+        final settings = await ref.read(storageProvider).getSettings();
+        if (!ref.mounted || !settings.autoPing) return;
+        if (subscriptionId == null) {
+          await _autoPingOnStartup();
+        } else if (!ref.read(pingingScopesProvider).contains(subscriptionId)) {
+          await pingSubscription(subscriptionId);
+        }
+      } catch (e) {
+        AppLogger.instance.debug('Auto ping failed', error: e);
+      } finally {
+        _pendingAutoPings.remove(subscriptionId);
+      }
+    });
+  }
+
   // на возврат в приложение не чаще раза в 15 минут, иначе каждое переключение окон гоняло бы пинг
-  Future<void> autoPingAll() async {
+  Future<void> _autoPingOnStartup() async {
     final last = _lastAutoPing;
     if (last != null &&
         DateTime.now().difference(last) < const Duration(minutes: 15)) {
       return;
     }
-    if (!(await ref.read(storageProvider).getSettings()).autoPing) return;
     await _initialLoad;
-    if (state.servers.isEmpty ||
+    if (!ref.mounted ||
+        state.servers.isEmpty ||
         ref.read(pingingServerIdsProvider).isNotEmpty) {
       return;
     }
     _lastAutoPing = DateTime.now();
     await pingAll();
-  }
-
-  Future<void> autoPingSubscription(String subscriptionId) async {
-    if (!(await ref.read(storageProvider).getSettings()).autoPing) return;
-    if (ref.read(pingingScopesProvider).contains(subscriptionId)) return;
-    try {
-      await pingSubscription(subscriptionId);
-    } catch (e) {
-      // все замеры упали; при ручном пинге показали бы сообщение, а тут его показать некому
-      AppLogger.instance.debug('Auto ping failed', error: e);
-    }
   }
 
   Future<void> _load() async {

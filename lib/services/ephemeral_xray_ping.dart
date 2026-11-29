@@ -13,6 +13,7 @@ import '../tunnel/macos_core_paths.dart';
 import '../tunnel/windows_core_paths.dart';
 import '../tunnel/vpn_backend.dart';
 import '../utils/pooled.dart';
+import 'http_probe_response_reader.dart';
 import 'windows_desktop_service.dart';
 
 final _ansiEscape = RegExp(r'\x1B\[[0-9;]*[A-Za-z]');
@@ -433,7 +434,10 @@ class EphemeralXrayPing {
         // в TUN свободный порт уводит чужое исходящее соединение, пока ядро стартует, отсюда address already in use
         await _killProcess(process);
         process = null;
-        if (startup.exitCode == null || attempt == 1) {
+        // exit 23 у xray означает ошибку конфига, смена порта её не исправит
+        if (startup.exitCode == null ||
+            attempt == 1 ||
+            (core == VpnBackend.xray && startup.exitCode == 23)) {
           return (
             success: false,
             latencyMs: null,
@@ -625,7 +629,7 @@ class EphemeralXrayPing {
     final readTimeout = Duration(milliseconds: timeoutMs.clamp(1000, 8000));
 
     Socket? raw;
-    _HttpResponseReader? reader;
+    HttpProbeResponseReader? reader;
     try {
       // HttpClient не переиспользует туннель CONNECT: каждый запрос платил заново TCP, CONNECT и TLS,
       // и сервер с честными 50 мс показывал 200
@@ -635,7 +639,7 @@ class EphemeralXrayPing {
         timeout: connectTimeout,
       );
       raw.setOption(SocketOption.tcpNoDelay, true);
-      reader = _HttpResponseReader(raw);
+      reader = HttpProbeResponseReader(raw);
 
       raw.write('CONNECT $host:$port HTTP/1.1\r\nHost: $host:$port\r\n\r\n');
       await raw.flush();
@@ -661,7 +665,7 @@ class EphemeralXrayPing {
             : null,
       ).timeout(connectTimeout);
       raw = tls;
-      reader = _HttpResponseReader(tls);
+      reader = HttpProbeResponseReader(tls);
 
       // первая попытка платит за рукопожатие, вторая меряет чистое время ответа
       UrlTestResult? best;
@@ -778,152 +782,5 @@ class EphemeralXrayPing {
       );
     } catch (_) {}
     await Future<void>.delayed(const Duration(milliseconds: 80));
-  }
-}
-
-// тело каждого ответа дочитываем до конца, иначе следующий GET прочитает хвост предыдущего
-class _HttpResponseReader {
-  _HttpResponseReader(Stream<List<int>> socket) {
-    _sub = socket.listen(
-      (data) {
-        _buffer.addAll(data);
-        _wake();
-      },
-      onDone: () {
-        _done = true;
-        _wake();
-      },
-      onError: (Object e) {
-        _error = e;
-        _wake();
-      },
-      cancelOnError: false,
-    );
-  }
-
-  late final StreamSubscription<List<int>> _sub;
-  final List<int> _buffer = [];
-  bool _done = false;
-  Object? _error;
-  Completer<void>? _waiter;
-
-  void _wake() {
-    final waiter = _waiter;
-    _waiter = null;
-    if (waiter != null && !waiter.isCompleted) waiter.complete();
-  }
-
-  Future<void> _more(DateTime deadline) {
-    if (_error != null) throw _error!;
-    if (_done) throw const SocketException('connection closed by peer');
-    final left = deadline.difference(DateTime.now());
-    if (left <= Duration.zero) throw TimeoutException('read');
-    return (_waiter ??= Completer<void>()).future.timeout(left);
-  }
-
-  // после CONNECT по сокету пойдёт TLS, лишний байт читать нельзя
-  Future<({int status, bool closing})> readResponse(
-    DateTime deadline, {
-    bool headOnly = false,
-  }) async {
-    var end = -1;
-    while ((end = _indexOf(13, 10, 13, 10)) < 0) {
-      await _more(deadline);
-    }
-    final head = String.fromCharCodes(_buffer.sublist(0, end));
-    _buffer.removeRange(0, end + 4);
-
-    final lines = head.split('\r\n');
-    final status = _parseStatus(lines.isEmpty ? '' : lines.first);
-    final headers = <String, String>{};
-    for (final line in lines.skip(1)) {
-      final i = line.indexOf(':');
-      if (i > 0) {
-        headers[line.substring(0, i).trim().toLowerCase()] = line
-            .substring(i + 1)
-            .trim();
-      }
-    }
-    final closing = (headers['connection'] ?? '').toLowerCase().contains(
-      'close',
-    );
-
-    if (status >= 100 && status < 200) {
-      return readResponse(deadline, headOnly: headOnly);
-    }
-    if (headOnly || status == 204 || status == 304) {
-      return (status: status, closing: closing);
-    }
-
-    final chunked = (headers['transfer-encoding'] ?? '').toLowerCase().contains(
-      'chunked',
-    );
-    if (chunked) {
-      await _drainChunked(deadline);
-    } else {
-      final length = int.tryParse(headers['content-length'] ?? '');
-      if (length != null) {
-        await _drainExactly(length, deadline);
-      } else if (closing) {
-        while (!_done) {
-          await _more(deadline);
-        }
-        _buffer.clear();
-      }
-    }
-    return (status: status, closing: closing);
-  }
-
-  Future<void> _drainExactly(int count, DateTime deadline) async {
-    while (_buffer.length < count) {
-      await _more(deadline);
-    }
-    _buffer.removeRange(0, count);
-  }
-
-  Future<void> _drainChunked(DateTime deadline) async {
-    while (true) {
-      var nl = -1;
-      while ((nl = _indexOf(13, 10)) < 0) {
-        await _more(deadline);
-      }
-      final sizeLine = String.fromCharCodes(_buffer.sublist(0, nl));
-      _buffer.removeRange(0, nl + 2);
-      final size =
-          int.tryParse(sizeLine.split(';').first.trim(), radix: 16) ?? 0;
-      if (size == 0) {
-        while (true) {
-          var tail = -1;
-          while ((tail = _indexOf(13, 10)) < 0) {
-            await _more(deadline);
-          }
-          _buffer.removeRange(0, tail + 2);
-          if (tail == 0) return;
-        }
-      }
-      await _drainExactly(size + 2, deadline);
-    }
-  }
-
-  int _indexOf(int a, int b, [int? c, int? d]) {
-    final len = c == null ? 2 : 4;
-    for (var i = 0; i + len - 1 < _buffer.length; i++) {
-      if (_buffer[i] != a || _buffer[i + 1] != b) continue;
-      if (c == null) return i;
-      if (_buffer[i + 2] == c && _buffer[i + 3] == d) return i;
-    }
-    return -1;
-  }
-
-  static int _parseStatus(String line) {
-    final parts = line.split(' ');
-    if (parts.length < 2) return 0;
-    return int.tryParse(parts[1]) ?? 0;
-  }
-
-  Future<void> cancel() async {
-    try {
-      await _sub.cancel();
-    } catch (_) {}
   }
 }

@@ -73,6 +73,36 @@ void main() {
     expect(results, isNull);
   });
 
+  test('Xray configuration error does not restart on another port', () async {
+    final dir = await Directory.systemTemp.createTemp('keqdroid_ping_exit_23');
+    addTearDown(() => dir.delete(recursive: true));
+    final starts = File('${dir.path}${Platform.pathSeparator}starts');
+    final core = File(
+      '${dir.path}${Platform.pathSeparator}'
+      '${Platform.isWindows ? 'xray.cmd' : 'xray'}',
+    );
+    await core.writeAsString(
+      Platform.isWindows
+          ? '@echo off\r\necho start>>"${starts.path}"\r\nexit /b 23\r\n'
+          : '#!/bin/sh\nprintf "start\\n" >> "${starts.path}"\nexit 23\n',
+    );
+    if (!Platform.isWindows) {
+      expect((await Process.run('chmod', ['+x', core.path])).exitCode, 0);
+    }
+    EphemeralXrayPing.debugResolveCore = (_) async => core.path;
+
+    final result = await EphemeralXrayPing.urlTest(
+      xrayConfigJson: '{}',
+      socksPort: (await freeProbes(['a'])).single.$2,
+      testUrl: 'https://example.com/',
+      timeoutMs: 1000,
+    );
+
+    expect(result.success, isFalse);
+    expect(result.error, contains('code 23'));
+    expect((await starts.readAsLines()).map((line) => line.trim()), ['start']);
+  });
+
   test('пустая пачка не запускает ядро', () async {
     var asked = false;
     EphemeralXrayPing.debugResolveCore = (_) async {
