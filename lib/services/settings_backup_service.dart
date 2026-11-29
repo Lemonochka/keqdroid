@@ -157,6 +157,7 @@ class SettingsBackupService {
     'pingKeepAlive',
     'autoPing',
     'darkTheme',
+    'followSystemBrightness',
     'followSystemTheme',
     'themePresetId',
     'customThemeSeed',
@@ -311,6 +312,10 @@ class SettingsBackupService {
       final merged = (await storage.getSettings()).toJson();
       for (final key in portableSettingKeys) {
         if (raw.containsKey(key)) merged[key] = raw[key];
+      }
+      if (raw.containsKey('darkTheme') &&
+          !raw.containsKey('followSystemBrightness')) {
+        merged.remove('followSystemBrightness');
       }
       // до 26.09.2026 fake-ip лежал под именем mihomoFakeIp
       if (!raw.containsKey('fakeIp') && raw.containsKey('mihomoFakeIp')) {

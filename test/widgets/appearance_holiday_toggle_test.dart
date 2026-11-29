@@ -72,7 +72,7 @@ void main() {
       final holiday = tester.getRect(find.text('Show holiday decorations'));
       final colors = tester.getRect(_systemColors);
       final hint = tester.getRect(
-        find.text('Light/Dark still switches on its own'),
+        find.text('Light or dark mode can be selected separately'),
       );
       expect(holiday.top, lessThan(colors.top));
       expect(hint.top, greaterThan(colors.bottom));

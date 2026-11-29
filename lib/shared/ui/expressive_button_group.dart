@@ -26,12 +26,14 @@ class ExpressiveConnectedButtons<T> extends StatelessWidget {
     required this.selected,
     required this.onChanged,
     this.height = 40,
+    this.allowReselect = false,
   });
 
   final List<ExpressiveSegment<T>> segments;
   final T selected;
   final ValueChanged<T> onChanged;
   final double height;
+  final bool allowReselect;
 
   static const double _gap = ExpressiveSpacing.hairline;
 
@@ -67,7 +69,7 @@ class ExpressiveConnectedButtons<T> extends StatelessWidget {
                 pillCorner: _pillCorner(height),
                 scheme: scheme,
                 onTap: () {
-                  if (segments[i].value == selected) return;
+                  if (segments[i].value == selected && !allowReselect) return;
                   AppHaptics.selection();
                   onChanged(segments[i].value);
                 },

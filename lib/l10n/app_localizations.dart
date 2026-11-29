@@ -1082,7 +1082,7 @@ abstract class AppLocalizations {
   /// No description provided for @themePaletteHint.
   ///
   /// In en, this message translates to:
-  /// **'Light/Dark still switches on its own'**
+  /// **'Light or dark mode can be selected separately'**
   String get themePaletteHint;
 
   /// No description provided for @themeUseSystemColors.

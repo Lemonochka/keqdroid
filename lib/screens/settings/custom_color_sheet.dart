@@ -104,7 +104,7 @@ class _CustomColorSheetState extends State<_CustomColorSheet> {
     final seed = _color.toColor();
     final preview = ColorScheme.fromSeed(
       seedColor: seed,
-      brightness: widget.current.darkTheme ? Brightness.dark : Brightness.light,
+      brightness: theme.brightness,
       dynamicSchemeVariant: _variant,
     );
 

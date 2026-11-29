@@ -3,6 +3,7 @@ import 'dart:io' show Platform;
 import 'dart:ui' as ui show DisplayFeature;
 
 import 'package:dynamic_color/dynamic_color.dart';
+import 'package:flutter/foundation.dart' show defaultTargetPlatform;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
@@ -411,6 +412,11 @@ class KeqdroidApp extends ConsumerWidget {
   }
 }
 
+bool followsAndroidBrightness(AppSettings settings) =>
+    !PlatformBootstrap.isDesktop &&
+    defaultTargetPlatform == TargetPlatform.android &&
+    settings.followSystemBrightness;
+
 // фон окна Android идёт от системной темы, и на HyperOS под навигацией была белая полоса
 Color? _lastWindowBackground;
 
@@ -465,16 +471,12 @@ class _ThemedApp extends ConsumerWidget {
 
     final locale = localeFromSettings(settings);
 
-    final activeScheme = settings.darkTheme
-        ? dark(useSystem ? darkScheme : customDark)
-        : (useSystem ? lightScheme : customLight);
-    _syncAndroidWindowBackground(activeScheme.surface);
-    _syncHomeWidgetPalette(activeScheme);
-
     return MaterialApp(
       onGenerateTitle: (context) => AppLocalizations.of(context)!.appTitle,
       debugShowCheckedModeBanner: false,
-      themeMode: settings.darkTheme ? ThemeMode.dark : ThemeMode.light,
+      themeMode: followsAndroidBrightness(settings)
+          ? ThemeMode.system
+          : (settings.darkTheme ? ThemeMode.dark : ThemeMode.light),
       // анимация темы пересобирает всё дерево на каждом кадре, на Pixel 6a по 55 мс
       themeAnimationDuration: Duration.zero,
       theme: buildAppTheme(
@@ -507,6 +509,8 @@ class _ThemedApp extends ConsumerWidget {
               )
             : base;
         final theme = Theme.of(context);
+        _syncAndroidWindowBackground(theme.colorScheme.surface);
+        _syncHomeWidgetPalette(theme.colorScheme);
         final icons = theme.brightness == Brightness.dark
             ? Brightness.light
             : Brightness.dark;

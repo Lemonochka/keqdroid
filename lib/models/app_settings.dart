@@ -25,6 +25,7 @@ class AppSettings {
   // при запуске и после обновления подписки, без кнопки
   final bool autoPing;
   final bool darkTheme;
+  final bool followSystemBrightness;
   final bool followSystemTheme;
   final String themePresetId;
 
@@ -115,6 +116,7 @@ class AppSettings {
     this.pingKeepAlive = true,
     this.autoPing = false,
     this.darkTheme = false,
+    bool? followSystemBrightness,
     this.followSystemTheme = true,
     this.themePresetId = 'ocean',
     this.customThemeSeed = '',
@@ -162,7 +164,7 @@ class AppSettings {
     this.showUptimeInNotification = true,
     this.notifySubscriptionUpdates = true,
     this.uiScale = 1.0,
-  });
+  }) : followSystemBrightness = followSystemBrightness ?? !darkTheme;
 
   Map<String, dynamic> toJson() => {
     'localPort': localPort,
@@ -180,6 +182,7 @@ class AppSettings {
     'pingKeepAlive': pingKeepAlive,
     'autoPing': autoPing,
     'darkTheme': darkTheme,
+    'followSystemBrightness': followSystemBrightness,
     'followSystemTheme': followSystemTheme,
     'themePresetId': themePresetId,
     'customThemeSeed': customThemeSeed,
@@ -268,6 +271,8 @@ class AppSettings {
       pingKeepAlive: json['pingKeepAlive'] as bool? ?? true,
       autoPing: json['autoPing'] as bool? ?? false,
       darkTheme: json['darkTheme'] as bool? ?? false,
+      // старые настройки писали false по умолчанию, только true отличим от отсутствия выбора
+      followSystemBrightness: json['followSystemBrightness'] as bool?,
       followSystemTheme: json['followSystemTheme'] as bool? ?? true,
       themePresetId: json['themePresetId'] as String? ?? 'ocean',
       customThemeSeed: json['customThemeSeed'] as String? ?? '',
@@ -444,6 +449,7 @@ class AppSettings {
     bool? pingKeepAlive,
     bool? autoPing,
     bool? darkTheme,
+    bool? followSystemBrightness,
     bool? followSystemTheme,
     String? themePresetId,
     String? customThemeSeed,
@@ -507,6 +513,9 @@ class AppSettings {
     pingKeepAlive: pingKeepAlive ?? this.pingKeepAlive,
     autoPing: autoPing ?? this.autoPing,
     darkTheme: darkTheme ?? this.darkTheme,
+    followSystemBrightness:
+        followSystemBrightness ??
+        (darkTheme == null && this.followSystemBrightness),
     followSystemTheme: followSystemTheme ?? this.followSystemTheme,
     themePresetId: themePresetId ?? this.themePresetId,
     customThemeSeed: customThemeSeed ?? this.customThemeSeed,
@@ -594,6 +603,7 @@ class AppSettings {
           pingKeepAlive == other.pingKeepAlive &&
           autoPing == other.autoPing &&
           darkTheme == other.darkTheme &&
+          followSystemBrightness == other.followSystemBrightness &&
           followSystemTheme == other.followSystemTheme &&
           themePresetId == other.themePresetId &&
           customThemeSeed == other.customThemeSeed &&
@@ -668,6 +678,7 @@ class AppSettings {
     pingKeepAlive,
     autoPing,
     darkTheme,
+    followSystemBrightness,
     followSystemTheme,
     themePresetId,
     customThemeSeed,

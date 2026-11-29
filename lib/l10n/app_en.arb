@@ -470,7 +470,7 @@
   "themeModeLight": "Light",
   "themeCustomizationTitle": "Appearance",
   "themeUseDynamicColors": "Use Android dynamic colors",
-  "themePaletteHint": "Light/Dark still switches on its own",
+  "themePaletteHint": "Light or dark mode can be selected separately",
   "themeUseSystemColors": "Use system accent colors",
   "themeColorThemesTitle": "Color themes",
   "serversColumnsTitle": "Multiple columns",

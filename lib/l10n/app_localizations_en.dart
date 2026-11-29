@@ -597,7 +597,7 @@ class AppLocalizationsEn extends AppLocalizations {
   String get themeUseDynamicColors => 'Use Android dynamic colors';
 
   @override
-  String get themePaletteHint => 'Light/Dark still switches on its own';
+  String get themePaletteHint => 'Light or dark mode can be selected separately';
 
   @override
   String get themeUseSystemColors => 'Use system accent colors';

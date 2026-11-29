@@ -15,7 +15,7 @@ class _ThemeCustomizationCard extends ConsumerWidget {
     final settings = settingsAsync.value ?? const AppSettings();
     // themePresetFor: своей темы в списке нет, и resolveThemePreset дал бы Ocean
     final preset = themePresetFor(settings);
-    final modeLabel = settings.darkTheme
+    final modeLabel = Theme.of(context).brightness == Brightness.dark
         ? l10n.themeModeDark
         : l10n.themeModeLight;
     final isDesktop = PlatformBootstrap.isDesktop;
@@ -670,6 +670,7 @@ class _AppearanceThemesTab extends StatelessWidget {
     AppLocalizations l10n,
     bool isDesktop,
   ) {
+    final isDark = Theme.of(context).brightness == Brightness.dark;
     return [
       ExpressiveConnectedButtons<bool>(
         segments: [
@@ -684,7 +685,8 @@ class _AppearanceThemesTab extends StatelessWidget {
             icon: Icons.dark_mode_rounded,
           ),
         ],
-        selected: current.darkTheme,
+        selected: isDark,
+        allowReselect: followsAndroidBrightness(current),
         onChanged: (v) => onSave(current.copyWith(darkTheme: v)),
         height: 56,
       ),
@@ -694,9 +696,9 @@ class _AppearanceThemesTab extends StatelessWidget {
           _AppearanceSwitchTile(
             icon: Icons.contrast_rounded,
             title: l10n.appearanceAmoled,
-            subtitle: current.darkTheme ? null : l10n.appearanceAmoledNeedsDark,
+            subtitle: isDark ? null : l10n.appearanceAmoledNeedsDark,
             value: current.amoledBlack,
-            onChanged: current.darkTheme
+            onChanged: isDark
                 ? (v) => onSave(current.copyWith(amoledBlack: v))
                 : null,
           ),
@@ -832,11 +834,8 @@ class _ThemePresetGrid extends StatelessWidget {
 
   static const double _targetTileWidth = 190;
 
-  ColorScheme _previewScheme(ThemePreset preset) {
-    final scheme = buildPresetScheme(
-      preset,
-      current.darkTheme ? Brightness.dark : Brightness.light,
-    );
+  ColorScheme _previewScheme(ThemePreset preset, Brightness brightness) {
+    final scheme = buildPresetScheme(preset, brightness);
     return current.amoledBlack ? applyAmoledBlack(scheme) : scheme;
   }
 
@@ -908,7 +907,7 @@ class _ThemePresetGrid extends StatelessWidget {
                   ),
                   child: _ThemePresetTile(
                     name: l10n.appearanceCustomColorTitle,
-                    scheme: _previewScheme(preset),
+                    scheme: _previewScheme(preset, theme.brightness),
                     iconShape: iconShape,
                     selected: customSelected,
                     padding: _padding,
@@ -944,7 +943,7 @@ class _ThemePresetGrid extends StatelessWidget {
                 ),
                 child: _ThemePresetTile(
                   name: preset.name,
-                  scheme: _previewScheme(preset),
+                  scheme: _previewScheme(preset, theme.brightness),
                   iconShape: iconShape,
                   selected: selected,
                   padding: _padding,

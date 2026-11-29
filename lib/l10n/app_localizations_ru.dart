@@ -604,7 +604,7 @@ class AppLocalizationsRu extends AppLocalizations {
   String get themeCustomizationTitle => 'Внешний вид';
 
   @override
-  String get themeUseDynamicColors => 'Использовать тему Android';
+  String get themeUseDynamicColors => 'Использовать цвета Android';
 
   @override
   String get themePaletteHint => 'Светлая/тёмная переключается отдельно';
