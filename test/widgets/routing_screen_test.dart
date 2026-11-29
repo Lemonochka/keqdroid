@@ -1849,6 +1849,21 @@ void main() {
     String sharedLink(WidgetTester tester) =>
         tester.widget<SelectableText>(find.byType(SelectableText)).data!;
 
+    testWidgets('profile share clears the Android bottom navigation', (
+      tester,
+    ) async {
+      tester.view.padding = const FakeViewPadding(bottom: 126);
+      tester.view.viewPadding = const FakeViewPadding(bottom: 126);
+      await _pump(tester, routes: const [_direct]);
+      await tester.tap(find.byIcon(Icons.qr_code_2_rounded));
+      await tester.pumpAndSettle();
+
+      expect(
+        tester.getRect(find.byType(ElevatedButton).last).bottom,
+        lessThanOrEqualTo((2400 - 126) / 2.625),
+      );
+    });
+
     testWidgets('из меню профиля: QR и ссылка, которую разберёт получатель', (
       tester,
     ) async {

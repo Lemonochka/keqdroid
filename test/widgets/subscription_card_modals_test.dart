@@ -148,6 +148,29 @@ void main() {
     _shown = _sub;
   });
 
+  for (final (action, label) in [
+    (_en.subscriptionsEditSubscription, _en.subscriptionsSave),
+    (
+      _en.subscriptionsShareButton,
+      Platform.isLinux ? _en.subscriptionsSave : _en.subscriptionsShareAction,
+    ),
+  ]) {
+    testWidgets('$action clears the Android bottom navigation', (tester) async {
+      tester.view.padding = const FakeViewPadding(bottom: 48);
+      tester.view.viewPadding = const FakeViewPadding(bottom: 48);
+      await _openFromMenu(tester, action);
+
+      expect(tester.getRect(find.text(label)).bottom, lessThanOrEqualTo(2352));
+      final button = find.ancestor(
+        of: find.text(label),
+        matching: find.byWidgetPredicate(
+          (widget) => widget is FilledButton || widget is ElevatedButton,
+        ),
+      );
+      expect(tester.getRect(button).bottom, lessThanOrEqualTo(2352));
+    });
+  }
+
   group('protocols', () {
     const counts = {'vless': 28, 'hysteria2': 12, 'trojan': 6, 'ss': 6};
 

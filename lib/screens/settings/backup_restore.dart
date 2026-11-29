@@ -157,7 +157,7 @@ class _BackupRestoreScreenState extends ConsumerState<_BackupRestoreScreen> {
         context: context,
         showDragHandle: true,
         isScrollControlled: true,
-        builder: (sheetCtx) => SingleChildScrollView(
+        builder: (sheetCtx) => ScrollableSheetBody(
           padding: const EdgeInsets.fromLTRB(16, 4, 16, 24),
           child: Column(
             mainAxisSize: MainAxisSize.min,

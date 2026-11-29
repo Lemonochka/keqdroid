@@ -60,6 +60,50 @@ Future<void> _openIdentitySheet(WidgetTester tester) async {
 }
 
 void main() {
+  testWidgets('add button clears the Android bottom navigation', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(412, 820);
+    tester.view.devicePixelRatio = 1;
+    tester.view.viewPadding = const FakeViewPadding(bottom: 48);
+    tester.view.padding = const FakeViewPadding(bottom: 48);
+    addTearDown(tester.view.reset);
+    await _pumpTab(tester);
+    await tester.tap(find.byIcon(Icons.add_rounded));
+    await tester.pumpAndSettle();
+
+    expect(
+      tester.getRect(find.widgetWithText(FilledButton, 'Add & Fetch')).bottom,
+      lessThanOrEqualTo(772),
+    );
+  });
+
+  testWidgets('add form scrolls on a short display with the keyboard', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(400, 640);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    await _pumpTab(tester);
+    await tester.tap(find.byIcon(Icons.add_rounded));
+    await tester.pumpAndSettle();
+    final url = find.byType(TextField).last;
+    await tester.tap(url);
+    await tester.enterText(url, 'https://example.com/sub');
+    tester.view.viewInsets = const FakeViewPadding(bottom: 320);
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+
+    final submit = find.widgetWithText(FilledButton, 'Add & Fetch');
+    await tester.ensureVisible(submit);
+    await tester.pumpAndSettle();
+    expect(tester.getRect(submit).bottom, lessThanOrEqualTo(320));
+    expect(
+      tester.widget<TextField>(url).controller?.text,
+      'https://example.com/sub',
+    );
+  });
+
   testWidgets('идентичность настраивается прямо в форме добавления', (
     tester,
   ) async {

@@ -12,13 +12,8 @@ void _showSubscriptionShareSheet(
     context: context,
     isScrollControlled: true,
     showDragHandle: true,
-    builder: (ctx) => Padding(
-      padding: EdgeInsets.fromLTRB(
-        24,
-        20,
-        24,
-        MediaQuery.of(ctx).viewInsets.bottom + 24,
-      ),
+    builder: (ctx) => ScrollableSheetBody(
+      padding: const EdgeInsets.fromLTRB(24, 20, 24, 24),
       child: Column(
         mainAxisSize: MainAxisSize.min,
         children: [

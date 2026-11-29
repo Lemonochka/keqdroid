@@ -29,6 +29,7 @@ import 'package:keqdroid/shared/ui/paced_clock.dart';
 import 'package:keqdroid/shared/ui/server_group_anchors.dart';
 import 'package:keqdroid/shared/ui/scroll_hidden_fab.dart';
 import 'package:keqdroid/shared/ui/scroll_jump_overlay.dart';
+import 'package:keqdroid/shared/ui/scrollable_sheet_body.dart';
 import 'package:keqdroid/shared/ui/server_row.dart';
 import 'package:keqdroid/shared/ui/server_avatar.dart';
 import 'package:keqdroid/shared/ui/expressive_elements.dart';
@@ -826,7 +827,7 @@ class _ServersTabState extends ConsumerState<ServersTab>
       showDragHandle: true,
       // без этого шторка не выше 9/16 экрана, и на телевизоре пункты обрезались
       isScrollControlled: true,
-      builder: (ctx2) => SingleChildScrollView(
+      builder: (ctx2) => ScrollableSheetBody(
         padding: const EdgeInsets.fromLTRB(16, 4, 16, 24),
         child: Column(
           mainAxisSize: MainAxisSize.min,
@@ -1199,13 +1200,8 @@ class _ServersTabState extends ConsumerState<ServersTab>
       isScrollControlled: true,
       showDragHandle: true,
       builder: (ctx2) => StatefulBuilder(
-        builder: (ctx2, setModalState) => Padding(
-          padding: EdgeInsets.fromLTRB(
-            24,
-            24,
-            24,
-            MediaQuery.of(ctx2).viewInsets.bottom + 24,
-          ),
+        builder: (ctx2, setModalState) => ScrollableSheetBody(
+          padding: const EdgeInsets.fromLTRB(24, 24, 24, 24),
           child: Column(
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.start,

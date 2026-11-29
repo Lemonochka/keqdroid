@@ -20,6 +20,7 @@ import 'package:keqdroid/shared/ui/tv_focus.dart';
 import 'package:keqdroid/shared/ui/update_interval_sheet.dart';
 import 'package:keqdroid/shared/ui/horizontal_mouse_scroll.dart';
 import 'package:keqdroid/shared/ui/shape_loading_indicator.dart';
+import 'package:keqdroid/shared/ui/scrollable_sheet_body.dart';
 import 'package:keqdroid/shared/ui/smooth_scroll.dart';
 import 'package:keqdroid/shared/ui/server_avatar.dart' show serverProtocolColor;
 import 'package:path_provider/path_provider.dart';
@@ -298,13 +299,8 @@ class SubscriptionsTab extends ConsumerWidget {
       isScrollControlled: true,
       showDragHandle: true,
       builder: (ctx) => StatefulBuilder(
-        builder: (ctx, setModalState) => Padding(
-          padding: EdgeInsets.fromLTRB(
-            24,
-            24,
-            24,
-            MediaQuery.of(ctx).viewInsets.bottom + 24,
-          ),
+        builder: (ctx, setModalState) => ScrollableSheetBody(
+          padding: const EdgeInsets.fromLTRB(24, 24, 24, 24),
           child: Column(
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.start,

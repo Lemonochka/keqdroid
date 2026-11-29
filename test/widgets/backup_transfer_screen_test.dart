@@ -16,6 +16,7 @@ import 'package:keqdroid/screens/settings_tab.dart';
 import 'package:keqdroid/services/backup_transfer.dart';
 import 'package:keqdroid/services/settings_backup_service.dart';
 import 'package:keqdroid/services/vpn_engine.dart';
+import 'package:keqdroid/shared/ui/expressive_group.dart';
 import 'package:qr_flutter/qr_flutter.dart';
 
 import '../helpers/fake_tunnel_backend.dart';
@@ -148,6 +149,22 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.text(_en.backupTransferTitle), findsOneWidget);
     }
+
+    testWidgets('backup actions clear the Android bottom navigation', (
+      tester,
+    ) async {
+      tester.view.padding = const FakeViewPadding(bottom: 48);
+      tester.view.viewPadding = const FakeViewPadding(bottom: 48);
+      PlatformBootstrap.debugIsDesktopOverride = false;
+      PlatformBootstrap.debugIsTelevisionOverride = false;
+      await openTransferSheet(tester);
+
+      final scan = find.ancestor(
+        of: find.text(_en.backupTransferScan),
+        matching: find.byType(ExpressiveActionTile),
+      );
+      expect(tester.getRect(scan).bottom, lessThanOrEqualTo(1952));
+    });
 
     testWidgets('a phone can receive, give and scan', (tester) async {
       PlatformBootstrap.debugIsDesktopOverride = false;
