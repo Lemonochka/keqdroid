@@ -38,7 +38,8 @@ The full country database on Android is checked the same way: “About” → �
 | Linux, AppImage | the file is replaced in place; if its folder isn't writable, the new version is saved to Downloads |
 | Linux, `.tar.gz` | files in the app folder are replaced |
 | Linux, Arch | the release page opens, update the package through `PKGBUILD` |
-| Linux, app folder not writable | the release page opens |
+| Linux, NixOS or app folder not writable | the release page opens. On NixOS, update the `keqdroid` flake input and rebuild your system |
+| macOS | the app downloads the DMG for your processor, replaces the app in a writable folder, and restarts. If the new version fails to launch, the updater restores the previous app and keeps the DMG. If the app cannot replace itself, it opens the DMG for manual installation |
 
 The app downloads the same kind of file it was installed from: an AppImage updates to an AppImage, a `.deb` to a `.deb`. On Fedora Silverblue, Kinoite, Bazzite and other atomic systems, packages are installed by `rpm-ostree`, so the `.rpm` is just saved to Downloads.
 
@@ -48,7 +49,7 @@ If the VPN was on, it turns back on after the update: on Android after the APK i
 
 ## Verify a file yourself
 
-Releases after 0.35.0 are built in GitHub Actions straight from the [keqdroid repository](https://github.com/Lemonochka/keqdroid). You can check that a file was built there with:
+Releases are built in GitHub Actions from the [keqdroid repository](https://github.com/Lemonochka/keqdroid). To verify where a downloaded file was built, run:
 
 ```bash
 gh attestation verify <file> --repo Lemonochka/keqdroid
@@ -60,4 +61,4 @@ To check a file's hash against `SHA256SUMS`, run for example:
 sha256sum -c SHA256SUMS --ignore-missing
 ```
 
-Code signing for Windows is still being set up, so Windows builds are not signed yet.
+The app verifies the `SHA256SUMS` signature. The 0.40.3 build skipped the SignPath code-signing step for Windows. The macOS app is signed ad hoc and ships without Apple notarization. [0.40.3 build on GitHub Actions](https://github.com/Lemonochka/keqdroid/actions/runs/46277179318)

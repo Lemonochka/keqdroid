@@ -1,6 +1,6 @@
 # Xray or mihomo
 
-Servers in keqdroid run on one of two cores, Xray or mihomo. You pick the core in “Settings” → “About” → “Cores”, Xray is the default. The choice affects servers that both cores support. A server that only one core supports always runs on that core whatever you pick, and “About” says why.
+Servers in keqdroid run on one of two cores, Xray or mihomo. Choose one in “Advanced” → “Core settings” → “Cores”. Xray is the default. Your choice takes effect on the next connection. If only one core supports a server, the app uses that core and explains why in “Core settings”.
 
 ## Why the choice sometimes has no effect
 
@@ -27,12 +27,12 @@ A server is pinged by the same core that will later connect it. Otherwise the pi
 
 ## How the cores differ
 
-Routes, profiles, split tunneling, Fake IP and Auto work the same on both cores. The differences:
+Both cores support routes, profiles, split tunneling, Fake IP, and Auto. Some settings and connection details differ:
 
 | | Xray | mihomo |
 |---|---|---|
 | provider groups, the “Groups” tab | no | yes, see [mihomo groups](/en/mihomo-groups) |
 | traffic under the connect button | combined | can be counted separately for VPN and direct: “Appearance” → “VPN and direct traffic separately”, off by default |
 | rule on the “Connections” screen | rule name, see [the table](/en/routing#which-rule-matched) | type and value, for example `DomainSuffix(vk.com)` |
-| QUIC blocking on Vision servers | yes, see [QUIC](/en/routing#quic-on-vision-servers) | no |
+| QUIC blocking on Vision servers | for supported configurations, see [QUIC](/en/routing#quic-on-vision-servers) | for supported configurations, see [QUIC](/en/routing#quic-on-vision-servers) |
 | DNS over DoT (`tls://`) | no | yes |

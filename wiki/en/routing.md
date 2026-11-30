@@ -103,7 +103,7 @@ From AdBlock lists, only whole-domain rules like `||example.com^` are used. Rule
 
 ## Which rule matched
 
-The “Connections” screen shows which rule matched each connection. On mihomo that's the rule type and value, for example `DomainSuffix(vk.com)`. On Xray it's the rule name:
+Open “Advanced” → “Connections and logs” → “Connections” to see which rule matched. On mihomo you see the rule type and value, for example `DomainSuffix(vk.com)`. On Xray you see the rule name:
 
 | Name | What it is |
 |---|---|
@@ -137,4 +137,4 @@ The “Rules” item in “Ignore from provider” removes the config's rules th
 
 ## QUIC on Vision servers
 
-If the server is connected over VLESS with Vision (`xtls-rprx-vision`) and “Everything else” goes through the VPN, the app blocks QUIC (UDP to port 443). A Vision server doesn't let QUIC through anyway, but it only refuses after a full handshake, so the browser lost time on every attempt. With the block, the browser switches to a regular connection right away. The `xtls-rprx-vision-udp443` variant has no block, because there the server does let QUIC through.
+When keqdroid generates rules for a primary VLESS server with Vision (`xtls-rprx-vision`) and “Everything else” goes through the VPN, both cores get a rule blocking UDP to port 443. This lets the browser fall back from QUIC more quickly. Rules higher in the list still take priority. keqdroid skips this rule for `xtls-rprx-vision-udp443`.

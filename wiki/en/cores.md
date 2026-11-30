@@ -1,8 +1,8 @@
 # Core patches
 
-keqdroid ships two cores: [Xray-core](https://github.com/XTLS/Xray-core) 26.10.10 and [mihomo](https://wiki.metacubex.one/) 1.19.32. Both are built from source with patches: the official builds lack things the app relies on, and they have a few bugs that are fixed here. The patches themselves are in [`tool/patches/`](https://github.com/Lemonochka/keqdroid/tree/master/tool/patches).
+keqdroid 0.40.3 ships [Xray-core](https://github.com/XTLS/Xray-core) 26.11.9 and [mihomo](https://wiki.metacubex.one/) 1.19.34. Both are built from source with keqdroid changes. This page describes the main changes, and the full set is in [`tool/patches/`](https://github.com/Lemonochka/keqdroid/tree/master/tool/patches).
 
-The cores are built with current Go releases that fix known vulnerabilities in Go itself: mihomo with Go 1.26.10, Xray with Go 1.27.3.
+This release builds mihomo with Go 1.26.10 and Xray with Go 1.27.3.
 
 | Patch | Core | Where | What it gives |
 |---|---|---|---|
@@ -14,6 +14,7 @@ The cores are built with current Go releases that fix known vulnerabilities in G
 | [UDP by address](#udp-by-destination-address) | both | everywhere | UDP goes where the routes say |
 | [TUN on desktop](#tun-on-desktop) | Xray | Windows, Linux | split tunneling, honest ping, clean shutdown |
 | [TUN on Linux](#tun-on-linux) | both | Linux | TUN works with strict reverse path filtering, WebRTC doesn't reveal your address, servers on the computer answer people who connect from outside |
+| [TUN on macOS](#tun-on-macos) | Xray | macOS | system DNS queries go through the tunnel |
 | [geo database memory](#geo-database-memory) | mihomo | everywhere | `geosite` and `geoip` rules use less memory |
 
 ## REALITY on mihomo
@@ -26,9 +27,9 @@ The patch reports the same version as the Xray bundled with the app. This versio
 
 ### Firefox fingerprint
 
-Since September 2026, new Xray versions on the server reject connections without a post-quantum key. mihomo's `fp=firefox` fingerprint is taken from an old Firefox that doesn't have that key yet. So as soon as a server owner updated Xray, all REALITY servers with `fp=firefox` stopped working on mihomo with the same “REALITY authentication failed” error. Chrome fingerprints do carry the key, but where the app is used, filters cut connections with a Chrome fingerprint.
+The old `fp=firefox` profile in mihomo did not offer `X25519MLKEM768`. This could cause a “REALITY authentication failed” error on servers that require that key exchange group.
 
-The patch sets a fresh Firefox fingerprint, the same one Xray uses. It will be removed once mihomo updates the fingerprint itself.
+keqdroid builds mihomo with the Firefox 148 profile, which supports this group.
 
 ## Android
 
@@ -83,6 +84,10 @@ There are three patches here. The first is in Xray only, the other two are in bo
 - **Strict reverse path filtering.** Xray put the route into the tunnel in Linux's main routing table. If the system has strict reverse path filtering on (`rp_filter=1`, often turned on for hardening), Linux dropped every reply from the server. By the main table, a reply to that address would go into the tunnel, but it arrived through the network card, so Linux took the packet for a forged one. The core started, but no traffic went through. Now the route lives in a table of its own that rules lead to, as in sing-box and mihomo. Along the way, a DNS query to any address goes into the tunnel, not only to the addresses in `/etc/resolv.conf`.
 - **WebRTC.** A browser also sends WebRTC requests from the address of each network card. In mihomo such a request bypassed the tunnel, and the site saw your real address. Now in both cores everything a regular user's programs send goes into the tunnel.
 - **Replies to connections from outside.** If a server runs on the computer and people connect to it from the internet, Sunshine for game streaming for example, then in Xray its replies went into the tunnel and never reached whoever connected. Now both cores mark replies to connections started from outside, and those replies leave the way the request came in. sing-box does the same. This needs nftables. Without it the core writes a warning to the log, and the replies still go into the tunnel. The exception is a UDP server that doesn't say which address to reply from: its replies go into the tunnel too. Sunshine does say it.
+
+## TUN on macOS
+
+When TUN configures the routes, Xray points the system resolver to a DNS address inside the tunnel. The temporary DNS setting is removed when the core stops. For mihomo, the app enables system DNS interception in the configuration.
 
 ## Geo database memory
 

@@ -13,7 +13,7 @@ type Scene = { title: string; y: number; segs: Seg[]; evs: Ev[]; note?: { from: 
 
 const ru = {
   aria: 'Как Авто ведёт себя во времени: сервер упал и вернулся, пропала сеть',
-  caption: 'Полоса показывает, через какой сервер идёт соединение. Если сервер молчит, а другие отвечают, «Авто» переключается на другой и потом возвращается. Если молчат все, значит, пропала сеть, и «Авто» ничего не трогает.',
+  caption: 'При сбое «Авто» может перейти на запасной сервер, а затем вернуться после двух успешных проверок. Если ни один из проверенных серверов не ответил, «Авто» ждёт следующей проверки.',
   retries: 'проверки через 15 с, 30 с, 1 мин, 2 мин…',
   min: 'мин',
   scenes: [
@@ -28,7 +28,7 @@ const ru = {
       evs: [
         { t: 8, lines: ['Финляндия молчит', '→ Нидерланды'], up: true },
         { t: 13, lines: ['проверка:', 'Финляндия молчит'], up: false },
-        { t: 18, lines: ['Финляндия ответила,', '1 раз из 2'], up: true },
+        { t: 18, lines: ['Финляндия ответила', 'не медленнее, 1 из 2'], up: true },
         { t: 23, lines: ['ответила снова', '→ обратно'], up: false },
       ],
     },
@@ -47,7 +47,7 @@ const ru = {
 
 const en: typeof ru = {
   aria: 'How Auto behaves over time: a server goes down and comes back, the network drops',
-  caption: 'The bar shows which server the connection goes through. If a server is silent while others answer, Auto switches to another one and later switches back. If everything is silent, the network is gone, and Auto leaves things alone.',
+  caption: 'After a failure, Auto can switch to a backup server and return after two successful checks. If no server responds, Auto waits until the next check.',
   retries: 'checks after 15 s, 30 s, 1 min, 2 min…',
   min: 'min',
   scenes: [
@@ -62,7 +62,7 @@ const en: typeof ru = {
       evs: [
         { t: 8, lines: ['Finland is silent', '→ Netherlands'], up: true },
         { t: 13, lines: ['check:', 'Finland is silent'], up: false },
-        { t: 18, lines: ['Finland answered,', '1 time out of 2'], up: true },
+        { t: 18, lines: ['Finland was as fast', 'or faster, 1 of 2'], up: true },
         { t: 23, lines: ['answered again', '→ back'], up: false },
       ],
     },

@@ -1,8 +1,8 @@
 # Auto
 
-Auto keeps the connection on a server from the chosen subscription and switches only when the current server stops responding. A faster server showing up is not a reason to switch: as long as the current one responds, the app stays on it.
+Auto keeps the connection on a server from the chosen subscription. If that server stops responding, Auto looks for a backup. After switching, it checks whether it can return to the previous server.
 
-Auto can be on in only one subscription at a time. When you turn it on, the app picks the server with the best score (more on that below) and, if the VPN is connected, reconnects to it.
+Auto can be on in only one subscription at a time. The app keeps the selected server if it belongs to that subscription, is eligible for Auto, and its latest test was a successful HTTP ping within the past 5 minutes. Otherwise it picks a server by score and applies that choice to the active connection. Selecting a server manually turns Auto off.
 
 ## Server score
 
@@ -20,7 +20,7 @@ For example, three servers each have three recent measurements:
 |---|---|---|---|---|---|
 | Finland | 60, 61, 62 | 61 | 2 | 0 times | **63** |
 | Germany | 20, 25, 300 | 25 | 280 | 0 times | 305 |
-| Netherlands | 15, 18, no answer | 18 | 3 | 1 time | 1021 |
+| Netherlands | 15, no answer, 18 | 18 | 3 | 1 time | 1021 |
 
 Auto picks Finland. Germany's best measurement is faster, but its ping jumps a lot. The Netherlands is the fastest, but it failed to answer once.
 
@@ -50,35 +50,37 @@ While the VPN is on, the app watches the traffic. A check starts if:
 - data goes out but nothing comes back for 2 seconds in a row (5 seconds on a computer);
 - the core couldn't connect to the server;
 - nothing came in for 30 seconds even though something was sent;
-- 5 minutes have passed since the last scheduled check and there was traffic during that time. While nobody is using the device, Auto leaves the servers alone.
+- a scheduled check is due (roughly every 5 minutes) and the traffic counters show activity.
 
-On Android a check doesn't start if the phone has no network at all right now.
+Roughly once a minute, Auto runs an HTTP ping on the current server even when there is no traffic. If the server fails the test, Auto looks for a backup. On Android this check also runs in the background while the app is running. Traffic-triggered checks and scheduled checks of several servers require the app to be in the foreground on Android. If the phone is offline, Auto waits for the network to return.
 
 ## How a check works
 
 The app checks the current server and up to 9 servers with the best scores from the same subscription, the same way [HTTP ping](/en/ping) does. A scheduled check looks at fewer servers: the current one, the server to switch back to, and a couple of the best ones.
 
 - The current one answered: the app stays on it, even if another server answered faster.
-- The current one didn't answer but others did: the app switches to the answering server with the best score.
+- The current one didn't answer but others did: the app switches to the best-scoring server among those that have already responded.
 - Nobody answered: the app asks the neighboring subscriptions, more on that below.
 
-When switching, the score is calculated the same way, except the ping from this check replaces the typical ping. So a server that answered quickly just now but jumped around all day still loses to a steady one.
+If a recovery check finds no working server, the next one tries candidates it has yet to check. Once it has gone through the list, it starts over.
+
+When switching, Auto scores servers using the latest test and their HTTP ping history. Variation in latency and failed tests still count.
 
 ::: details Exact definition
-Let $L$ be the server's ping in this check, $A$ the set of $L$ and the server's answered measurements over 24 hours, and $f$ the number of measurements with no answer over the same time:
+Let $L$ be the server's ping in this check, $A$ the set of $L$ and its successful HTTP pings over 24 hours, and $f$ the number of failed HTTP pings over the same time:
 
 $$
 S' = L + (\max A - \min A) + 1000 \cdot f
 $$
 :::
 
-If the selected server disappears from the subscription after an update, Auto immediately puts the best of the remaining ones in its place and reconnects.
+If a subscription refresh removes the selected server, Auto picks a replacement from the remaining servers. If the server is still there but the provider changed its address or other connection settings, Auto applies the new settings.
 
 ## When the whole subscription is silent
 
 One subscription alone can't tell you whether its servers went down or the network dropped. So the app asks the neighbors: the 2 best servers from the nearest subscription above and from the nearest one below in the list.
 
-**The neighbors are silent too.** Then the network is gone. The app stays on the server and doesn't record these measurements in the history, otherwise after a ride in an elevator the best servers would carry a penalty for a whole day. The next attempt comes after
+**The neighbors are silent too, or there are none to check.** The app stays on the current server and leaves these failures out of the history. That way a network outage won't penalize the servers. The delay before the next check is
 
 $$
 T_k = \min\left(15 \cdot 2^{\,k-1},\ 120\right) \text{ s},
@@ -86,13 +88,13 @@ $$
 
 where $k$ is the attempt number in a row: 15, 30, 60 seconds, then every 2 minutes. On Android a network change, for example from mobile data to Wi-Fi, ends the pause right away.
 
-**The neighbors answer.** Then the network is fine and your own subscription is down. The next check looks at it more widely, up to 30 servers. If the subscription is still silent (that check comes within 5 minutes at most), Auto switches to the best server of the neighboring subscription.
+**The neighbors answer.** The next recovery check can try up to 30 servers in the current subscription. If only the neighbors respond again within 5 minutes, Auto can switch to one of their servers.
 
 ## Switching back
 
-When leaving a server, the app remembers it. Scheduled checks look at it too, and if it answers twice in a row, Auto switches back to it.
+When leaving a server, Auto remembers it. To switch back within the same subscription, the previous server must pass two checks in a row with latency at or below the current server's. When returning from a neighboring subscription, two successful checks are enough. If the previous server is removed or excluded from Auto, the app looks for another server to return to in the original subscription.
 
-While you're on a server from a neighboring subscription, your own subscription is checked once a minute. After 5 failures in a row these checks pause for 15 minutes, so the app doesn't keep measuring servers for your whole subway ride.
+While you're on a server from a neighboring subscription, Auto can check its return target once a minute when there's traffic. On Android the app must be in the foreground for these checks. After 5 failures in a row, the extra checks pause for 15 minutes.
 
 ## Limits
 

@@ -7,7 +7,7 @@ The app runs one of two cores, [Xray-core](https://github.com/XTLS/Xray-core) or
 | Section | What it covers |
 |---|---|
 | [Subscriptions and servers](/en/servers) | adding and updating subscriptions, supported server formats, ready-made configs, chains |
-| [Platforms](/en/platforms) | Android, Android TV, Windows and Linux: controls, permissions, tray, autostart, backup |
+| [Platforms](/en/platforms) | Android, Android TV, Windows, Linux, and macOS: controls, permissions, autostart, backup |
 | [Updates and release signing](/en/updates) | when the app looks for a new version, how it checks the signature and installs the update |
 | [Routing](/en/routing) | the order routes are checked in, how to write sites, how to see which rule matched |
 | [DNS](/en/dns) | who answers DNS queries, custom servers, Fake IP, leak tests |

@@ -14,6 +14,8 @@ Subscriptions are only downloaded over `https`, because they contain server keys
 
 When the VPN is on, the subscription is downloaded through the server, not around it.
 
+A subscription response can be up to 10 MiB. The app stops reading once it exceeds that limit.
+
 ## What the app sends
 
 ### User-Agent
@@ -27,7 +29,7 @@ If the panel returns an HTML page or an error instead of a subscription, the app
 | Header | Value |
 |---|---|
 | `x-hwid` | device ID |
-| `x-device-os` | `Android`, `Windows` or `Linux` |
+| `x-device-os` | `Android`, `Windows`, `Linux`, or `macOS` |
 | `x-ver-os` | OS version |
 | `x-device-model` | phone model or computer name |
 

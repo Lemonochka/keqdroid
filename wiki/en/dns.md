@@ -6,7 +6,7 @@ DNS tells programs which IP address a site has. In VPN mode the core answers pro
 
 ## Interception
 
-In VPN mode the core intercepts all DNS queries from programs and answers them itself. In Proxy mode there's no interception: a program either resolves the address itself or passes the site name to the proxy, and then the core resolves it.
+In VPN mode the core intercepts plain DNS queries that enter the tunnel and answers them. If a program uses its own DoH or DoT, the routing rules handle that query as an encrypted connection. In Proxy mode a program either resolves the address itself or passes the site name to the proxy for the core to resolve.
 
 ### Private DNS on Android
 
@@ -127,11 +127,11 @@ Normally a program waits for the core to find the site's real address, and when 
 
 ## Leak tests show a different resolver
 
-Tests like dnsleaktest show Google or Cloudflare even though the app is set to, say, Quad9. This is not a leak.
+Tests like dnsleaktest can show Google or Cloudflare even when the app is set to Quad9. The resolver name alone cannot tell you whether a query bypassed the VPN.
 
 The core resolves the address with its own DNS to check routes, but sends the server the site name, not the address it found. The server resolves the address again with its own resolver, and that's what the test sees. Only the server's settings can change this.
 
-Another common source of an unexpected resolver is DoH in the browser itself. Firefox uses Cloudflare by default, and the core doesn't see such queries as DNS.
+Encrypted DNS in the browser can also affect the result. If it uses its own DoH, the test may show the resolver selected in the browser.
 
 ## Ready-made config from the provider
 

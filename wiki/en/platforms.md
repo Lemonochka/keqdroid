@@ -18,6 +18,8 @@ You can connect and disconnect:
 
 The notification can show speed and connection time: “Updates and notifications” → “Notifications”.
 
+On Android the app follows the system's light or dark mode until you choose one in “Appearance”. Android colors are a separate setting.
+
 If the VPN was on, it turns itself back on after an app update and after the phone restarts.
 
 ### Permissions
@@ -35,7 +37,7 @@ All permissions except VPN are gathered on the “Permissions” screen in “Ad
 
 ### If the VPN drops in the background
 
-Open “About” → “App log” → “Why the app was closed”. It lists the system's own records: when the firmware stopped the app, when memory ran out, when there was a crash or an update. The button at the top of the screen copies the whole log, send it to the [chat](https://t.me/keqdroid) along with your question.
+Open “Advanced” → “Connections and logs” → “Logs”. If Android has records of the app closing, they appear under “Why the app was closed”. Use “Send the log as a file” at the top of the “Logs” tab to attach the log to your question in the [chat](https://t.me/keqdroid).
 
 ## Android TV
 
@@ -110,13 +112,25 @@ On NixOS, `programs.keqdroid` enables polkit and the `pkexec` wrapper automatica
 
 ### Tray and autostart
 
-The “Linux” section has “Minimize to tray on close”, “Start at login” and “Connect on autostart”.
+In the “Linux” section you can hide the window to the tray on close and start the app at login. On autostart, you can connect to the selected server and keep the window hidden.
 
 With “Minimize to tray on close” on, the close button doesn't quit the app: the window hides to the tray, or gets minimized if there is no tray. In Hyprland, Sway, niri and river the window is simply hidden. Ctrl+Q quits the app.
 
 The tray icon menu lets you connect or disconnect, open the window and quit.
 
 On Linux, hotkeys only work while the app window has focus.
+
+## macOS
+
+macOS 13 or newer. Download the DMG for your processor: `arm64` for Apple Silicon or `x86_64` for Intel. Open the disk image and drag keqdroid into Applications.
+
+### Connecting
+
+In Proxy mode, keqdroid sets the system proxy on active network services and restores their previous settings when you disconnect. For TUN mode, the app offers to install the keqdroid service. macOS asks for an administrator password when you install or update the service. Connections between updates need no password.
+
+### Menu bar and autostart
+
+The keqdroid menu bar icon lets you connect, disconnect, open the window, or quit. In “macOS” settings, you can hide the window on close, start the app at login, and connect automatically. “Start in the tray, without a window” keeps the app in the menu bar on autostart.
 
 ## Backup
 
@@ -131,12 +145,12 @@ On Linux, hotkeys only work while the app window has focus.
 
 The backup leaves out what belongs to the specific device: connection mode, TUN settings, LAN Proxy, the local proxy password, autostart, tray and hotkeys. A restored section fully replaces the current data. When restoring, you pick the file first and then the sections from it.
 
-The backup file is encrypted: a text editor or another client cannot read it, and the subscription links in it are not visible. Any keqdroid release opens it, so keep the file the way you would keep a password. `.json` files from earlier versions open as before.
+The backup file is encrypted with a key built into the app. Official builds with the same key can open the backup without a password. Store it the way you would store a password. You can still restore `.json` backups from earlier versions.
 
 ### To another device
 
 A backup can go to another device without a file when both are on the same Wi-Fi network: “Move to another device” in “Backup & restore”. One device shows a code: “Receive a backup” to take a backup from the other device, or “Send a backup” to give its own. The other device scans that code in “Backup & restore” or with the phone camera. keqdroid asks before it sends anything, and a received backup opens the same choice of sections as a file.
 
-The backup travels encrypted with the key from the code, and the key itself never goes over the network. Only the device that scanned the code can read it. A code works for one transfer and only while its screen is open.
+The backup travels encrypted with the key from the code. The key itself never goes over the network. A code works for one transfer and only while its screen is open.
 
 A computer has no camera, so it shows the code and the phone scans it, in either direction. Two computers use a file. If the phone says the computer does not answer, Windows may have kept keqdroid off the network: the first time a code is shown it can ask for firewall permission.

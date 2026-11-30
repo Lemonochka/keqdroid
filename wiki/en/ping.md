@@ -26,7 +26,7 @@ The test site is chosen in “HTTP test URL”: Google (the default), Cloudflare
 ## When the method changes by itself
 
 - **In VPN mode**, while connected, TCP and ICMP are replaced by HTTP ping: through an active tunnel they would show the same 2–4 ms for every server.
-- **Chains** always use HTTP ping, because TCP and ICMP only check the first hop.
+- **Chains** use HTTP ping in place of TCP and ICMP to check every hop. The speed test is still available.
 - **Hysteria 2 and TUIC** get their UDP port checked instead of TCP. Hysteria 2 with obfuscation doesn't answer this check, so it always uses HTTP ping.
 - **AmneziaWG** uses ICMP instead of TCP ping: it doesn't answer TCP or UDP checks.
 

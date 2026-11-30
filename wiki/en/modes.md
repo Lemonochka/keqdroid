@@ -4,15 +4,15 @@
 
 | | VPN (called TUN on desktop) | Proxy |
 |---|---|---|
-| what goes through the server | all device traffic | only programs set to use the proxy |
+| which traffic keqdroid handles | device traffic, subject to exclusions and routes | traffic from programs that use the proxy |
 | DNS interception | yes | no |
 | per-app routes and split tunneling | work | don't work |
 | Fake IP | works | doesn't work |
-| what it needs | Android: VPN permission. Windows: permission once, to install the keqdroid service. Linux: root | nothing |
+| what it needs | Android: VPN permission. Windows and macOS: administrator approval to install the keqdroid service. Linux: root | proxy settings in the system or the program |
 
-In Proxy mode the app runs SOCKS on `127.0.0.1:2080` and HTTP on `127.0.0.1:2081`. On Windows it sets the system proxy itself, and browsers and most programs pick it up. On Linux the proxy is written into GNOME and KDE settings. Otherwise, set the address and port in the program manually.
+In Proxy mode the app defaults to SOCKS on `127.0.0.1:2080` and HTTP on `127.0.0.1:2081`. It sets the system proxy on Windows and macOS, and writes it into GNOME and KDE settings on Linux. If a program ignores the system proxy, enter the address and port in that program.
 
-In this mode the proxy has no password, because neither the system proxy nor the proxy field in Wi-Fi settings accepts one. Android is the exception: there the password is on by default and can be turned off in “About” → “Password for the local proxy”.
+In desktop Proxy mode, the local ports are open without a password for compatibility with the system proxy. On Android a password is on by default. With Proxy mode selected, you can turn it off in “Advanced” → “Core settings” → “Proxy password”.
 
 In VPN mode the same ports are open too, but protected by a password that changes on every connection. The app itself uses them: to update subscriptions, check for updates and look up the country for the flag. Other programs can't use them.
 
@@ -30,7 +30,7 @@ Works only in VPN mode. The list is shared by all routing profiles.
 
 **Android.** The system itself applies the list: an app left out of the VPN works as if the VPN were off. The “Add Russian apps to bypass” button checks the installed apps from a built-in list.
 
-**Windows and Linux.** Here all traffic enters the tunnel, and the core then sends the programs that shouldn't be in it around the tunnel. You can specify a program by name (`chrome.exe`, `firefox`) or by full path. A name matches any program with that name, a path matches only that one. On Windows case doesn't matter, and the app adds `.exe` itself. In “All apps” mode, Tailscale, WireGuard and OpenVPN always bypass the tunnel so you don't end up with a tunnel inside a tunnel. On Windows, “Strict route” (on by default) blocks DNS outside the tunnel: if the second VPN runs its own DNS (such as Tailscale MagicDNS), turn it off in TUN settings.
+**Windows, Linux, and macOS.** On desktop, the core applies the exclusions. You can specify a program by name (`chrome.exe`, `firefox`) or by full path. A name matches any program with that name, a path matches only that one. On Windows case doesn't matter, and the app adds `.exe` itself. In “All apps” mode, Tailscale, WireGuard, and OpenVPN go direct. On Windows, “Strict route” blocks DNS outside the tunnel by default. If the other VPN runs its own DNS, such as Tailscale MagicDNS, turn it off in the TUN settings.
 
 keqdroid itself is never in the VPN, otherwise its connections to the server would loop back into its own tunnel. Its requests go through the local password-protected proxy, so they still go through the server.
 

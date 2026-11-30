@@ -5,10 +5,10 @@ Links that open keqdroid and add something to it: the “Add to keqdroid” butt
 | Platform | Which links it opens |
 |---|---|
 | Android | `keqdroid://`, `keqdis://`, and also `vless://`, `vmess://`, `trojan://`, `ss://`, `hysteria2://`, `hy2://` |
-| Windows | `keqdroid://`, `keqdis://` |
-| Linux | none, paste the link into the app manually |
+| Windows and macOS | `keqdroid://`, `keqdis://` |
+| Linux | `keqdroid://`, `keqdis://` when the keqdroid desktop entry is registered |
 
-You can also simply paste any of these links into the app: the add button on the servers screen understands the same formats.
+On Linux, packages install the desktop entry and the AppImage creates it on launch. If the browser cannot open the link, copy it and paste it through the add menu on the “Servers” tab.
 
 ## Add a subscription
 
