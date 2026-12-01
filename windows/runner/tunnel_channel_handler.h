@@ -32,4 +32,7 @@ void KeqdroidClearSystemProxyOnSessionEnd();
 // после удаления приложение больше не стартует и свой зависший прокси уже не снимет
 void KeqdroidClearStaleSystemProxy();
 
+// перед разрушением FlutterEngine: отключает очередь канала и без блокировки снимает наш системный прокси
+void KeqdroidShutdownTunnelChannel();
+
 #endif  // RUNNER_TUNNEL_CHANNEL_HANDLER_H_

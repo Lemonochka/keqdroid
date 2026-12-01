@@ -101,16 +101,28 @@ part 'subscriptions_provider.dart';
 part 'template_groups_provider.dart';
 part 'vpn_state_provider.dart';
 
-Future<String?> _resolveFirstAddress(String host) async {
+Future<String?> _resolveFirstAddress(String host) =>
+    resolveFirstServerAddress(host);
+
+@visibleForTesting
+Future<String?> resolveFirstServerAddress(
+  String host, {
+  Future<List<InternetAddress>> Function(String)? lookup,
+}) async {
   final trimmed = host.trim();
   if (trimmed.isEmpty || trimmed == '0.0.0.0' || trimmed == '::') return null;
   if (InternetAddress.tryParse(trimmed) != null) {
     return ConfigGeneratorV2.isUsableResolvedServerIp(trimmed) ? trimmed : null;
   }
   try {
-    final addresses = await InternetAddress.lookup(
-      trimmed,
-    ).timeout(const Duration(seconds: 3));
+    final addresses = await (lookup != null
+        ? lookup(trimmed)
+        : InternetAddress.lookup(trimmed).timeout(const Duration(seconds: 3)));
+    for (final item in addresses) {
+      if (ConfigGeneratorV2.isUsableResolvedServerIpv4(item.address)) {
+        return item.address;
+      }
+    }
     for (final item in addresses) {
       if (ConfigGeneratorV2.isUsableResolvedServerIp(item.address)) {
         return item.address;

@@ -227,7 +227,7 @@ internal fun mihomoConfigWithPhysicalDns(text: String, physicalDns: List<String>
         dns.put("proxy-server-nameserver", rewriteList(it, directSuffix = false, appendAll = false))
     }
     dns.optJSONArray("direct-nameserver")?.let {
-        dns.put("direct-nameserver", rewriteList(it, directSuffix = false, appendAll = true))
+        dns.put("direct-nameserver", rewriteList(it, directSuffix = false, appendAll = false))
     }
     dns.optJSONObject("nameserver-policy")?.let { policy ->
         val keys = policy.keys().asSequence().toList()

@@ -435,7 +435,7 @@ class LinuxBackgroundService with WindowListener, TrayListener {
     if (_signalsBound || !Platform.isLinux) return;
     _signalsBound = true;
     Future<void> handleSignal(ProcessSignal _) async {
-      if (_quitting) exit(0);
+      if (_quitting) return;
       _quitting = true;
       try {
         await onQuit?.call();

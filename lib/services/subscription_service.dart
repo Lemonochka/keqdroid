@@ -70,7 +70,7 @@ class SubscriptionProfileHeaders {
       !remindExpiry;
 
   static final _bodyLine = RegExp(
-    r'^#\s*(profile-title|profile_title|announce|profile-announce|support-url|profile-support-url|profile-web-page-url|profile-webpage-url|profile-update-interval|update-interval|new-url|new-domain|fallback-url|notification-subs-expire)\s*:?\s*(.+?)\s*$',
+    r'^#\s*(profile-title|profile_title|announce|profile-announce|support-url|profile-support-url|profile-web-page-url|profile-webpage-url|profile-update-interval|update-interval|new-url|new-domain|fallback-url|notification-subs-expire)(?:\s*:\s*|\s+)(.+?)\s*$',
     caseSensitive: false,
     multiLine: true,
   );
@@ -441,6 +441,13 @@ class SubscriptionService {
     return false;
   }
 
+  // пул Fake-IP sing-box (fc00::/18), когда подписку качают через соседний клиент в РФ
+  static bool _isSingboxFakeIpv6(InternetAddress addr) {
+    if (addr.type != InternetAddressType.IPv6) return false;
+    final b = addr.rawAddress;
+    return b.length == 16 && b[0] == 0xfc && b[1] == 0x00 && (b[2] & 0xc0) == 0;
+  }
+
   static Future<bool> hostResolvesToDisallowedIp(String host) async {
     final clean =
         (host.startsWith('[') && host.endsWith(']')
@@ -458,7 +465,7 @@ class SubscriptionService {
           ((String h) =>
               InternetAddress.lookup(h).timeout(const Duration(seconds: 5)));
       final addrs = await lookup(clean);
-      return addrs.any(isDisallowedAddress);
+      return addrs.any((a) => !_isSingboxFakeIpv6(a) && isDisallowedAddress(a));
     } on Object {
       return false;
     }
@@ -1622,9 +1629,10 @@ class SubscriptionService {
     CancelToken? cancelToken,
   }) async {
     if (cancelToken?.isCancelled ?? false) {
-      throw DioException.requestCancelled(
-        requestOptions: RequestOptions(path: sub.url),
-        reason: cancelToken?.cancelError,
+      return UpdateResult(
+        success: false,
+        error: cancelToken?.cancelError?.toString() ?? 'Cancelled',
+        subscription: sub,
       );
     }
     final key = '${sub.id}\n${sub.url}\n${sub.userAgent}';
@@ -1664,7 +1672,13 @@ class SubscriptionService {
       cancelToken.whenCancel.then((err) {
         release(fromCancel: true);
         if (!cancelled.isCompleted) {
-          cancelled.completeError(err);
+          cancelled.complete(
+            UpdateResult(
+              success: false,
+              error: err.toString(),
+              subscription: sub,
+            ),
+          );
         }
       }),
     );

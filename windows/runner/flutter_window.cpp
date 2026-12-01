@@ -96,12 +96,12 @@ bool FlutterWindow::OnCreate() {
 void FlutterWindow::OnDestroy() {
   KeqdroidUnregisterAllHotkeys(GetHandle());
   WindowsTrayDispose(GetHandle());
+  // до сноса flutter_controller_: отрезаем отложенные ответы канала и без блокировки снимаем наш прокси
+  KeqdroidShutdownTunnelChannel();
 
   if (flutter_controller_) {
     flutter_controller_ = nullptr;
   }
-  // при закрытии без трея окно гасится раньше, чем Dart успевает снять системный прокси
-  KeqdroidClearStaleSystemProxy();
 
   Win32Window::OnDestroy();
 }

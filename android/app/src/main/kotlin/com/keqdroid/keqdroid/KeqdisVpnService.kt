@@ -97,17 +97,23 @@ class KeqdisVpnService : VpnService() {
             cm.activeNetwork?.let { ordered.add(it) }
             @Suppress("DEPRECATION")
             cm.allNetworks.forEach { ordered.add(it) }
-            val out = LinkedHashSet<String>()
+            val withInternet = LinkedHashSet<String>()
+            val whitelistRouted = LinkedHashSet<String>()
             for (net in ordered) {
                 val caps = cm.getNetworkCapabilities(net) ?: continue
-                if (!caps.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_INTERNET)) continue
                 if (caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_VPN)) continue
+                if (!caps.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_NOT_VPN)) continue
+                if (!caps.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_NOT_RESTRICTED)) continue
                 val lp = cm.getLinkProperties(net) ?: continue
+                val hasInternet = caps.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_INTERNET)
+                val hasRoute = lp.routes.any { it.isDefaultRoute } && lp.linkAddresses.isNotEmpty()
+                if (!hasInternet && !hasRoute) continue
+                val bucket = if (hasInternet) withInternet else whitelistRouted
                 for (dns in lp.dnsServers) {
-                    usablePhysicalDnsServer(dns.hostAddress)?.let { out.add(it) }
+                    usablePhysicalDnsServer(dns.hostAddress)?.let { bucket.add(it) }
                 }
             }
-            out.toList()
+            (withInternet + whitelistRouted).toList()
         }.getOrDefault(emptyList())
 
         const val BROADCAST_ACTION_DISCONNECT = "com.keqdis.vpn.NOTIF_DISCONNECT"
@@ -850,6 +856,7 @@ class KeqdisVpnService : VpnService() {
         if (status != VpnRunStatus.RUNNING) return
 
         if (lastCoreKind == CORE_KIND_MIHOMO) {
+            refreshMihomoPhysicalDnsOnHandover()
             flushMihomoDnsCache()
             if (closeMihomoConnections()) {
                 NativeLog.i("KEQDIS", "handover: mihomo connections closed via API")
@@ -861,6 +868,16 @@ class KeqdisVpnService : VpnService() {
         }
 
         restartCoreAfterHandover()
+    }
+
+    private suspend fun refreshMihomoPhysicalDnsOnHandover() {
+        val path = lastXrayConfigPath ?: return
+        val (port, secret) = mihomoApiCredentials() ?: return
+        val raw = withContext(Dispatchers.IO) { runCatching { File(path).readText() }.getOrNull() } ?: return
+        val withDns = mihomoConfigWithPhysicalDns(raw, collectPhysicalDnsServers(this))
+        if (withDns == raw) return
+        val raised = mihomoSessionLogLevel(withDns)
+        withContext(Dispatchers.IO) { putMihomoConfig(port, secret, raised?.config ?: withDns) }
     }
 
     private suspend fun flushMihomoDnsCache(): Boolean = withContext(Dispatchers.IO) {
@@ -1165,7 +1182,8 @@ class KeqdisVpnService : VpnService() {
             val caps = runCatching { cm.getNetworkCapabilities(net) }.getOrNull()
             val lp = runCatching { cm.getLinkProperties(net) }.getOrNull()
             val isVpn = caps?.hasTransport(android.net.NetworkCapabilities.TRANSPORT_VPN) == true ||
-                (caps != null && !caps.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_NOT_VPN))
+                (caps != null && !caps.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_NOT_VPN)) ||
+                (caps != null && !caps.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_NOT_RESTRICTED))
             UnderlyingCandidate(
                 network = net,
                 isVpn = isVpn,

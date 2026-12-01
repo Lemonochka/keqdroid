@@ -11,11 +11,47 @@
         ],
         "skipFallback": true,
         "timeoutMs": 2500,
-        "serveStale": true,
-        "finalQuery": true
+        "serveStale": true
       },
       {
         "address": "https://1.1.1.1/dns-query",
+        "timeoutMs": 2500,
+        "serveStale": true,
+        "domains": [
+          "domain:lan",
+          "domain:local",
+          "domain:localdomain",
+          "domain:home.arpa",
+          "domain:arpa",
+          "domain:invalid",
+          "full:localhost",
+          "full:router.asus.com",
+          "domain:plex.direct",
+          "full:connectivitycheck.gstatic.com",
+          "full:connectivitycheck.android.com",
+          "domain:msftconnecttest.com",
+          "domain:msftncsi.com",
+          "full:captive.apple.com",
+          "full:detectportal.firefox.com",
+          "full:nmcheck.gnome.org",
+          "full:connect.rom.miui.com",
+          "full:connectivitycheck.platform.hicloud.com",
+          "regexp:^time\\.[^.]+\\.com$",
+          "domain:ntp.org",
+          "domain:mtalk.google.com",
+          "regexp:^(?:.+\\.)?stun\\.[^.]+\\.[^.]+$",
+          "regexp:^(?:.+\\.)?stun\\.[^.]+\\.[^.]+\\.[^.]+$",
+          "full:stun.l.google.com",
+          "full:lens.l.google.com",
+          "full:turn.cloudflare.com",
+          "domain:srv.nintendo.net",
+          "domain:stun.playstation.net",
+          "domain:xboxlive.com"
+        ],
+        "skipFallback": true
+      },
+      {
+        "address": "https://8.8.8.8/dns-query",
         "timeoutMs": 2500,
         "serveStale": true,
         "domains": [
@@ -76,7 +112,8 @@
         "serveStale": true
       }
     ],
-    "queryStrategy": "UseIPv4"
+    "queryStrategy": "UseIPv4",
+    "disableFallbackIfMatch": true
   },
   "fakedns": [
     {

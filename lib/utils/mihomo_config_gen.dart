@@ -1637,7 +1637,7 @@ class MihomoConfigGen {
       'port': HysteriaLinkParams.port(link),
       'password': password,
       if (sni.isNotEmpty) 'sni': sni,
-      if (obfs.isNotEmpty) 'obfs': obfs,
+      if (obfs.isNotEmpty) 'obfs': obfs.toLowerCase(),
       if (obfs.isNotEmpty) 'obfs-password': obfsPassword,
       if (obfs.toLowerCase() == 'gecko' && params.obfsMinPacketSize != null)
         'obfs-min-packet-size': params.obfsMinPacketSize,

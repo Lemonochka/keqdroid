@@ -1139,50 +1139,31 @@ class ConfigGeneratorV2 {
     };
   }
 
-  // fakedns первым в общем переборе: всё, что разложено по domains, по-прежнему получает настоящий адрес;
-  // finalQuery не пускает промах или таймаут на прямых доменах и исключениях в пул подменных IP
+  // fakedns первым в общем переборе: всё, что разложено по domains, получает настоящий адрес через все общие резолверы,
+  // а disableFallbackIfMatch не пускает промах или пустой AAAA в пул подменных IP
   static Map<String, dynamic> _withFakeDns(Map<String, dynamic> dns) {
     final servers = [...((dns['servers'] as List?) ?? const [])];
     bool inFallback(Object? s) =>
         s is String || (s is Map && s['skipFallback'] != true);
     final at = servers.indexWhere(inFallback);
     final head = servers.take(at < 0 ? servers.length : at).toList();
-    String? domainsKey(Object? s) {
-      if (s is! Map) return null;
-      final domains = s['domains'];
-      return domains is List && domains.isNotEmpty ? jsonEncode(domains) : null;
-    }
-
-    final sealedHead = [
-      for (var i = 0; i < head.length; i++)
-        () {
-          final item = head[i];
-          final key = domainsKey(item);
-          if (item is! Map ||
-              key == null ||
-              item.containsKey('finalQuery') ||
-              head.skip(i + 1).any((later) => domainsKey(later) == key)) {
-            return item;
-          }
-          return <String, dynamic>{
-            ...item.cast<String, dynamic>(),
-            'finalQuery': true,
-          };
-        }(),
-    ];
-    final general = at < 0 ? null : servers[at];
+    final generals = at < 0
+        ? const <Object?>[]
+        : servers.skip(at).where(inFallback).toList();
+    final filterRules = fakeIpFilterAsRules();
     return {
       ...dns,
+      'disableFallbackIfMatch': dns['disableFallbackIfMatch'] ?? true,
       'servers': [
-        ...sealedHead,
-        if (general != null)
+        ...head,
+        for (var i = 0; i < generals.length; i++)
           {
-            ...(general is Map
-                ? general.cast<String, dynamic>()
-                : {'address': general}),
-            'domains': fakeIpFilterAsRules(),
+            ...(generals[i] is Map
+                ? (generals[i] as Map).cast<String, dynamic>()
+                : {'address': generals[i]}),
+            'domains': filterRules,
             'skipFallback': true,
-            'finalQuery': true,
+            if (i == generals.length - 1) 'finalQuery': true,
           },
         {'address': 'fakedns'},
         if (at >= 0) ...servers.skip(at),
@@ -1340,11 +1321,11 @@ class ConfigGeneratorV2 {
     final fallbackDns = customSessionHosts.isEmpty
         ? baseFallbackDns
         : <String, dynamic>{
+            ...baseFallbackDns,
             'hosts': {
               ...customSessionHosts,
               ...?(baseFallbackDns['hosts'] as Map?)?.cast<String, dynamic>(),
             },
-            ...baseFallbackDns,
           };
     final ownDns = settings.ignoreProviderDns;
     final effectiveDns = ownDns
@@ -2562,11 +2543,11 @@ class ConfigGeneratorV2 {
             );
             if (resolvedHosts.isEmpty) return built;
             return <String, dynamic>{
+              ...built,
               'hosts': {
                 ...resolvedHosts,
                 ...?(built['hosts'] as Map?)?.cast<String, dynamic>(),
               },
-              ...built,
             };
           })();
 

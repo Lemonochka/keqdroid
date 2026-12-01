@@ -21,6 +21,7 @@
 #include <wininet.h>
 #include <winhttp.h>
 
+#include <atomic>
 #include <cstdio>
 #include <functional>
 #include <memory>
@@ -57,6 +58,9 @@ static const wchar_t kPerConnBypass[] =
     L"172.28.*;172.29.*;172.30.*;172.31.*;192.168.*;169.254.*;[::1]";
 static const wchar_t kLegacyProxyBypass[] = L"127.0.0.1;<local>;::1;localhost";
 static const wchar_t kLegacyPerConnBypass[] = L"localhost;127.0.0.1;::1";
+
+std::mutex g_proxy_mutex;
+std::atomic<bool> g_shutting_down{false};
 
 static const wchar_t kInternetSettingsKey[] =
     L"Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings";
@@ -658,7 +662,11 @@ ProxyApplyResult ApplySystemProxy(bool enabled,
                                   const std::wstring& browser_proxy,
                                   const std::wstring& winhttp_proxy,
                                   bool run_probes = false) {
+  std::lock_guard<std::mutex> lock(g_proxy_mutex);
   ProxyApplyResult result;
+  if (enabled && g_shutting_down.load()) {
+    return result;
+  }
   DWORD wininet_error = 0;
 
   ProxyDebugLog(
@@ -869,15 +877,16 @@ std::queue<std::function<void()>> g_task_queue;
 HWND g_marshal_window = nullptr;
 
 void DrainPlatformThreadTasks() {
+  if (g_shutting_down.load()) return;
   for (;;) {
     std::function<void()> task;
     {
       std::lock_guard<std::mutex> lock(g_task_mutex);
-      if (g_task_queue.empty()) break;
+      if (g_task_queue.empty() || g_shutting_down.load()) break;
       task = std::move(g_task_queue.front());
       g_task_queue.pop();
     }
-    if (task) task();
+    if (task && !g_shutting_down.load()) task();
   }
 }
 
@@ -904,8 +913,10 @@ void EnsureMarshalWindow() {
 }
 
 void PostToPlatformThread(std::function<void()> task) {
+  if (g_shutting_down.load()) return;
   {
     std::lock_guard<std::mutex> lock(g_task_mutex);
+    if (g_shutting_down.load()) return;
     g_task_queue.push(std::move(task));
   }
   if (g_marshal_window != nullptr) {
@@ -1018,6 +1029,7 @@ void KeqdroidClearStaleSystemProxy() {
 // Без WM_SETTINGCHANGE: сеанс кончается, а две рассылки по закрывающимся окнам съели бы до десяти секунд на выход.
 // Без самой уборки после перезагрузки системный трафик шёл в мёртвый порт до открытия приложения
 void KeqdroidClearSystemProxyOnSessionEnd() {
+  std::lock_guard<std::mutex> lock(g_proxy_mutex);
   std::wstring server;
   if (!OurSystemProxyActive(&server)) {
     return;
@@ -1029,6 +1041,41 @@ void KeqdroidClearSystemProxyOnSessionEnd() {
   DWORD ignored = 0;
   SetPerConnectionProxy(false, L"", kPerConnBypass, &ignored);
   SetWinHttpProxy(false, L"");
+}
+
+void KeqdroidShutdownTunnelChannel() {
+  g_shutting_down.store(true);
+  g_vpn_channel.reset();
+  {
+    std::lock_guard<std::mutex> lock(g_task_mutex);
+    std::queue<std::function<void()>> empty;
+    std::swap(g_task_queue, empty);
+  }
+  if (g_marshal_window != nullptr) {
+    ::DestroyWindow(g_marshal_window);
+    g_marshal_window = nullptr;
+  }
+
+  std::lock_guard<std::mutex> lock(g_proxy_mutex);
+  std::wstring server;
+  if (!OurSystemProxyActive(&server)) {
+    return;
+  }
+  ProxyDebugLog("Window destroy: clearing loopback system proxy \"%s\"",
+                WideToUtf8(server).c_str());
+  SetRegistryInternetProxy(false, L"");
+  WriteConnectionSettingsBlob(false, L"", kProxyBypass);
+  DWORD ignored = 0;
+  SetPerConnectionProxy(false, L"", kPerConnBypass, &ignored);
+  SetWinHttpProxy(false, L"");
+  InternetSetOptionW(nullptr, INTERNET_OPTION_SETTINGS_CHANGED, nullptr, 0);
+  InternetSetOptionW(nullptr, INTERNET_OPTION_REFRESH, nullptr, 0);
+  InternetSetOptionW(nullptr, INTERNET_OPTION_PROXY_SETTINGS_CHANGED, nullptr, 0);
+  // SendNotifyMessageW не ждёт зависшие чужие окна, в отличие от SendMessageTimeoutW по 5 с
+  SendNotifyMessageW(HWND_BROADCAST, WM_SETTINGCHANGE, 0,
+                     reinterpret_cast<LPARAM>(const_cast<wchar_t*>(L"InternetSettings")));
+  SendNotifyMessageW(HWND_BROADCAST, WM_SETTINGCHANGE, 0,
+                     reinterpret_cast<LPARAM>(const_cast<wchar_t*>(L"ProxyEnable")));
 }
 
 namespace {
@@ -1070,6 +1117,7 @@ void RegisterKeqdroidTunnelChannel(flutter::FlutterEngine* engine) {
   if (engine == nullptr) {
     return;
   }
+  g_shutting_down.store(false);
 
   KeqdroidInitCoreProcessGuard();
   // сироты ядер убиты выше, а их системный прокси снимаем здесь

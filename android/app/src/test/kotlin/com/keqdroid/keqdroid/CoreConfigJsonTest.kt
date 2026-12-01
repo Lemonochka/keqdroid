@@ -169,4 +169,19 @@ class CoreConfigJsonTest {
             (0 until policy.length()).map { policy.getString(it) },
         )
     }
+
+    @Test
+    fun `mihomoConfigWithPhysicalDns does not leak plain physical DNS into custom direct-nameserver without system`() {
+        val raw = """
+            {
+              "dns": {
+                "enable": true,
+                "nameserver": ["https://dns.quad9.net/dns-query"],
+                "direct-nameserver": ["https://dns.quad9.net/dns-query"]
+              }
+            }
+        """.trimIndent()
+        val out = mihomoConfigWithPhysicalDns(raw, listOf("83.149.24.2"))
+        assertEquals(raw, out)
+    }
 }

@@ -60,7 +60,8 @@ void main() {
   // Ядро опрашивает по доменам, потом всех остальных по порядку, кроме
   // skipFallback: подмена обязана быть первой в этом переборе.
   test('fakedns — первый в общем переборе, исключения только за своих', () {
-    final servers = _servers(_gen(_link, const AppSettings(fakeIp: true)));
+    final c = _gen(_link, const AppSettings(fakeIp: true));
+    final servers = _servers(c);
     final fakeAt = servers.indexWhere((s) => _address(s) == 'fakedns');
     for (final s in servers.take(fakeAt)) {
       expect(
@@ -74,11 +75,10 @@ void main() {
     expect(
       exclusions['finalQuery'],
       isTrue,
-      reason: 'таймаут DoH на исключении не должен проваливаться в fakedns',
+      reason: 'таймаут DoH на последнем исключении не должен проваливаться в fakedns',
     );
-    final directLocal = servers.firstWhere((s) => _address(s) == 'localhost') as Map;
     expect(
-      directLocal['finalQuery'],
+      (c['dns'] as Map)['disableFallbackIfMatch'],
       isTrue,
       reason: 'NODATA/NXDOMAIN на прямом домене не должен выдавать подменный IP',
     );
@@ -153,10 +153,13 @@ void main() {
           const AppSettings(fakeIp: true),
         ),
       );
+      final fakeAt = servers.indexWhere((s) => _address(s) == 'fakedns');
+      expect(fakeAt, greaterThan(0));
       expect(_address(servers[0]), 'tcp://1.1.1.1:53');
-      expect((servers[0] as Map)['skipFallback'], isTrue);
-      expect(_address(servers[1]), 'fakedns');
-      expect(servers[2], 'tcp://1.1.1.1:53');
+      for (final s in servers.take(fakeAt)) {
+        expect((s as Map)['skipFallback'], isTrue);
+      }
+      expect(servers[fakeAt + 1], 'tcp://1.1.1.1:53');
     });
 
     test('свой fakedns автора не трогаем, но перехват и снифер остаются', () {
