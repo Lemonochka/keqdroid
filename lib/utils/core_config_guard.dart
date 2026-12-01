@@ -1,0 +1,210 @@
+import 'dart:convert';
+
+// те же правила, что в windows/tun_service/config_check.cpp и tool/macos_tun_daemon/config_check.go
+class CoreConfigGuard {
+  CoreConfigGuard._();
+
+  static const xrayAllowedTopSections = {
+    'log',
+    'inbounds',
+    'outbounds',
+    'routing',
+    'dns',
+    'policy',
+    'stats',
+    'metrics',
+    'fakedns',
+    'observatory',
+    'burstobservatory',
+    'version',
+  };
+
+  static const xrayProviderTopSections = {
+    'dns',
+    'routing',
+    'outbounds',
+    'policy',
+    'stats',
+    'fakedns',
+    'observatory',
+    'burstobservatory',
+    'version',
+  };
+
+  // script гоняет Lua с os.execute, webhook шлёт наружу, certificateFile и keyFile читают любой локальный файл
+  static const xrayDeniedKeysAnywhere = {
+    'script',
+    'webhook',
+    'certificatefile',
+    'keyfile',
+  };
+
+  static const mihomoDeniedKeysAnywhere = {
+    'write-to-system',
+    'external-controller-unix',
+    'external-controller-pipe',
+  };
+
+  static const mihomoProviderStrippedTopKeys = {
+    'tun',
+    'port',
+    'socks-port',
+    'mixed-port',
+    'redir-port',
+    'tproxy-port',
+    'bind-address',
+    'authentication',
+    'skip-auth-prefixes',
+    'lan-allowed-ips',
+    'lan-disallowed-ips',
+    'listeners',
+    'external-controller',
+    'external-controller-tls',
+    'external-controller-unix',
+    'external-controller-pipe',
+    'external-controller-cors',
+    'external-controller-routing-mark',
+    'external-ui',
+    'external-ui-url',
+    'external-ui-name',
+    'external-doh-server',
+    'secret',
+    'tls',
+    'interface-name',
+    'routing-mark',
+    'ss-config',
+    'vmess-config',
+    'tuic-server',
+    'tunnels',
+    'iptables',
+    'geo-auto-update',
+    'geo-update-interval',
+    'geox-url',
+  };
+
+  static bool isAsciiJsonKey(String key) {
+    for (var i = 0; i < key.length; i++) {
+      final code = key.codeUnitAt(i);
+      if (code < 0x20 || code >= 0x80) return false;
+    }
+    return true;
+  }
+
+  static bool stripXrayDeniedKeys(Object? node, {bool asciiKeysOnly = false}) =>
+      _stripDenied(
+        node,
+        denied: xrayDeniedKeysAnywhere,
+        asciiKeysOnly: asciiKeysOnly,
+      );
+
+  static bool stripMihomoDeniedKeys(Object? node) =>
+      _stripDenied(node, denied: mihomoDeniedKeysAnywhere);
+
+  static bool _stripDenied(
+    Object? node, {
+    required Set<String> denied,
+    bool asciiKeysOnly = false,
+  }) {
+    var changed = false;
+    if (node is Map) {
+      final toRemove = <Object?>[];
+      for (final key in node.keys) {
+        final text = '$key';
+        if (denied.contains(text.toLowerCase()) ||
+            (asciiKeysOnly && !isAsciiJsonKey(text))) {
+          toRemove.add(key);
+        }
+      }
+      for (final key in toRemove) {
+        node.remove(key);
+        changed = true;
+      }
+      for (final value in node.values) {
+        if (_stripDenied(value, denied: denied, asciiKeysOnly: asciiKeysOnly)) {
+          changed = true;
+        }
+      }
+    } else if (node is List) {
+      for (final item in node) {
+        if (_stripDenied(item, denied: denied, asciiKeysOnly: asciiKeysOnly)) {
+          changed = true;
+        }
+      }
+    }
+    return changed;
+  }
+
+  static bool xrayConfigIsSafe(String raw) => _checkJson(
+    raw,
+    topAllowed: xrayAllowedTopSections,
+    deniedAnywhere: xrayDeniedKeysAnywhere,
+    xrayLog: true,
+    asciiKeysOnly: true,
+  );
+
+  static bool mihomoConfigIsSafe(String raw) =>
+      _checkJson(raw, deniedAnywhere: mihomoDeniedKeysAnywhere);
+
+  static bool _checkJson(
+    String raw, {
+    Set<String> topAllowed = const {},
+    required Set<String> deniedAnywhere,
+    bool xrayLog = false,
+    bool asciiKeysOnly = false,
+  }) {
+    final text = raw.startsWith('\uFEFF') ? raw.substring(1) : raw;
+    if (!text.trimLeft().startsWith('{')) return false;
+    final Object? decoded;
+    try {
+      decoded = jsonDecode(text);
+    } on FormatException {
+      return false;
+    }
+    if (decoded is! Map) return false;
+
+    bool checkNode(Object? node, int depth, {required bool top}) {
+      if (depth > 512) return false;
+      if (node is Map) {
+        for (final entry in node.entries) {
+          final key = '${entry.key}';
+          if (asciiKeysOnly && !isAsciiJsonKey(key)) return false;
+          final lower = key.toLowerCase();
+          if (deniedAnywhere.contains(lower)) return false;
+          if (top && topAllowed.isNotEmpty && !topAllowed.contains(lower)) {
+            return false;
+          }
+          if (top && xrayLog && lower == 'log' && entry.value is Map) {
+            final logMap = entry.value as Map;
+            for (final logEntry in logMap.entries) {
+              final logKey = '${logEntry.key}';
+              if (!isAsciiJsonKey(logKey)) return false;
+              final logLower = logKey.toLowerCase();
+              if (deniedAnywhere.contains(logLower)) return false;
+              if (logLower == 'access' || logLower == 'error') {
+                final v = logEntry.value;
+                if (v != null &&
+                    (v is! String ||
+                        (v.isNotEmpty && v.toLowerCase() != 'none'))) {
+                  return false;
+                }
+              } else if (!checkNode(logEntry.value, depth + 1, top: false)) {
+                return false;
+              }
+            }
+          } else if (!checkNode(entry.value, depth + 1, top: false)) {
+            return false;
+          }
+        }
+        return true;
+      }
+      if (node is List) {
+        for (final item in node) {
+          if (!checkNode(item, depth + 1, top: false)) return false;
+        }
+      }
+      return true;
+    }
+
+    return checkNode(decoded, 0, top: true);
+  }
+}

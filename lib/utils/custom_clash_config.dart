@@ -2,6 +2,7 @@ import 'dart:convert';
 
 import 'package:yaml/yaml.dart';
 
+import 'core_config_guard.dart';
 import 'geo_asset_index.dart';
 import 'geo_rule_sanitizer.dart';
 
@@ -16,42 +17,7 @@ class CustomClashConfig {
   static const _remarkKeys = ['remarks', 'remark', 'name', 'profile-name'];
 
   // tun самый опасный: ядро полезет поднимать своё устройство поверх VpnService, и сессия умрёт
-  static const _strippedKeys = {
-    'tun',
-    'port',
-    'socks-port',
-    'mixed-port',
-    'redir-port',
-    'tproxy-port',
-    'bind-address',
-    'authentication',
-    'skip-auth-prefixes',
-    'lan-allowed-ips',
-    'lan-disallowed-ips',
-    'listeners',
-    'external-controller',
-    'external-controller-tls',
-    'external-controller-unix',
-    'external-controller-pipe',
-    'external-controller-cors',
-    'external-ui',
-    'external-ui-url',
-    'external-ui-name',
-    'secret',
-    'tls',
-    'interface-name',
-    'routing-mark',
-    // те же входы, что listeners, только мимо allow-lan: ss, vmess и tuic сервер, проброс портов (hub/executor)
-    'ss-config',
-    'vmess-config',
-    'tuic-server',
-    'tunnels',
-    'iptables',
-    // автообновление geo пошло бы в сеть раньше, чем поднялся туннель
-    'geo-auto-update',
-    'geo-update-interval',
-    'geox-url',
-  };
+  static const _strippedKeys = CoreConfigGuard.mihomoProviderStrippedTopKeys;
 
   static bool looksLikeClash(String raw) {
     final text = raw.trimLeft();
@@ -613,13 +579,12 @@ class CustomClashConfig {
     List<Map<String, dynamic>> extraGroups = const [],
     Map<String, dynamic> extra = const {},
   }) {
-    final out = Map<String, dynamic>.from(map);
-    for (final key in _remarkKeys) {
-      out.remove(key);
-    }
-    for (final key in _strippedKeys) {
-      out.remove(key);
-    }
+    final out = (jsonDecode(jsonEncode(map)) as Map).cast<String, dynamic>();
+    out.removeWhere((key, _) {
+      final lower = key.toLowerCase();
+      return _remarkKeys.contains(lower) || _strippedKeys.contains(lower);
+    });
+    CoreConfigGuard.stripMihomoDeniedKeys(out);
 
     out.addAll(inbound);
     // global и direct ядро исполняет мимо правил, а с ними мимо защиты от утечки и сплита
@@ -634,13 +599,9 @@ class CustomClashConfig {
     if ((ownDns || !_authorDnsEnabled) && dns != null) out['dns'] = dns;
     // свой DNS-сервер на устройстве не нужен, перехват туннеля идёт в резолвер ядра напрямую
     final keptDns = out['dns'];
-    if (keptDns is Map && keptDns.containsKey('listen')) {
-      out['dns'] = {...keptDns}..remove('listen');
-    }
-    // ядро с правами переводило бы системные часы
-    final ntp = out['ntp'];
-    if (ntp is Map && ntp.containsKey('write-to-system')) {
-      out['ntp'] = {...ntp}..remove('write-to-system');
+    if (keptDns is Map) {
+      out['dns'] = {...keptDns}
+        ..removeWhere((k, _) => '$k'.toLowerCase() == 'listen');
     }
 
     out['rules'] = _mergeRules(

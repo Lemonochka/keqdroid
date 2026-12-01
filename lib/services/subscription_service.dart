@@ -150,6 +150,10 @@ class _ResponseTooLargeException extends SubscriptionFetchException {
     : super('Response too large (>10MB)', url: url);
 }
 
+class _UnsafeUrlException extends SubscriptionFetchException {
+  const _UnsafeUrlException(super.message, {required super.url});
+}
+
 class _BoundedSubscriptionAdapter implements HttpClientAdapter {
   _BoundedSubscriptionAdapter(this._inner);
 
@@ -179,6 +183,8 @@ class SubscriptionService {
 
   final LocalProxyPortResolver? _localProxyPort;
   final HttpClient Function() _httpClientFactory;
+  final bool _usesRealNetwork;
+  static Future<List<InternetAddress>> Function(String host)? debugLookupHost;
   String? _cachedHwid;
   String? _cachedDeviceModel;
   static const MethodChannel _platform = MethodChannel('keqdroid_vpn_channel');
@@ -212,10 +218,31 @@ class SubscriptionService {
     HttpClient Function()? httpClientFactory,
   }) : _localProxyPort = localProxyPort,
        _httpClientFactory = httpClientFactory ?? HttpClient.new,
+       _usesRealNetwork = dio == null && httpClientFactory == null,
        _dio = dio ?? _buildDio(localProxyPort: localProxyPort) {
     final adapter = _dio.httpClientAdapter;
     if (adapter is! _BoundedSubscriptionAdapter) {
       _dio.httpClientAdapter = _BoundedSubscriptionAdapter(adapter);
+    }
+  }
+
+  static const _redirectCodes = {301, 302, 303, 307, 308};
+
+  static void _ensureSafeUrl(String url) {
+    if (isSafeUrl(url)) return;
+    if (Uri.tryParse(url)?.scheme.toLowerCase() == 'http') {
+      throw _UnsafeUrlException('Insecure http URL', url: url);
+    }
+    throw _UnsafeUrlException('Forbidden URL', url: url);
+  }
+
+  Future<void> _ensureSafeHop(String url) async {
+    _ensureSafeUrl(url);
+    if (_localProxyPort?.call() != null) return;
+    if (!_usesRealNetwork && debugLookupHost == null) return;
+    final host = Uri.parse(url).host;
+    if (await hostResolvesToDisallowedIp(host)) {
+      throw _UnsafeUrlException('Forbidden URL', url: url);
     }
   }
 
@@ -224,15 +251,54 @@ class SubscriptionService {
     CancelToken? cancelToken,
     Options? options,
   }) async {
-    try {
-      return await _dio.get<String>(
-        url,
-        cancelToken: cancelToken,
-        options: options,
+    final callerValidate =
+        options?.validateStatus ??
+        ((int? s) => s != null && s >= 200 && s < 300);
+    var currentUrl = url;
+    for (var hop = 0; ; hop++) {
+      await _ensureSafeHop(currentUrl);
+      final hopOptions = (options ?? Options()).copyWith(
+        followRedirects: false,
+        validateStatus: (s) =>
+            callerValidate(s) || (s != null && _redirectCodes.contains(s)),
       );
-    } on DioException catch (e) {
-      if (e.error case final _ResponseTooLargeException error) throw error;
-      rethrow;
+      final Response<String> response;
+      try {
+        response = await _dio.get<String>(
+          currentUrl,
+          cancelToken: cancelToken,
+          options: hopOptions,
+        );
+      } on DioException catch (e) {
+        if (e.error case final _ResponseTooLargeException error) throw error;
+        rethrow;
+      }
+      final status = response.statusCode;
+      if (status != null && _redirectCodes.contains(status)) {
+        final location = response.headers
+            .value(HttpHeaders.locationHeader)
+            ?.trim();
+        if (location != null && location.isNotEmpty) {
+          if (hop >= 8) {
+            throw SubscriptionFetchException(
+              'Too many redirects',
+              url: currentUrl,
+            );
+          }
+          final nextUri = Uri.parse(currentUrl).resolve(location);
+          currentUrl = nextUri.toString();
+          await _ensureSafeHop(currentUrl);
+          continue;
+        }
+        if (!callerValidate(status)) {
+          throw DioException.badResponse(
+            statusCode: status,
+            requestOptions: response.requestOptions,
+            response: response,
+          );
+        }
+      }
+      return response;
     }
   }
 
@@ -297,29 +363,94 @@ class SubscriptionService {
     }
   }
 
-  // числовые записи вроде 2130706433 и 0x7f000001 тоже бывают частным адресом
-  static bool _isDisallowedIpHost(String host) {
-    if (RegExp(r'^0x[0-9a-f]+$').hasMatch(host)) return true;
-    if (RegExp(r'^\d+$').hasMatch(host)) return true;
+  static final _numericOrHexIpv4Like = RegExp(
+    r'^(0x[0-9a-f]+|\d+)(\.(0x[0-9a-f]+|\d+))*$',
+  );
 
-    final addr = InternetAddress.tryParse(host);
-    if (addr == null) return false;
+  // числовые, восьмеричные и сокращённые записи вроде 0177.0.0.1, 0x7f.0.0.1, 10.1 тоже ведут в локальную сеть
+  static bool _isDisallowedIpHost(String host) {
+    final clean = host.startsWith('[') && host.endsWith(']')
+        ? host.substring(1, host.length - 1)
+        : host;
+    final addr = InternetAddress.tryParse(clean);
+    if (addr == null) {
+      return _numericOrHexIpv4Like.hasMatch(clean);
+    }
+    if (addr.type == InternetAddressType.IPv4 &&
+        clean.split('.').any((p) => p.length > 1 && p.startsWith('0'))) {
+      return true;
+    }
+    return isDisallowedAddress(addr);
+  }
+
+  static bool isDisallowedAddress(InternetAddress addr) {
     if (addr.isLoopback || addr.isLinkLocal || addr.isMulticast) return true;
 
     final b = addr.rawAddress;
     if (addr.type == InternetAddressType.IPv4) {
-      if (b[0] == 0) return true; // 0.0.0.0/8
-      if (b[0] == 10) return true; // 10/8
-      if (b[0] == 127) return true; // 127/8
-      if (b[0] == 169 && b[1] == 254) return true; // 169.254/16
-      if (b[0] == 172 && b[1] >= 16 && b[1] <= 31) return true; // 172.16/12
-      if (b[0] == 192 && b[1] == 168) return true; // 192.168/16
-      if (b[0] == 100 && b[1] >= 64 && b[1] <= 127) {
-        return true; // CGNAT 100.64/10
-      }
-    } else if (addr.type == InternetAddressType.IPv6) {
-      if ((b[0] & 0xfe) == 0xfc) return true; // fc00::/7 ULA
+      return _isDisallowedIpv4Bytes(b);
     }
+    if (addr.type == InternetAddressType.IPv6) {
+      if (b.every((x) => x == 0)) return true; // ::
+      if ((b[0] & 0xfe) == 0xfc) return true; // fc00::/7 ULA
+      // ::ffff:x.x.x.x, ::x.x.x.x, ::ffff:0:x.x.x.x, NAT64 64:ff9b:: и 6to4 2002::
+      final v4Mapped =
+          b.take(10).every((x) => x == 0) && b[10] == 0xff && b[11] == 0xff;
+      final v4Compat = b.take(12).every((x) => x == 0);
+      final v4Siit =
+          b.take(8).every((x) => x == 0) &&
+          b[8] == 0xff &&
+          b[9] == 0xff &&
+          b[10] == 0 &&
+          b[11] == 0;
+      final nat64 =
+          b[0] == 0x00 && b[1] == 0x64 && b[2] == 0xff && b[3] == 0x9b;
+      if ((v4Mapped || v4Compat || v4Siit || nat64) &&
+          _isDisallowedIpv4Bytes(b, offset: 12)) {
+        return true;
+      }
+      if (b[0] == 0x20 &&
+          b[1] == 0x02 &&
+          _isDisallowedIpv4Bytes(b, offset: 2)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  static Future<bool> hostResolvesToDisallowedIp(String host) async {
+    final clean =
+        (host.startsWith('[') && host.endsWith(']')
+                ? host.substring(1, host.length - 1)
+                : host)
+            .toLowerCase();
+    if (clean.isEmpty) return true;
+    if (InternetAddress.tryParse(clean) != null ||
+        _numericOrHexIpv4Like.hasMatch(clean)) {
+      return _isDisallowedIpHost(clean);
+    }
+    try {
+      final lookup =
+          debugLookupHost ??
+          ((String h) =>
+              InternetAddress.lookup(h).timeout(const Duration(seconds: 5)));
+      final addrs = await lookup(clean);
+      return addrs.any(isDisallowedAddress);
+    } on Object {
+      return false;
+    }
+  }
+
+  static bool _isDisallowedIpv4Bytes(List<int> b, {int offset = 0}) {
+    final a0 = b[offset];
+    final a1 = b[offset + 1];
+    if (a0 == 0) return true; // 0.0.0.0/8
+    if (a0 == 10) return true; // 10/8
+    if (a0 == 127) return true; // 127/8
+    if (a0 == 169 && a1 == 254) return true; // 169.254/16
+    if (a0 == 172 && a1 >= 16 && a1 <= 31) return true; // 172.16/12
+    if (a0 == 192 && a1 == 168) return true; // 192.168/16
+    if (a0 == 100 && a1 >= 64 && a1 <= 127) return true; // CGNAT 100.64/10
     return false;
   }
 
@@ -781,22 +912,38 @@ class SubscriptionService {
         if (resolveProxy != null) {
           configureHttpClientForLocalVpnProxy(client, resolveProxy);
         }
-        final uri = Uri.parse(candidate);
-        final req = await client.getUrl(uri);
-        req.headers.set(
-          HttpHeaders.userAgentHeader,
-          pinnedUserAgent ?? browserUserAgent,
-        );
-        req.headers.set(HttpHeaders.acceptHeader, '*/*');
-        req.headers.set(HttpHeaders.acceptLanguageHeader, 'en-US,en;q=0.9');
-        req.headers.set('Cache-Control', 'no-cache');
-        req.headers.set('Pragma', 'no-cache');
-        req.headers.set('Upgrade-Insecure-Requests', '1');
-        effectiveHwidHeaders.forEach(req.headers.set);
-        req.followRedirects = true;
-        req.maxRedirects = 8;
+        var currentUri = Uri.parse(candidate);
+        late HttpClientResponse resp;
+        var abortedRedirect = false;
+        for (var hop = 0; ; hop++) {
+          await _ensureSafeHop(currentUri.toString());
+          final req = await client.getUrl(currentUri);
+          req.headers.set(
+            HttpHeaders.userAgentHeader,
+            pinnedUserAgent ?? browserUserAgent,
+          );
+          req.headers.set(HttpHeaders.acceptHeader, '*/*');
+          req.headers.set(HttpHeaders.acceptLanguageHeader, 'en-US,en;q=0.9');
+          req.headers.set('Cache-Control', 'no-cache');
+          req.headers.set('Pragma', 'no-cache');
+          req.headers.set('Upgrade-Insecure-Requests', '1');
+          effectiveHwidHeaders.forEach(req.headers.set);
+          req.followRedirects = false;
 
-        final resp = await req.close().timeout(const Duration(seconds: 30));
+          resp = await req.close().timeout(const Duration(seconds: 30));
+          if (!_redirectCodes.contains(resp.statusCode)) break;
+          final location = resp.headers
+              .value(HttpHeaders.locationHeader)
+              ?.trim();
+          await resp.drain<void>().catchError((_) {});
+          if (location == null || location.isEmpty || hop >= 8) {
+            abortedRedirect = true;
+            break;
+          }
+          currentUri = currentUri.resolve(location);
+          await _ensureSafeHop(currentUri.toString());
+        }
+        if (abortedRedirect) continue;
         final responseHeaders = <String, List<String>>{};
         resp.headers.forEach((k, v) {
           responseHeaders[k] = v;
@@ -867,6 +1014,8 @@ class SubscriptionService {
           clashTemplate: await _templateOffThread(body),
         );
       } on _ResponseTooLargeException {
+        rethrow;
+      } on _UnsafeUrlException {
         rethrow;
       } on Object catch (e, st) {
         if (e is FormatException) {
@@ -1426,17 +1575,64 @@ class SubscriptionService {
   }
 
   // окно из трея будит автообновление провайдера и DesktopBackgroundService разом, и подписку качали дважды
-  static final _inFlight = <String, Future<UpdateResult>>{};
+  static final _inFlight = <String, _InFlightUpdate>{};
 
   Future<UpdateResult> updateSubscription(
     Subscription sub, {
     CancelToken? cancelToken,
-  }) {
-    if (cancelToken != null) return _update(sub, cancelToken: cancelToken);
+  }) async {
+    if (cancelToken?.isCancelled ?? false) {
+      throw DioException.requestCancelled(
+        requestOptions: RequestOptions(path: sub.url),
+        reason: cancelToken?.cancelError,
+      );
+    }
     final key = '${sub.id}\n${sub.url}\n${sub.userAgent}';
-    return _inFlight[key] ??= _update(sub).whenComplete(() {
-      _inFlight.remove(key);
-    });
+    var entry = _inFlight[key];
+    if (entry == null) {
+      final created = _InFlightUpdate();
+      _inFlight[key] = created;
+      created.future = _update(sub, cancelToken: created.sharedToken)
+          .whenComplete(() {
+            if (identical(_inFlight[key], created)) {
+              _inFlight.remove(key);
+            }
+          });
+      entry = created;
+    }
+    entry.waiters++;
+    var released = false;
+    void release({bool fromCancel = false}) {
+      if (released) return;
+      released = true;
+      entry!.waiters--;
+      if (fromCancel && entry.waiters <= 0 && !entry.sharedToken.isCancelled) {
+        entry.sharedToken.cancel(cancelToken?.cancelError);
+      }
+    }
+
+    if (cancelToken == null) {
+      try {
+        return await entry.future;
+      } finally {
+        release();
+      }
+    }
+
+    final cancelled = Completer<UpdateResult>();
+    unawaited(
+      cancelToken.whenCancel.then((err) {
+        release(fromCancel: true);
+        if (!cancelled.isCompleted) {
+          cancelled.completeError(err);
+        }
+      }),
+    );
+    try {
+      return await Future.any([entry.future, cancelled.future]);
+    } finally {
+      release();
+    }
   }
 
   Future<SubscriptionFetchResult> _fetchFor(
@@ -1470,7 +1666,11 @@ class SubscriptionService {
       );
       try {
         return await _fetchFor(sub, fallback, cancelToken);
-      } catch (_) {
+      } catch (fallbackErr) {
+        AppLogger.instance.warn(
+          'Subscription fallback address also failed',
+          error: fallbackErr,
+        );
         Error.throwWithStackTrace(e, st);
       }
     }
@@ -1547,15 +1747,19 @@ class SubscriptionService {
       );
       final uniqueConfigs = sifted.kept;
 
+      final oldByExactConfig = <String, List<ServerItem>>{};
+      for (final s in oldServers) {
+        oldByExactConfig.putIfAbsent(s.config, () => []).add(s);
+      }
+
       // близкие конфиги могут сойтись на одном stable-ключе, второму новый id
       final usedOldIds = <String>{};
       final matched = uniqueConfigs.map((config) {
-        final exactMatch = oldServers.cast<ServerItem?>().firstWhere(
-          (s) => s?.config == config,
-          orElse: () => null,
-        );
-        if (exactMatch != null && usedOldIds.add(exactMatch.id)) {
-          return exactMatch;
+        final exactCandidates = oldByExactConfig[config];
+        if (exactCandidates != null) {
+          for (final candidate in exactCandidates) {
+            if (usedOldIds.add(candidate.id)) return candidate;
+          }
         }
 
         final key = _stableKey(config);
@@ -1819,4 +2023,10 @@ class SubscriptionService {
       return now.difference(last) >= interval;
     }).toList();
   }
+}
+
+class _InFlightUpdate {
+  final sharedToken = CancelToken();
+  int waiters = 0;
+  late Future<UpdateResult> future;
 }

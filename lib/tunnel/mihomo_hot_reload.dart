@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import '../core/app_logger.dart';
+import '../utils/core_config_guard.dart';
 
 // PUT /configs?force=true (hub/route/configs.go): payload разбирается как файл, ApplyConfig не пересоздаёт TUN
 // при том же tun и вход при том же адресе
@@ -11,6 +12,10 @@ Future<bool> putMihomoConfig({
   required String secret,
   required String config,
 }) async {
+  if (!CoreConfigGuard.mihomoConfigIsSafe(config)) {
+    AppLogger.instance.warn('mihomo reload refused: unsafe config');
+    return false;
+  }
   final client = HttpClient()..connectionTimeout = const Duration(seconds: 2);
   try {
     final put = await client

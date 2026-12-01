@@ -13,6 +13,7 @@ import '../core/app_logger.dart';
 import '../models/app_settings.dart';
 import '../utils/local_vpn_proxy.dart';
 import '../utils/rule_lists.dart';
+import 'subscription_service.dart';
 
 enum RuleListFailure {
   // подменённый по дороге список увёл бы сайты мимо VPN
@@ -124,14 +125,18 @@ class RuleListService {
     return RuleListStatus(url: url);
   }
 
+  bool _isAllowedRuleListUri(Uri? uri) {
+    if (uri == null || uri.host.isEmpty) return false;
+    if (allowPlainHttp) {
+      return uri.scheme == 'https' || uri.scheme == 'http';
+    }
+    return SubscriptionService.isSafeUrl(uri.toString());
+  }
+
   Future<RuleListStatus> refresh(String url) async {
     final previous = await status(url);
-    final uri = Uri.tryParse(url.trim());
-    final secure =
-        uri != null &&
-        uri.host.isNotEmpty &&
-        (uri.scheme == 'https' || (allowPlainHttp && uri.scheme == 'http'));
-    if (!secure) {
+    final initialUri = Uri.tryParse(url.trim());
+    if (!_isAllowedRuleListUri(initialUri)) {
       return _saveFailure(previous, RuleListFailure.insecure);
     }
 
@@ -140,13 +145,42 @@ class RuleListService {
       ..userAgent = 'keqdroid';
     final resolver = _localProxyPort;
     if (resolver != null) configureHttpClientForLocalVpnProxy(client, resolver);
+    var currentUri = initialUri!;
     try {
-      final request = await client
-          .getUrl(uri)
-          .timeout(const Duration(seconds: 20));
-      final response = await request.close().timeout(
-        const Duration(seconds: 30),
-      );
+      late HttpClientResponse response;
+      const redirectCodes = {301, 302, 303, 307, 308};
+      for (var hop = 0; ; hop++) {
+        if (!allowPlainHttp &&
+            _localProxyPort?.call() == null &&
+            await SubscriptionService.hostResolvesToDisallowedIp(
+              currentUri.host,
+            )) {
+          return _saveFailure(previous, RuleListFailure.insecure);
+        }
+        final request = await client
+            .getUrl(currentUri)
+            .timeout(const Duration(seconds: 20));
+        request.followRedirects = false;
+        response = await request.close().timeout(const Duration(seconds: 30));
+        if (!redirectCodes.contains(response.statusCode)) break;
+        final location = response.headers
+            .value(HttpHeaders.locationHeader)
+            ?.trim();
+        await response.drain<void>().catchError((_) {});
+        if (location == null || location.isEmpty || hop >= 8) {
+          return _saveFailure(
+            previous,
+            RuleListFailure.http,
+            httpStatus: response.statusCode,
+          );
+        }
+        final nextUri = currentUri.resolve(location);
+        if (!_isAllowedRuleListUri(nextUri)) {
+          return _saveFailure(previous, RuleListFailure.insecure);
+        }
+        currentUri = nextUri;
+      }
+      final uri = currentUri;
       if (response.statusCode != HttpStatus.ok) {
         await response.drain<void>().catchError((_) {});
         return _saveFailure(
@@ -188,7 +222,9 @@ class RuleListService {
       );
       return next;
     } catch (e) {
-      AppLogger.instance.warn('Rule list download failed: ${uri.host}: $e');
+      AppLogger.instance.warn(
+        'Rule list download failed: ${currentUri.host}: $e',
+      );
       return _saveFailure(previous, RuleListFailure.network);
     } finally {
       client.close(force: true);

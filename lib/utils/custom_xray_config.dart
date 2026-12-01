@@ -1,5 +1,6 @@
 import 'dart:convert';
 
+import 'core_config_guard.dart';
 import 'deprecated_xray_fields.dart';
 import 'geo_asset_index.dart';
 import 'geo_rule_sanitizer.dart';
@@ -23,18 +24,7 @@ class CustomXrayConfig {
 
   // остальное ядро исполняет на устройстве: api и metrics открывают порты, env меняет окружение ядра,
   // geodata по расписанию перезаписывает файлы в каталоге геобаз, а на Windows там каталог программы
-  static const _providerKeys = {
-    'dns',
-    'routing',
-    'outbounds',
-    'policy',
-    'stats',
-    'fakedns',
-    'fakeDns',
-    'observatory',
-    'burstObservatory',
-    'version',
-  };
+  static const _providerKeys = CoreConfigGuard.xrayProviderTopSections;
 
   static bool looksLikeJson(String raw) => raw.trimLeft().startsWith('{');
 
@@ -217,44 +207,18 @@ class CustomXrayConfig {
   }
 
   // обратный прокси VLESS: сервер сам открывает соединения к пользователю, и direct-private пускает их в локальную сеть;
-  // script в finalmask запускает Lua так же, как в роутинге и DNS (transport_finalmask.go)
+  // script, webhook, certificateFile и keyFile вычищаются во всём поддереве
   static Map<String, dynamic> _withoutReverse(Map<String, dynamic> outbound) {
-    var out = outbound;
+    final out = (jsonDecode(jsonEncode(outbound)) as Map)
+        .cast<String, dynamic>();
     final settings = out['settings'];
     if (out['protocol']?.toString().toLowerCase() == 'vless' &&
-        settings is Map &&
-        settings.containsKey('reverse')) {
-      out = {...out, 'settings': _asStringMap(settings)..remove('reverse')};
+        settings is Map) {
+      out['settings'] = _asStringMap(settings)
+        ..removeWhere((k, _) => k.toLowerCase() == 'reverse');
     }
-    final stream = out['streamSettings'];
-    if (stream is Map && stream['finalmask'] is Map) {
-      final cleanMask = _asStringMap(stream['finalmask'] as Map);
-      for (final key in const ['udp', 'tcp']) {
-        final list = cleanMask[key];
-        if (list is List) {
-          cleanMask[key] = [
-            for (final item in list)
-              item is Map ? _withoutScriptField(item) : item,
-          ];
-        }
-      }
-      out = {
-        ...out,
-        'streamSettings': {..._asStringMap(stream), 'finalmask': cleanMask},
-      };
-    }
+    CoreConfigGuard.stripXrayDeniedKeys(out);
     return out;
-  }
-
-  static Map<String, dynamic> _withoutScriptField(Map<dynamic, dynamic> mask) {
-    final clean = _asStringMap(mask)
-      ..removeWhere((k, _) => k.toLowerCase() == 'script');
-    final settings = clean['settings'];
-    if (settings is Map) {
-      clean['settings'] = _asStringMap(settings)
-        ..removeWhere((k, _) => k.toLowerCase() == 'script');
-    }
-    return clean;
   }
 
   static void _ensurePrimaryTag(List<Object?> outbounds) {
@@ -277,16 +241,9 @@ class CustomXrayConfig {
   // script запускает Lua со стандартными библиотеками, а с ними и os.execute; webhook шлёт сведения о соединениях
   // на чужой адрес
   static Map<String, dynamic> _routingForCore(Map<dynamic, dynamic> routing) {
-    final out = _asStringMap(routing)..remove('script');
-    final rules = out['rules'];
-    if (rules is List) {
-      out['rules'] = [
-        for (final rule in rules)
-          rule is Map && rule.containsKey('webhook')
-              ? (_asStringMap(rule)..remove('webhook'))
-              : rule,
-      ];
-    }
+    final out = (jsonDecode(jsonEncode(_asStringMap(routing))) as Map)
+        .cast<String, dynamic>();
+    CoreConfigGuard.stripXrayDeniedKeys(out);
     return out;
   }
 
@@ -463,10 +420,14 @@ class CustomXrayConfig {
   int get port => endpoint.port;
 
   // script запускает Lua и в dns, а useSystemHosts подмешивает системный hosts машины
-  static Map<String, dynamic> _dnsForCore(Map<dynamic, dynamic> dns) =>
-      _asStringMap(dns)
-        ..remove('script')
-        ..remove('useSystemHosts');
+  static Map<String, dynamic> _dnsForCore(Map<dynamic, dynamic> dns) {
+    final out =
+        (jsonDecode(jsonEncode(_asStringMap(dns))) as Map)
+            .cast<String, dynamic>()
+          ..removeWhere((k, _) => k.toLowerCase() == 'usesystemhosts');
+    CoreConfigGuard.stripXrayDeniedKeys(out);
+    return out;
+  }
 
   Map<String, dynamic>? get authorDns {
     final raw = json['dns'];
@@ -677,16 +638,27 @@ class CustomXrayConfig {
     List<Map<String, dynamic>> appendRules = const [],
     GeoAssetIndex? geoIndex,
   }) {
-    final out = <String, dynamic>{
-      for (final entry in _deepCopy(json).entries)
-        if (_providerKeys.contains(entry.key) ||
-            entry.key == 'log' ||
-            entry.key == 'inbounds')
-          entry.key: entry.value,
-    };
+    final out = <String, dynamic>{};
+    for (final entry in _deepCopy(json).entries) {
+      final lower = entry.key.toLowerCase();
+      if (!_providerKeys.contains(lower) &&
+          lower != 'log' &&
+          lower != 'inbounds') {
+        continue;
+      }
+      final canonical = switch (lower) {
+        'burstobservatory' => 'burstObservatory',
+        'fakedns' => entry.key == 'fakeDns' ? 'fakeDns' : 'fakedns',
+        _ => lower,
+      };
+      out[canonical] = entry.value;
+    }
     // по путям из журнала автора ядро писало бы в любой файл, на Windows в TUN от администратора
     out['log'] = {'loglevel': logLevel};
-    out['inbounds'] = inbounds;
+    out['inbounds'] = [
+      for (final inbound in inbounds)
+        (jsonDecode(jsonEncode(inbound)) as Map).cast<String, dynamic>(),
+    ];
     if (out['routing'] is Map) {
       out['routing'] = _routingForCore(out['routing'] as Map);
     }
@@ -723,6 +695,7 @@ class CustomXrayConfig {
       out['routing'] = routing;
     }
 
+    CoreConfigGuard.stripXrayDeniedKeys(out);
     if (geoIndex != null && !geoIndex.isEmpty) {
       stripUnknownGeoFromConfig(out, geoIndex);
     }
@@ -752,10 +725,14 @@ class CustomXrayConfig {
             ],
             'queryStrategy': 'UseIPv4',
           },
-      'inbounds': inbounds,
+      'inbounds': [
+        for (final inbound in inbounds)
+          (jsonDecode(jsonEncode(inbound)) as Map).cast<String, dynamic>(),
+      ],
       'outbounds': outbounds,
       'routing': {'domainStrategy': 'AsIs', 'rules': rules},
     };
+    CoreConfigGuard.stripXrayDeniedKeys(out);
     stripRemovedTlsFields(out);
     migrateDeprecatedXrayFields(out);
     return out;

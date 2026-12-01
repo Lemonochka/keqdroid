@@ -5,6 +5,7 @@ import 'dart:io';
 import 'package:flutter/services.dart';
 
 import '../core/app_logger.dart';
+import '../utils/core_config_guard.dart';
 
 enum TunServiceState { missing, outdated, ready }
 
@@ -89,28 +90,6 @@ class WindowsTunService {
     return process;
   }
 
-  // те же списки, что у службы в windows/tun_service/config_check.cpp: она отклонит конфиг целиком, здесь лишнее вырезаем
-  static const _xraySections = {
-    'log',
-    'inbounds',
-    'outbounds',
-    'routing',
-    'dns',
-    'policy',
-    'stats',
-    'metrics',
-    'fakedns',
-    'observatory',
-    'burstobservatory',
-    'version',
-  };
-  static const _xrayDenied = {
-    'script',
-    'webhook',
-    'certificatefile',
-    'keyfile',
-  };
-
   // xray от имени SYSTEM исполнил бы и запись лога в любой файл, и скачивание geodata, и чтение ключей с диска
   static String xrayForService(String xrayConfig) {
     final Object? json;
@@ -122,24 +101,15 @@ class WindowsTunService {
     if (json is! Map<String, dynamic>) return xrayConfig;
     var changed = false;
     json.removeWhere((key, _) {
-      final drop = !_xraySections.contains(key.toLowerCase());
+      final drop =
+          !CoreConfigGuard.xrayAllowedTopSections.contains(key.toLowerCase()) ||
+          !CoreConfigGuard.isAsciiJsonKey(key);
       changed |= drop;
       return drop;
     });
-    void strip(Object? node) {
-      if (node is Map) {
-        node.removeWhere((key, _) {
-          final drop = _xrayDenied.contains('$key'.toLowerCase());
-          changed |= drop;
-          return drop;
-        });
-        node.values.forEach(strip);
-      } else if (node is List) {
-        node.forEach(strip);
-      }
+    if (CoreConfigGuard.stripXrayDeniedKeys(json, asciiKeysOnly: true)) {
+      changed = true;
     }
-
-    strip(json);
     for (final entry in json.entries) {
       final log = entry.value;
       if (entry.key.toLowerCase() != 'log' || log is! Map) continue;
