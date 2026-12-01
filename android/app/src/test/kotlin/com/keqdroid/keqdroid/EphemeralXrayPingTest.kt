@@ -105,4 +105,19 @@ class EphemeralXrayPingTest {
         assertEquals(35_000L, ping.multiBatchWallMs(15_000))
         assertEquals(20_000L, ping.multiBatchWallMs(5_000))
     }
+
+    @Test
+    fun `keep-alive probe keeps first 204 when second pass drops and disables redirect following`() {
+        assertFalse(ping.followProbeRedirects)
+        var calls = 0
+        val res = ping.runProbeAttempts(keepAlive = true) {
+            calls++
+            if (calls == 1) EphemeralXrayPing.Result(true, 85, null, 204)
+            else throw java.io.EOFException("unexpected end of stream")
+        }
+        assertTrue(res.success)
+        assertEquals(85, res.latencyMs)
+        assertEquals(204, res.httpStatus)
+        assertEquals(2, calls)
+    }
 }

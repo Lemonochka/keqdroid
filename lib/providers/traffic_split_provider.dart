@@ -99,8 +99,40 @@ final trafficSplitProvider = StreamProvider<TrafficSplit?>((ref) {
     }
   }
 
-  final timer = Timer.periodic(_pollInterval, (_) => unawaited(poll()));
-  unawaited(poll());
+  Timer? timer;
+  var uiVisible = ref.read(desktopUiVisibleProvider);
+  var streamPaused = false;
+
+  void syncTimer() {
+    final active = uiVisible && !streamPaused && !controller.isClosed;
+    if (active) {
+      if (timer != null) return;
+      unawaited(poll());
+      timer = Timer.periodic(_pollInterval, (_) => unawaited(poll()));
+    } else {
+      if (timer == null) return;
+      timer?.cancel();
+      timer = null;
+      tracker.markGap();
+      save(now: true);
+    }
+  }
+
+  controller
+    ..onPause = () {
+      streamPaused = true;
+      syncTimer();
+    }
+    ..onResume = () {
+      streamPaused = false;
+      syncTimer();
+    };
+
+  ref.listen<bool>(desktopUiVisibleProvider, (_, next) {
+    uiVisible = next;
+    syncTimer();
+  });
+  syncTimer();
 
   // на Android движок уничтожают сразу после ухода в фон, пишем сейчас
   final lifecycle = AppLifecycleListener(
@@ -114,7 +146,7 @@ final trafficSplitProvider = StreamProvider<TrafficSplit?>((ref) {
   );
 
   ref.onDispose(() {
-    timer.cancel();
+    timer?.cancel();
     lifecycle.dispose();
     unawaited(controller.close());
   });

@@ -9,6 +9,7 @@ import 'package:path_provider/path_provider.dart';
 import '../core/app_logger.dart';
 import '../core/exceptions.dart';
 import '../services/xray_route_decisions.dart';
+import '../utils/core_config_guard.dart';
 import '../utils/xray_session_log.dart';
 import '../utils/mihomo_api_session.dart';
 import 'mihomo_hot_reload.dart';
@@ -252,7 +253,7 @@ class LinuxTunnelBackend
       bin,
       ['run', '-c', configFile.path],
       workingDirectory: _sessionDir!.path,
-      environment: {'XRAY_LOCATION_ASSET': ?geoDir},
+      environment: {'XRAY_LOCATION_ASSET': ?geoDir, kXrayStopOnStdinEof: '1'},
       mode: ProcessStartMode.normal,
     );
     listenCoreOutput(_xrayProcess!, _xrayLog);
@@ -315,6 +316,9 @@ class LinuxTunnelBackend
     await ensureLocalPortsFree(request);
 
     final mihomoLog = XraySessionLog.raiseMihomo(config);
+    if (isTun) {
+      CoreConfigGuard.assertSafeMihomoForElevated(mihomoLog.config);
+    }
     xrayLogThreshold = mihomoLog.threshold;
     mihomoLogFilter = true;
 
@@ -664,8 +668,9 @@ $run''';
       );
     }
 
+    final safeConfig = CoreConfigGuard.assertSafeXrayForElevated(config);
     final configFile = File(p.join(_sessionDir!.path, 'xray-tun.json'));
-    await configFile.writeAsString(config);
+    await configFile.writeAsString(safeConfig);
     final rootGeoDir = await _stageGeoAssetsForRoot();
     final rootBin = await _stageBinaryForRoot(bin, _rootXrayName);
 

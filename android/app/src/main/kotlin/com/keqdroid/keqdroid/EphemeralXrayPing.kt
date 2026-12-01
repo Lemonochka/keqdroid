@@ -430,6 +430,27 @@ object EphemeralXrayPing {
 
     internal fun kbps(bytes: Int, elapsedMs: Long): Int = (bytes * 8.0 / 1000.0 / (elapsedMs / 1000.0)).toInt()
 
+    internal const val followProbeRedirects: Boolean = false
+
+    internal inline fun runProbeAttempts(keepAlive: Boolean, probe: () -> Result): Result {
+        var best: Result? = null
+        val attempts = if (keepAlive) 2 else 1
+        for (attempt in 0 until attempts) {
+            val result = try {
+                probe()
+            } catch (e: Exception) {
+                if (attempt == 0 || best == null) throw e
+                break
+            }
+            if (!result.success) return result
+            val ms = result.latencyMs
+            if (best == null || (ms != null && (best.latencyMs == null || ms < best.latencyMs))) {
+                best = result
+            }
+        }
+        return best!!
+    }
+
     private fun httpProbeViaSocks(
         url: String,
         socksPort: Int,
@@ -443,25 +464,25 @@ object EphemeralXrayPing {
         val readTimeoutMs = min(timeoutMs, 8_000)
         return try {
             // два запроса, берём лучший: первый платит за DNS и TLS, второй по тому же соединению меряет сервер
-            var best: Result? = null
-            for (attempt in 0 until if (keepAlive) 2 else 1) {
+            runProbeAttempts(keepAlive) {
                 val start = System.currentTimeMillis()
-                connection = (URL(safeUrl).openConnection(proxy) as HttpURLConnection).apply {
+                val conn = (URL(safeUrl).openConnection(proxy) as HttpURLConnection).apply {
                     // всегда GET: на HEAD generate_204 и connecttest.txt у пользователей не отвечали, а Cloudflare с GET работал
                     requestMethod = "GET"
                     connectTimeout = connectTimeoutMs
                     readTimeout = readTimeoutMs
-                    instanceFollowRedirects = true
+                    instanceFollowRedirects = followProbeRedirects
                     setRequestProperty("User-Agent", "KEQDIS/1.0")
                 }
+                connection = conn
 
-                val code = connection.responseCode
+                val code = conn.responseCode
                 val elapsed = (System.currentTimeMillis() - start).toInt()
 
                 // тело дочитываем: иначе соединение не вернётся в пул, и второй запрос померит то же, что первый
                 if (code != 204) {
                     runCatching {
-                        connection.inputStream?.use { stream ->
+                        conn.inputStream?.use { stream ->
                             val buf = ByteArray(1024)
                             while (stream.read(buf) >= 0) { }
                         }
@@ -469,12 +490,8 @@ object EphemeralXrayPing {
                 }
 
                 val ok = code in 200..399 || code == 204
-                if (!ok) return Result(false, elapsed, "HTTP $code", code)
-                if (best == null || elapsed < best.latencyMs!!) {
-                    best = Result(true, elapsed, null, code)
-                }
+                Result(ok, elapsed, if (ok) null else "HTTP $code", code)
             }
-            best!!
         } catch (e: Exception) {
             // мимо NativeLog: мёртвый сервер в замере не сбой приложения, а прогон подписки вытеснил бы из журнала всё
             Log.w(TAG, "httpProbeViaSocks failed: ${e.message}")

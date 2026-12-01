@@ -260,6 +260,10 @@ Java_com_keqdroid_keqdroid_NativeHelper_nativeStartCore(
 
             /* владельца соединения ядро спрашивает у нас, см. mihomo- и xray-android-uid-owner.patch */
             if (ownerSocket[0]) setenv("KEQDROID_OWNER_SOCKET", ownerSocket, 1);
+            /* мягкий потолок GC Go, чтобы lmkd не сносил сервис при скачках кучи на гео-базах и пинге */
+            if (!getenv("GOMEMLIMIT")) {
+                setenv("GOMEMLIMIT", (logpath[0] || tunFd >= 0) ? "128MiB" : "56MiB", 0);
+            }
             /* geo xray ищет по XRAY_LOCATION_ASSET, mihomo в рабочем каталоге -d, каталог один */
             if (isMihomo) {
                 char *argv[] = {

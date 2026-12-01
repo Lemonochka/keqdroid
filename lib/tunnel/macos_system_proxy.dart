@@ -30,6 +30,17 @@ class MacosSystemProxy {
   static const bypassDomains = [
     'localhost',
     '127.0.0.1',
+    '127.0.0.0/8',
+    '::1',
+    '10.0.0.0/8',
+    '172.16.0.0/12',
+    '192.168.0.0/16',
+    '169.254/16',
+    '*.local',
+  ];
+  static const _legacyBypassDomains = [
+    'localhost',
+    '127.0.0.1',
     '::1',
     '169.254/16',
     '*.local',
@@ -228,7 +239,7 @@ class MacosSystemProxy {
     }
 
     final currentBypass = await _readBypassDomains(service);
-    if (currentBypass == null || !_sameList(currentBypass, bypassDomains)) {
+    if (currentBypass == null || !_isOurBypass(currentBypass)) {
       return;
     }
     final bypass = saved['bypass'];
@@ -273,7 +284,7 @@ class MacosSystemProxy {
       final socksOurs = _isOurs(current[2], null);
       if (!webOurs && !secureOurs && !socksOurs) continue;
       final bypass = await _readBypassDomains(service);
-      if (bypass == null || !_sameList(bypass, bypassDomains)) continue;
+      if (bypass == null || !_isOurBypass(bypass)) continue;
       if (webOurs) await _ok(['-setwebproxystate', service, 'off']);
       if (secureOurs) {
         await _ok(['-setsecurewebproxystate', service, 'off']);
@@ -298,6 +309,9 @@ class MacosSystemProxy {
     final r = await run(_tool, args);
     return r != null && r.exitCode == 0;
   }
+
+  static bool _isOurBypass(List<String> list) =>
+      _sameList(list, bypassDomains) || _sameList(list, _legacyBypassDomains);
 
   static bool _sameList(List<String> a, List<String> b) {
     if (a.length != b.length) return false;

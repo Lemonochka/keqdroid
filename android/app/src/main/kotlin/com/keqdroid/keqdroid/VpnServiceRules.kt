@@ -59,6 +59,30 @@ internal fun needsExplicitUnderlying(manufacturer: String): Boolean {
     return upper == "HUAWEI" || upper == "HONOR"
 }
 
+internal data class UnderlyingCandidate<K>(
+    val network: K,
+    val isVpn: Boolean,
+    val hasInternet: Boolean,
+    val hasDefaultRoute: Boolean,
+    val hasAddress: Boolean,
+)
+
+// при переподключении activeNetwork часто указывает на наш же tun0; при белых списках берём живой маршрут без INTERNET
+internal fun <K> pickPhysicalUnderlying(
+    active: K?,
+    candidates: List<UnderlyingCandidate<K>>,
+): K? {
+    val byNet = candidates.associateBy { it.network }
+    active?.let { net ->
+        val c = byNet[net]
+        if (c != null && !c.isVpn && (c.hasInternet || (c.hasDefaultRoute && c.hasAddress))) {
+            return net
+        }
+    }
+    return candidates.firstOrNull { !it.isVpn && it.hasInternet }?.network
+        ?: candidates.firstOrNull { !it.isVpn && it.hasDefaultRoute && it.hasAddress }?.network
+}
+
 internal class MemoryWatch {
     private var last = 0L
     private var threshold = 1024L * 1024 * 1024

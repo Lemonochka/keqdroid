@@ -1106,11 +1106,11 @@ class KeqdisVpnService : VpnService() {
         val manufacturer = Build.MANUFACTURER.uppercase()
         try {
             val cm = getSystemService(android.net.ConnectivityManager::class.java)
-            val activeNet = cm?.activeNetwork
+            val activeNet = pickUnderlyingNetwork(cm)
             if (activeNet != null) {
                 b.setUnderlyingNetworks(arrayOf(activeNet))
             } else {
-                NativeLog.w("KEQDIS", "buildTun: activeNetwork is null on $manufacturer")
+                NativeLog.w("KEQDIS", "buildTun: physical underlying network is null on $manufacturer")
             }
         } catch (e: Exception) {
             NativeLog.w("KEQDIS", "buildTun: setUnderlyingNetworks failed on $manufacturer: ${e.message}")
@@ -1122,6 +1122,9 @@ class KeqdisVpnService : VpnService() {
     private fun applyHuaweiUnderlying(network: Network) {
         if (!needsExplicitUnderlying(Build.MANUFACTURER)) return
         if (tunInterface == null) return   // режим прокси: establish() не звался
+        val cm = getSystemService(android.net.ConnectivityManager::class.java)
+        val caps = runCatching { cm?.getNetworkCapabilities(network) }.getOrNull()
+        if (caps?.hasTransport(android.net.NetworkCapabilities.TRANSPORT_VPN) == true) return
         runCatching { setUnderlyingNetworks(arrayOf(network)) }
             .onFailure { NativeLog.w("KEQDIS", "handover: setUnderlyingNetworks failed: ${it.message}") }
     }
@@ -1152,13 +1155,33 @@ class KeqdisVpnService : VpnService() {
             caps.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_NOT_VPN) &&
             !caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_VPN)
 
+    private fun pickUnderlyingNetwork(cm: ConnectivityManager?): Network? {
+        if (cm == null) return null
+        @Suppress("DEPRECATION")
+        val all = cm.allNetworks.toList()
+        val active = cm.activeNetwork
+        val nets = if (active != null && active !in all) listOf(active) + all else all
+        val candidates = nets.map { net ->
+            val caps = runCatching { cm.getNetworkCapabilities(net) }.getOrNull()
+            val lp = runCatching { cm.getLinkProperties(net) }.getOrNull()
+            val isVpn = caps?.hasTransport(android.net.NetworkCapabilities.TRANSPORT_VPN) == true ||
+                (caps != null && !caps.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_NOT_VPN))
+            UnderlyingCandidate(
+                network = net,
+                isVpn = isVpn,
+                hasInternet = caps != null && isPhysicalInternet(caps),
+                hasDefaultRoute = lp?.routes?.any { it.isDefaultRoute } == true,
+                hasAddress = lp?.linkAddresses?.isNotEmpty() == true,
+            )
+        }
+        return pickPhysicalUnderlying(active, candidates)
+    }
+
     private fun applyHyperOsUnderlying(b: Builder) {
         val version = hyperOsVersion ?: return
         runCatching {
             val cm = getSystemService(ConnectivityManager::class.java)
-            val net = cm?.activeNetwork?.takeIf { n ->
-                cm.getNetworkCapabilities(n)?.let { isPhysicalInternet(it) } == true
-            }
+            val net = pickUnderlyingNetwork(cm)
             hyperOsUnderlyingNet = net
             if (net != null) b.setUnderlyingNetworks(arrayOf(net))
             NativeLog.i("KEQDIS", "underlying: HyperOS $version, start on ${net ?: "system default"}")

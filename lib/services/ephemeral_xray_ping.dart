@@ -688,31 +688,38 @@ class EphemeralXrayPing {
       UrlTestResult? best;
       final attempts = keepAlive ? 2 : 1;
       for (var attempt = 0; attempt < attempts; attempt++) {
-        final sw = Stopwatch()..start();
-        // всегда GET: на HEAD не отвечали как раз gstatic и Microsoft
-        tls.write(
-          'GET $path HTTP/1.1\r\n'
-          'Host: $host\r\n'
-          'User-Agent: KEQDIS/1.0\r\n'
-          'Accept: */*\r\n'
-          'Connection: keep-alive\r\n\r\n',
-        );
-        await tls.flush();
-        final res = await reader.readResponse(DateTime.now().add(readTimeout));
-        sw.stop();
+        try {
+          final sw = Stopwatch()..start();
+          // всегда GET: на HEAD не отвечали как раз gstatic и Microsoft
+          tls.write(
+            'GET $path HTTP/1.1\r\n'
+            'Host: $host\r\n'
+            'User-Agent: KEQDIS/1.0\r\n'
+            'Accept: */*\r\n'
+            'Connection: keep-alive\r\n\r\n',
+          );
+          await tls.flush();
+          final res = await reader.readResponse(
+            DateTime.now().add(readTimeout),
+          );
+          sw.stop();
 
-        final ok = (res.status >= 200 && res.status < 400);
-        final result = (
-          success: ok,
-          latencyMs: sw.elapsedMilliseconds,
-          error: ok ? '' : 'HTTP ${res.status}',
-          httpStatus: res.status,
-        );
-        if (!ok) return result;
-        if (best == null || sw.elapsedMilliseconds < best.latencyMs!) {
-          best = result;
+          final ok = (res.status >= 200 && res.status < 400);
+          final result = (
+            success: ok,
+            latencyMs: sw.elapsedMilliseconds,
+            error: ok ? '' : 'HTTP ${res.status}',
+            httpStatus: res.status,
+          );
+          if (!ok) return result;
+          if (best == null || sw.elapsedMilliseconds < best.latencyMs!) {
+            best = result;
+          }
+          if (res.closing) break;
+        } catch (_) {
+          if (attempt == 0 || best == null) rethrow;
+          break;
         }
-        if (res.closing) break;
       }
       return best!;
     } on TimeoutException {

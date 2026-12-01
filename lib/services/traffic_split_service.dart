@@ -288,6 +288,10 @@ class TrafficSplitTracker {
     ),
   );
 
+  void markGap() {
+    if (_baselineTaken) _gapPending = true;
+  }
+
   void reset() {
     _prev.clear();
     _baselineTaken = false;

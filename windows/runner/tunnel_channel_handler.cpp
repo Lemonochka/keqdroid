@@ -46,9 +46,17 @@ namespace {
 
 constexpr char kChannel[] = "keqdroid_vpn_channel";
 
-static const wchar_t kProxyBypass[] = L"127.0.0.1;<local>;::1;localhost";
+static const wchar_t kProxyBypass[] =
+    L"localhost;127.*;10.*;172.16.*;172.17.*;172.18.*;172.19.*;172.20.*;"
+    L"172.21.*;172.22.*;172.23.*;172.24.*;172.25.*;172.26.*;172.27.*;"
+    L"172.28.*;172.29.*;172.30.*;172.31.*;192.168.*;169.254.*;[::1];<local>";
 // per-connection API WinINet отвергает <local> с 0x57
-static const wchar_t kPerConnBypass[] = L"localhost;127.0.0.1;::1";
+static const wchar_t kPerConnBypass[] =
+    L"localhost;127.*;10.*;172.16.*;172.17.*;172.18.*;172.19.*;172.20.*;"
+    L"172.21.*;172.22.*;172.23.*;172.24.*;172.25.*;172.26.*;172.27.*;"
+    L"172.28.*;172.29.*;172.30.*;172.31.*;192.168.*;169.254.*;[::1]";
+static const wchar_t kLegacyProxyBypass[] = L"127.0.0.1;<local>;::1;localhost";
+static const wchar_t kLegacyPerConnBypass[] = L"localhost;127.0.0.1;::1";
 
 static const wchar_t kInternetSettingsKey[] =
     L"Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings";
@@ -746,7 +754,7 @@ std::wstring ReadRegistryProxyOverride() {
                     &key) != ERROR_SUCCESS) {
     return std::wstring();
   }
-  wchar_t buffer[512] = {};
+  wchar_t buffer[1024] = {};
   DWORD buffer_size = sizeof(buffer) - sizeof(wchar_t);
   RegQueryValueExW(key, L"ProxyOverride", nullptr, nullptr,
                    reinterpret_cast<BYTE*>(buffer), &buffer_size);
@@ -762,7 +770,8 @@ bool OurSystemProxyActive(std::wstring* server) {
   }
   const std::wstring bypass = ReadRegistryProxyOverride();
   return server->rfind(L"127.0.0.1:", 0) == 0 &&
-         (bypass == kProxyBypass || bypass == kPerConnBypass);
+         (bypass == kProxyBypass || bypass == kPerConnBypass ||
+          bypass == kLegacyProxyBypass || bypass == kLegacyPerConnBypass);
 }
 
 // после грязного выхода реестр мог оставить систему на мёртвом порту; до main Dart, с автоподключением не гоняется

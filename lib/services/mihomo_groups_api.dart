@@ -86,6 +86,35 @@ class MihomoGroupsApi {
   static Future<bool> unfix(String group) async =>
       await _call('DELETE', '/proxies/${Uri.encodeComponent(group)}') != null;
 
+  // старые сокеты на прежнем узле группы иначе висели бы до своего закрытия
+  static Future<int> closeConnectionsThrough(String group) async {
+    final target = group.trim();
+    if (target.isEmpty) return 0;
+    final body = await _call('GET', '/connections');
+    if (body == null) return 0;
+    final Object? json;
+    try {
+      json = jsonDecode(body);
+    } on FormatException {
+      return 0;
+    }
+    final list = json is Map ? json['connections'] : null;
+    if (list is! List) return 0;
+    var closed = 0;
+    for (final item in list) {
+      if (item is! Map) continue;
+      final id = item['id']?.toString() ?? '';
+      final chains = item['chains'];
+      if (id.isEmpty || chains is! List) continue;
+      if (!chains.any((c) => c?.toString() == target)) continue;
+      if (await _call('DELETE', '/connections/${Uri.encodeComponent(id)}') !=
+          null) {
+        closed++;
+      }
+    }
+    return closed;
+  }
+
   static Future<String?> _call(
     String method,
     String path, {

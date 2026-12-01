@@ -214,4 +214,22 @@ class VpnServiceRulesTest {
         assertTrue(watch.onInternetAvailable("wifi"))
         assertEquals("lte2", watch.onInternetLost("wifi"))
     }
+
+    @Test
+    fun `underlying network never picks VPN itself and falls back to physical link even under carrier whitelist`() {
+        val candidates = listOf(
+            UnderlyingCandidate("tun0", isVpn = true, hasInternet = true, hasDefaultRoute = true, hasAddress = true),
+            UnderlyingCandidate("ims", isVpn = false, hasInternet = false, hasDefaultRoute = false, hasAddress = true),
+            UnderlyingCandidate("lte_wl", isVpn = false, hasInternet = false, hasDefaultRoute = true, hasAddress = true),
+        )
+        // Reconnect while tun0 is activeNetwork: must skip tun0 and ims, picking routed physical lte_wl.
+        assertEquals("lte_wl", pickPhysicalUnderlying(active = "tun0", candidates = candidates))
+
+        // Normal dual-link reconnect: prefers non-VPN network with INTERNET over unvalidated link.
+        val withWifi = candidates + UnderlyingCandidate(
+            "wifi0", isVpn = false, hasInternet = true, hasDefaultRoute = true, hasAddress = true,
+        )
+        assertEquals("wifi0", pickPhysicalUnderlying(active = "tun0", candidates = withWifi))
+        assertEquals("lte_wl", pickPhysicalUnderlying(active = "lte_wl", candidates = withWifi))
+    }
 }

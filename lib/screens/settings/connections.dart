@@ -20,20 +20,57 @@ class _ConnectionsScreenState extends ConsumerState<_ConnectionsScreen> {
   final _filterCtrl = TextEditingController();
 
   ValueNotifier<ConnectionEntry>? _opened;
+  ValueListenable<TickerModeData>? _tickerMode;
+  bool _wasTickerEnabled = true;
 
   @override
   void initState() {
     super.initState();
     unawaited(_refresh());
-    _pollTimer = Timer.periodic(
-      const Duration(seconds: 2),
-      (_) => unawaited(_refresh()),
-    );
+    _pollTimer = Timer.periodic(const Duration(seconds: 2), (_) {
+      if (!mounted ||
+          !ref.read(desktopUiVisibleProvider) ||
+          !(_tickerMode?.value.enabled ?? true)) {
+        return;
+      }
+      unawaited(_refresh());
+    });
+  }
+
+  void _followTickerMode() {
+    final notifier = TickerMode.getValuesNotifier(context);
+    if (notifier != _tickerMode) {
+      _tickerMode?.removeListener(_onTickerMode);
+      _tickerMode = notifier..addListener(_onTickerMode);
+      _wasTickerEnabled = notifier.value.enabled;
+    }
+  }
+
+  void _onTickerMode() {
+    final enabled = _tickerMode?.value.enabled ?? true;
+    if (enabled && !_wasTickerEnabled && mounted) {
+      unawaited(_refresh());
+    }
+    _wasTickerEnabled = enabled;
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _followTickerMode();
+  }
+
+  @override
+  void activate() {
+    super.activate();
+    _followTickerMode();
   }
 
   @override
   void dispose() {
     _pollTimer?.cancel();
+    _tickerMode?.removeListener(_onTickerMode);
+    _opened = null;
     _filterCtrl.dispose();
     super.dispose();
   }
@@ -101,6 +138,11 @@ class _ConnectionsScreenState extends ConsumerState<_ConnectionsScreen> {
     final l10n = AppLocalizations.of(context)!;
     ref.listen(vpnStateProvider.select((s) => s.value?.status), (_, _) {
       ConnectionsService.resetTracker();
+    });
+    ref.listen<bool>(desktopUiVisibleProvider, (prev, next) {
+      if (next && prev == false && (_tickerMode?.value.enabled ?? true)) {
+        unawaited(_refresh());
+      }
     });
     final entries = _visible;
     final logLevel = ref.watch(

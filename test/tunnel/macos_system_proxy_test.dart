@@ -126,6 +126,9 @@ void main() {
       isTrue,
     );
 
+    expect(MacosSystemProxy.bypassDomains, contains('192.168.0.0/16'));
+    expect(MacosSystemProxy.bypassDomains, contains('10.0.0.0/8'));
+    expect(MacosSystemProxy.bypassDomains, contains('172.16.0.0/12'));
     for (final svc in fake.services.values) {
       expect(svc.webEnabled, isTrue);
       expect(svc.webServer, '127.0.0.1');
@@ -218,6 +221,23 @@ void main() {
       expect(wifi.webEnabled, isFalse);
       expect(wifi.secureEnabled, isFalse);
       expect(wifi.socksEnabled, isFalse);
+      expect(wifi.bypass, isEmpty);
+    },
+  );
+
+  test(
+    'clears unbacked leftover left by an older version bypass list',
+    () async {
+      final wifi = _ServiceProxy()
+        ..webEnabled = true
+        ..webServer = '127.0.0.1'
+        ..webPort = 2081
+        ..bypass = ['localhost', '127.0.0.1', '::1', '169.254/16', '*.local'];
+      final fake = _FakeNetworkSetup(services: {'Wi-Fi': wifi});
+
+      await proxyFor(fake).disable();
+
+      expect(wifi.webEnabled, isFalse);
       expect(wifi.bypass, isEmpty);
     },
   );

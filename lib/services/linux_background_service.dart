@@ -29,6 +29,7 @@ class LinuxBackgroundService with WindowListener, TrayListener {
   static Duration quitSettleDelay = const Duration(milliseconds: 300);
 
   bool _quitting = false;
+  bool _signalsBound = false;
 
   // на Wayland GTK3 композитор не сообщает о сворачивании, видимость ведём сами
   final ValueNotifier<bool> uiVisible = ValueNotifier(true);
@@ -141,6 +142,7 @@ class LinuxBackgroundService with WindowListener, TrayListener {
   }
 
   Future<void> initWindowAndTray() async {
+    _bindSignalsOnce();
     if (LinuxAutostart.startedInTray()) uiVisible.value = false;
     unawaited(LinuxDesktopEntry.sync());
     await windowManager.ensureInitialized();
@@ -426,6 +428,27 @@ class LinuxBackgroundService with WindowListener, TrayListener {
       );
     } finally {
       _togglingVpn = false;
+    }
+  }
+
+  void _bindSignalsOnce() {
+    if (_signalsBound || !Platform.isLinux) return;
+    _signalsBound = true;
+    Future<void> handleSignal(ProcessSignal _) async {
+      if (_quitting) exit(0);
+      _quitting = true;
+      try {
+        await onQuit?.call();
+      } catch (e) {
+        AppLogger.instance.warn('Signal quit hook failed', error: e);
+      }
+      exit(0);
+    }
+
+    for (final signal in [ProcessSignal.sigterm, ProcessSignal.sigint]) {
+      try {
+        signal.watch().listen(handleSignal, onError: (Object _) {});
+      } catch (_) {}
     }
   }
 

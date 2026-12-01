@@ -100,6 +100,8 @@ void FlutterWindow::OnDestroy() {
   if (flutter_controller_) {
     flutter_controller_ = nullptr;
   }
+  // при закрытии без трея окно гасится раньше, чем Dart успевает снять системный прокси
+  KeqdroidClearStaleSystemProxy();
 
   Win32Window::OnDestroy();
 }

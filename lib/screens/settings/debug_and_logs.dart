@@ -11,20 +11,56 @@ class _XrayLogsScreenState extends ConsumerState<_XrayLogsScreen> {
   String _logs = '';
   bool _loading = true;
   Timer? _pollTimer;
+  ValueListenable<TickerModeData>? _tickerMode;
+  bool _wasTickerEnabled = true;
 
   @override
   void initState() {
     super.initState();
     _refreshLogs();
-    _pollTimer = Timer.periodic(
-      const Duration(seconds: 2),
-      (_) => _refreshLogs(),
-    );
+    _pollTimer = Timer.periodic(const Duration(seconds: 2), (_) {
+      if (!mounted ||
+          !ref.read(desktopUiVisibleProvider) ||
+          !(_tickerMode?.value.enabled ?? true)) {
+        return;
+      }
+      _refreshLogs();
+    });
+  }
+
+  void _followTickerMode() {
+    final notifier = TickerMode.getValuesNotifier(context);
+    if (notifier != _tickerMode) {
+      _tickerMode?.removeListener(_onTickerMode);
+      _tickerMode = notifier..addListener(_onTickerMode);
+      _wasTickerEnabled = notifier.value.enabled;
+    }
+  }
+
+  void _onTickerMode() {
+    final enabled = _tickerMode?.value.enabled ?? true;
+    if (enabled && !_wasTickerEnabled && mounted) {
+      _refreshLogs();
+    }
+    _wasTickerEnabled = enabled;
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _followTickerMode();
+  }
+
+  @override
+  void activate() {
+    super.activate();
+    _followTickerMode();
   }
 
   @override
   void dispose() {
     _pollTimer?.cancel();
+    _tickerMode?.removeListener(_onTickerMode);
     super.dispose();
   }
 
@@ -56,6 +92,11 @@ class _XrayLogsScreenState extends ConsumerState<_XrayLogsScreen> {
   @override
   Widget build(BuildContext context) {
     final l10n = AppLocalizations.of(context)!;
+    ref.listen<bool>(desktopUiVisibleProvider, (prev, next) {
+      if (next && prev == false && (_tickerMode?.value.enabled ?? true)) {
+        _refreshLogs();
+      }
+    });
     return Scaffold(
       backgroundColor: AppTheme.bg(context),
       appBar: ExpressiveScrolledUnderBar(

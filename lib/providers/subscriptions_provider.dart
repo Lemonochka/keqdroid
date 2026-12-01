@@ -447,6 +447,8 @@ class SubscriptionsNotifier extends AsyncNotifier<List<Subscription>> {
     if (!_templateRunsLive(id)) return;
     if (!await MihomoGroupsApi.select(group, member)) {
       AppLogger.instance.warn('Template group switch not applied live: $group');
+    } else {
+      unawaited(MihomoGroupsApi.closeConnectionsThrough(group));
     }
     ref.invalidate(liveTemplateGroupsProvider(id));
   }
@@ -457,6 +459,8 @@ class SubscriptionsNotifier extends AsyncNotifier<List<Subscription>> {
     if (!_templateRunsLive(id)) return;
     if (!await MihomoGroupsApi.unfix(group)) {
       AppLogger.instance.warn('Template group unpin not applied live: $group');
+    } else {
+      unawaited(MihomoGroupsApi.closeConnectionsThrough(group));
     }
     ref.invalidate(liveTemplateGroupsProvider(id));
   }
@@ -480,7 +484,9 @@ class SubscriptionsNotifier extends AsyncNotifier<List<Subscription>> {
     if (node != null &&
         _templateRunsLive(id) &&
         ref.read(serversProvider).activeServer?.id == server.id) {
-      await MihomoGroupsApi.select(template.mainGroup, node);
+      if (await MihomoGroupsApi.select(template.mainGroup, node)) {
+        unawaited(MihomoGroupsApi.closeConnectionsThrough(template.mainGroup));
+      }
       ref.invalidate(liveTemplateGroupsProvider(id));
     }
     return true;

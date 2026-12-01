@@ -35,7 +35,12 @@ class LinuxSystemProxy {
   static const _host = '127.0.0.1';
 
   // по этому списку исключений узнаётся наш прокси от упавшей версии без снимка
-  static const _ignoreHosts = "['localhost', '127.0.0.0/8', '::1']";
+  static const _ignoreHosts =
+      "['localhost', '127.0.0.0/8', '::1', '10.0.0.0/8', '172.16.0.0/12', '192.168.0.0/16', '169.254.0.0/16', '*.local']";
+  static const _legacyIgnoreHosts = "['localhost', '127.0.0.0/8', '::1']";
+  static const _kdeNoProxy =
+      'localhost,127.0.0.0/8,::1,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,169.254.0.0/16,.local';
+  static const _legacyKdeNoProxy = 'localhost,127.0.0.0/8,::1';
 
   static const _gnomeKeys = [
     ('org.gnome.system.proxy', 'mode'),
@@ -98,7 +103,7 @@ class LinuxSystemProxy {
         'httpProxy': 'http://$_host $httpPort',
         'httpsProxy': 'http://$_host $httpPort',
         'socksProxy': 'socks://$_host $socksPort',
-        'NoProxyFor': 'localhost,127.0.0.0/8,::1',
+        'NoProxyFor': _kdeNoProxy,
         'ProxyType': '1',
       });
       applied = applied || kdeApplied;
@@ -154,8 +159,23 @@ class LinuxSystemProxy {
       'org.gnome.system.proxy',
       'ignore-hosts',
     );
-    if (mode == "'manual'" && host == "'$_host'" && ignore == _ignoreHosts) {
+    if (mode == "'manual'" &&
+        host == "'$_host'" &&
+        (ignore == _ignoreHosts || ignore == _legacyIgnoreHosts)) {
       await _gsettings(['set', 'org.gnome.system.proxy', 'mode', 'none']);
+    }
+    if (_isKde && await _kdeStillOurs()) {
+      final values = await _readKde();
+      final noProxy = values?['NoProxyFor'] ?? '';
+      if (noProxy == _kdeNoProxy || noProxy == _legacyKdeNoProxy) {
+        await _writeKde({
+          'ProxyType': '0',
+          'httpProxy': '',
+          'httpsProxy': '',
+          'socksProxy': '',
+          'NoProxyFor': '',
+        });
+      }
     }
   }
 

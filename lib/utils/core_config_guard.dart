@@ -1,5 +1,7 @@
 import 'dart:convert';
 
+import '../core/exceptions.dart';
+
 // те же правила, что в windows/tun_service/config_check.cpp и tool/macos_tun_daemon/config_check.go
 class CoreConfigGuard {
   CoreConfigGuard._();
@@ -144,6 +146,60 @@ class CoreConfigGuard {
 
   static bool mihomoConfigIsSafe(String raw) =>
       _checkJson(raw, deniedAnywhere: mihomoDeniedKeysAnywhere);
+
+  static String sanitizeXrayForElevated(String xrayConfig) {
+    final Object? json;
+    try {
+      json = jsonDecode(xrayConfig);
+    } on FormatException {
+      return xrayConfig;
+    }
+    if (json is! Map<String, dynamic>) return xrayConfig;
+    var changed = false;
+    json.removeWhere((key, _) {
+      final drop =
+          !xrayAllowedTopSections.contains(key.toLowerCase()) ||
+          !isAsciiJsonKey(key);
+      changed |= drop;
+      return drop;
+    });
+    if (stripXrayDeniedKeys(json, asciiKeysOnly: true)) {
+      changed = true;
+    }
+    for (final entry in json.entries) {
+      final log = entry.value;
+      if (entry.key.toLowerCase() != 'log' || log is! Map) continue;
+      for (final key in log.keys.toList()) {
+        final name = '$key'.toLowerCase();
+        if (name != 'access' && name != 'error') continue;
+        final value = log[key];
+        if (value == null || value == '' || '$value'.toLowerCase() == 'none') {
+          continue;
+        }
+        log[key] = '';
+        changed = true;
+      }
+    }
+    return changed ? jsonEncode(json) : xrayConfig;
+  }
+
+  static String assertSafeXrayForElevated(String xrayConfig) {
+    final sanitized = sanitizeXrayForElevated(xrayConfig);
+    if (!xrayConfigIsSafe(sanitized)) {
+      throw const VpnStartException(
+        'Refusing to start elevated xray with unsafe config.',
+      );
+    }
+    return sanitized;
+  }
+
+  static void assertSafeMihomoForElevated(String mihomoConfig) {
+    if (!mihomoConfigIsSafe(mihomoConfig)) {
+      throw const VpnStartException(
+        'Refusing to start elevated mihomo with unsafe config.',
+      );
+    }
+  }
 
   static bool _checkJson(
     String raw, {

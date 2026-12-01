@@ -83,6 +83,18 @@ void main() {
       expect(d.gnome['org.gnome.system.proxy.http port'], '2081');
       expect(d.gnome['org.gnome.system.proxy.https port'], '2081');
       expect(d.gnome['org.gnome.system.proxy.socks port'], '2080');
+      expect(
+        d.gnome['org.gnome.system.proxy ignore-hosts'],
+        contains("'192.168.0.0/16'"),
+      );
+      expect(
+        d.gnome['org.gnome.system.proxy ignore-hosts'],
+        contains("'10.0.0.0/8'"),
+      );
+      expect(
+        d.gnome['org.gnome.system.proxy ignore-hosts'],
+        contains("'172.16.0.0/12'"),
+      );
     });
 
     test('gives back the proxy the user had before connecting', () async {
