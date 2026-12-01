@@ -718,6 +718,8 @@ void PipeLoop() {
           connected = ::GetOverlappedResult(pipe, &ov, &ignored, FALSE) != FALSE;
         } else {
           ::CancelIoEx(pipe, &ov);
+          DWORD ignored = 0;
+          ::GetOverlappedResult(pipe, &ov, &ignored, TRUE);
         }
       }
     }
@@ -915,6 +917,10 @@ int Uninstall() {
   ::CloseServiceHandle(scm);
   // Свой exe в каталоге службы удалить нельзя, пока он работает, поэтому удаляют копией из приложения.
   // Процесс остановленной службы отпускает exe не сразу, а что так и не отпустилось, Windows сотрёт при перезагрузке
+  const std::wstring locked_bin = RunDir() + L"\\bin";
+  if (::GetFileAttributesW(locked_bin.c_str()) != INVALID_FILE_ATTRIBUTES) {
+    EnsurePrivateDir(locked_bin);
+  }
   if (_wcsicmp(SelfPath().c_str(), ServiceExePath().c_str()) != 0) {
     const std::wstring dir = InstallDir();
     for (int i = 0; i < 25; ++i) {

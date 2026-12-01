@@ -207,7 +207,11 @@ internal object HomeWidget {
         try {
             NativeLog.i(TAG, "tap: status=${QuickConnect.persistedStatus(app)}")
             when (val tap = QuickConnect.decide(app, TAG)) {
-                QuickConnect.Tap.Stop -> app.startService(QuickConnect.stopIntent(app))
+                QuickConnect.Tap.Stop -> {
+                    val stop = QuickConnect.stopIntent(app)
+                    runCatching { app.startService(stop) }
+                        .onFailure { runCatching { app.stopService(stop) } }
+                }
                 QuickConnect.Tap.OpenApp -> open(app, QuickConnect.openAppIntent(app, connect = true))
                 QuickConnect.Tap.Window -> open(app, QuickConnect.quickConnectIntent(app))
                 is QuickConnect.Tap.Start -> {

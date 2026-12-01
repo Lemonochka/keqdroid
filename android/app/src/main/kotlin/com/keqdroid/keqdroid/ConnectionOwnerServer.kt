@@ -56,7 +56,11 @@ class ConnectionOwnerServer(private val context: Context) {
                 runCatching { socket.close() }
                 break
             }
-            pool.execute { runCatching { serve(socket) } }
+            try {
+                pool.execute { runCatching { serve(socket) } }
+            } catch (_: Exception) {
+                runCatching { socket.close() }
+            }
         }
     }
 

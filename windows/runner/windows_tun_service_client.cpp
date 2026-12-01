@@ -10,6 +10,7 @@
 #include <shellapi.h>
 
 #include <algorithm>
+#include <condition_variable>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -132,16 +133,29 @@ class ClientPipe {
 
   // служба стоит с ручным запуском: поднимаем её сами, права на запуск у пользователя есть
   bool Open(std::string* error) {
+    {
+      std::lock_guard<std::mutex> lock(close_mutex_);
+      closing_ = false;
+      ::ResetEvent(cancel_event_);
+    }
     for (int attempt = 0; attempt < 50; ++attempt) {
-      handle_ = ::CreateFileW(kPipeName, GENERIC_READ | GENERIC_WRITE, 0,
-                              nullptr, OPEN_EXISTING, FILE_FLAG_OVERLAPPED,
-                              nullptr);
-      if (handle_ != INVALID_HANDLE_VALUE) {
-        if (ServerIsPrivileged(handle_)) return true;
-        ::CloseHandle(handle_);
-        handle_ = INVALID_HANDLE_VALUE;
-        *error = "the TUN service pipe is held by another program";
-        return false;
+      HANDLE opened = ::CreateFileW(kPipeName, GENERIC_READ | GENERIC_WRITE, 0,
+                                    nullptr, OPEN_EXISTING, FILE_FLAG_OVERLAPPED,
+                                    nullptr);
+      if (opened != INVALID_HANDLE_VALUE) {
+        if (!ServerIsPrivileged(opened)) {
+          ::CloseHandle(opened);
+          *error = "the TUN service pipe is held by another program";
+          return false;
+        }
+        std::lock_guard<std::mutex> lock(close_mutex_);
+        if (closing_) {
+          ::CloseHandle(opened);
+          *error = "connection cancelled";
+          return false;
+        }
+        handle_ = opened;
+        return true;
       }
       const DWORD err = ::GetLastError();
       if (err == ERROR_PIPE_BUSY) {
@@ -158,12 +172,15 @@ class ClientPipe {
   }
 
   void Close() {
-    std::lock_guard<std::mutex> lock(close_mutex_);
+    std::unique_lock<std::mutex> lock(close_mutex_);
+    closing_ = true;
     if (handle_ != INVALID_HANDLE_VALUE) {
+      HANDLE h = handle_;
       ::SetEvent(cancel_event_);
-      ::CancelIoEx(handle_, nullptr);
-      ::CloseHandle(handle_);
+      ::CancelIoEx(h, nullptr);
+      io_cv_.wait(lock, [this] { return active_io_ == 0; });
       handle_ = INVALID_HANDLE_VALUE;
+      ::CloseHandle(h);
     }
   }
 
@@ -229,11 +246,29 @@ class ClientPipe {
   }
 
   bool Transfer(uint8_t* buf, uint32_t size, bool write) {
+    HANDLE h = INVALID_HANDLE_VALUE;
+    {
+      std::lock_guard<std::mutex> lock(close_mutex_);
+      if (closing_ || handle_ == INVALID_HANDLE_VALUE) return false;
+      h = handle_;
+      ++active_io_;
+    }
+    struct IoScope {
+      ClientPipe* self;
+      ~IoScope() {
+        std::lock_guard<std::mutex> lock(self->close_mutex_);
+        if (--self->active_io_ == 0) {
+          self->io_cv_.notify_all();
+        }
+      }
+    } scope{this};
+
     uint32_t done = 0;
     HANDLE event = write ? write_event_ : read_event_;
     while (done < size) {
-      HANDLE h = handle_;
-      if (h == INVALID_HANDLE_VALUE) return false;
+      if (::WaitForSingleObject(cancel_event_, 0) == WAIT_OBJECT_0) {
+        return false;
+      }
       OVERLAPPED ov = {};
       ov.hEvent = event;
       ::ResetEvent(event);
@@ -264,6 +299,9 @@ class ClientPipe {
   HANDLE cancel_event_ = nullptr;
   std::mutex write_mutex_;
   std::mutex close_mutex_;
+  std::condition_variable io_cv_;
+  int active_io_ = 0;
+  bool closing_ = false;
 };
 
 std::vector<std::string> SplitLines(const std::string& s) {

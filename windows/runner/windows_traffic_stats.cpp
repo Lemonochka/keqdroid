@@ -7,30 +7,30 @@
 #include <ws2tcpip.h>
 #include <windows.h>
 #include <iphlpapi.h>
+#include <netioapi.h>
 
-#include <cstdlib>
 #include <cstring>
 #include <string>
 
 namespace {
 
-bool IsVirtualVpnAdapter(const MIB_IFROW& row) {
-  if (row.dwOperStatus != IF_OPER_STATUS_OPERATIONAL) {
+bool IsVirtualVpnAdapter(const MIB_IF_ROW2& row) {
+  if (row.OperStatus != IfOperStatusUp) {
     return false;
   }
-  if (row.dwType == IF_TYPE_PROP_VIRTUAL) {
+  if (row.Type == IF_TYPE_PROP_VIRTUAL) {
     return true;
   }
-  const std::string desc(reinterpret_cast<const char*>(row.bDescr), row.dwDescrLen);
-  return desc.find("Wintun") != std::string::npos ||
-         desc.find("wintun") != std::string::npos ||
-         desc.find("sing") != std::string::npos ||
-         desc.find("TAP") != std::string::npos ||
-         desc.find("WireGuard") != std::string::npos;
+  const std::wstring desc(row.Description);
+  return desc.find(L"Wintun") != std::wstring::npos ||
+         desc.find(L"wintun") != std::wstring::npos ||
+         desc.find(L"sing") != std::wstring::npos ||
+         desc.find(L"TAP") != std::wstring::npos ||
+         desc.find(L"WireGuard") != std::wstring::npos;
 }
 
-bool IsLoopbackAdapter(const MIB_IFROW& row) {
-  return row.dwType == IF_TYPE_SOFTWARE_LOOPBACK;
+bool IsLoopbackAdapter(const MIB_IF_ROW2& row) {
+  return row.Type == IF_TYPE_SOFTWARE_LOOPBACK;
 }
 
 }  // namespace
@@ -46,19 +46,8 @@ bool ReadSessionTrafficCounters(const char* mode,
   *in_octets = 0;
   *out_octets = 0;
 
-  ULONG buffer_size = 0;
-  if (::GetIfTable(nullptr, &buffer_size, FALSE) != ERROR_INSUFFICIENT_BUFFER) {
-    return false;
-  }
-
-  auto* table = reinterpret_cast<MIB_IFTABLE*>(std::malloc(buffer_size));
-  if (table == nullptr) {
-    return false;
-  }
-
-  const DWORD result = ::GetIfTable(table, &buffer_size, FALSE);
-  if (result != NO_ERROR) {
-    std::free(table);
+  MIB_IF_TABLE2* table = nullptr;
+  if (::GetIfTable2(&table) != NO_ERROR || table == nullptr) {
     return false;
   }
 
@@ -67,18 +56,18 @@ bool ReadSessionTrafficCounters(const char* mode,
   uint64_t loop_in = 0;
   uint64_t loop_out = 0;
 
-  for (DWORD i = 0; i < table->dwNumEntries; ++i) {
-    const MIB_IFROW& row = table->table[i];
+  for (ULONG i = 0; i < table->NumEntries; ++i) {
+    const MIB_IF_ROW2& row = table->Table[i];
     if (IsVirtualVpnAdapter(row)) {
-      virtual_in += row.dwInOctets;
-      virtual_out += row.dwOutOctets;
+      virtual_in += row.InOctets;
+      virtual_out += row.OutOctets;
     } else if (IsLoopbackAdapter(row)) {
-      loop_in += row.dwInOctets;
-      loop_out += row.dwOutOctets;
+      loop_in += row.InOctets;
+      loop_out += row.OutOctets;
     }
   }
 
-  std::free(table);
+  ::FreeMibTable(table);
 
   if (proxy_mode) {
     *in_octets = loop_in;

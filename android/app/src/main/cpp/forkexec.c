@@ -17,7 +17,10 @@
 #include <netdb.h>
 #include <netinet/in.h>
 #include <sys/stat.h>
+#include <sys/resource.h>
 #include <time.h>
+
+extern char **environ;
 
 #define TAG "KEQDIS"
 #define XTAG "KEQDIS_XRAY"
@@ -189,16 +192,63 @@ Java_com_keqdroid_keqdroid_NativeHelper_nativeStartCore(
                         "startCore: kind=%s bin=%s config=%s dir=%s tunFd=%d",
                         coreKind[0] ? coreKind : "xray", binPath, configPath, assetDir, (int)jTunFd);
 
-    /* снимаем FD_CLOEXEC, иначе execv закроет дескриптор и ядро получит bad file descriptor;
-     * владеет им ParcelFileDescriptor сервиса, и close() у ребёнка его не трогает */
     const int tunFd = (int)jTunFd;
-    if (tunFd >= 0) {
-        fcntl(tunFd, F_SETFD, fcntl(tunFd, F_GETFD) & ~FD_CLOEXEC);
+
+    /* окружение собираем до fork(): в многопоточном процессе setenv после fork() может повиснуть на локе кучи */
+    char envOwner[192];
+    char envMem[32];
+    char envAsset[1152];
+    char envTun[32];
+    size_t envCount = 0;
+    int hasGoMemLimit = 0;
+    if (environ) {
+        while (environ[envCount]) {
+            if (strncmp(environ[envCount], "GOMEMLIMIT=", 11) == 0) hasGoMemLimit = 1;
+            envCount++;
+        }
     }
+    char **childEnv = (char **)calloc(envCount + 6, sizeof(char *));
+    if (!childEnv) {
+        (*env)->ReleaseStringUTFChars(env, jBinPath, binPath);
+        (*env)->ReleaseStringUTFChars(env, jConfigPath, configPath);
+        (*env)->ReleaseStringUTFChars(env, jAssetDir, assetDir);
+        return -3;
+    }
+    size_t envOut = 0;
+    for (size_t i = 0; i < envCount; i++) {
+        const char *entry = environ[i];
+        if (strncmp(entry, "KEQDROID_OWNER_SOCKET=", 22) == 0 ||
+            strncmp(entry, "XRAY_LOCATION_ASSET=", 20) == 0 ||
+            strncmp(entry, "XRAY_TUN_FD=", 12) == 0) {
+            continue;
+        }
+        childEnv[envOut++] = (char *)entry;
+    }
+    if (ownerSocket[0]) {
+        snprintf(envOwner, sizeof(envOwner), "KEQDROID_OWNER_SOCKET=%s", ownerSocket);
+        childEnv[envOut++] = envOwner;
+    }
+    if (!hasGoMemLimit) {
+        snprintf(envMem, sizeof(envMem), "GOMEMLIMIT=%s",
+                 (logpath[0] || tunFd >= 0) ? "128MiB" : "56MiB");
+        childEnv[envOut++] = envMem;
+    }
+    if (!isMihomo) {
+        snprintf(envAsset, sizeof(envAsset), "XRAY_LOCATION_ASSET=%s", assetDir);
+        childEnv[envOut++] = envAsset;
+        /* номер дескриптора xray читает только из окружения (proxy/tun/tun_android.go); без номера переменную
+         * не ставим, иначе ядро взяло бы ноль, то есть stdin */
+        if (tunFd >= 0) {
+            snprintf(envTun, sizeof(envTun), "XRAY_TUN_FD=%d", tunFd);
+            childEnv[envOut++] = envTun;
+        }
+    }
+    childEnv[envOut] = NULL;
 
     int pipefd[2] = {-1, -1};
     if (pipe(pipefd) != 0) {
         __android_log_print(ANDROID_LOG_ERROR, TAG, "startCore: output pipe failed errno=%d", errno);
+        free(childEnv);
         (*env)->ReleaseStringUTFChars(env, jBinPath, binPath);
         (*env)->ReleaseStringUTFChars(env, jConfigPath, configPath);
         (*env)->ReleaseStringUTFChars(env, jAssetDir, assetDir);
@@ -208,6 +258,7 @@ Java_com_keqdroid_keqdroid_NativeHelper_nativeStartCore(
     int pidpipe[2];
     if (pipe(pidpipe) != 0) {
         __android_log_print(ANDROID_LOG_ERROR, TAG, "startCore: pid pipe failed errno=%d", errno);
+        free(childEnv);
         close(pipefd[0]); close(pipefd[1]);
         (*env)->ReleaseStringUTFChars(env, jBinPath, binPath);
         (*env)->ReleaseStringUTFChars(env, jConfigPath, configPath);
@@ -220,6 +271,7 @@ Java_com_keqdroid_keqdroid_NativeHelper_nativeStartCore(
     pid_t pid1 = fork();
     if (pid1 < 0) {
         __android_log_print(ANDROID_LOG_ERROR, TAG, "startCore: first fork failed errno=%d", errno);
+        free(childEnv);
         close(pipefd[0]); close(pipefd[1]);
         close(pidpipe[0]); close(pidpipe[1]);
         (*env)->ReleaseStringUTFChars(env, jBinPath, binPath);
@@ -249,40 +301,36 @@ Java_com_keqdroid_keqdroid_NativeHelper_nativeStartCore(
 
             dup2(pipefd[1], STDOUT_FILENO);
             dup2(pipefd[1], STDERR_FILENO);
-            close(pipefd[1]);
+            if (pipefd[1] > STDERR_FILENO) close(pipefd[1]);
 
             prctl(PR_SET_PDEATHSIG, 0);
 
-            int max = (int)sysconf(_SC_OPEN_MAX);
+            /* FD_CLOEXEC снимаем только у внука: в родителе дескриптор унаследовал бы любой посторонний exec */
+            if (tunFd >= 0) {
+                int fdFlags = fcntl(tunFd, F_GETFD);
+                if (fdFlags >= 0) fcntl(tunFd, F_SETFD, fdFlags & ~FD_CLOEXEC);
+            }
+
+            struct rlimit rl;
+            int max = 4096;
+            if (getrlimit(RLIMIT_NOFILE, &rl) == 0 && rl.rlim_cur > 0) {
+                max = rl.rlim_cur > 65536 ? 65536 : (int)rl.rlim_cur;
+            }
             for (int i = 3; i < max; i++) {
                 if (i != tunFd) close(i);
             }
 
-            /* владельца соединения ядро спрашивает у нас, см. mihomo- и xray-android-uid-owner.patch */
-            if (ownerSocket[0]) setenv("KEQDROID_OWNER_SOCKET", ownerSocket, 1);
-            /* мягкий потолок GC Go, чтобы lmkd не сносил сервис при скачках кучи на гео-базах и пинге */
-            if (!getenv("GOMEMLIMIT")) {
-                setenv("GOMEMLIMIT", (logpath[0] || tunFd >= 0) ? "128MiB" : "56MiB", 0);
-            }
-            /* geo xray ищет по XRAY_LOCATION_ASSET, mihomo в рабочем каталоге -d, каталог один */
             if (isMihomo) {
                 char *argv[] = {
                     (char *)binPath, "-d", (char *)assetDir, "-f", (char *)configPath, NULL
                 };
-                execv(binPath, argv);
+                execve(binPath, argv, childEnv);
             } else {
-                setenv("XRAY_LOCATION_ASSET", assetDir, 1);
-                /* номер дескриптора xray читает только из окружения (proxy/tun/tun_android.go); без номера переменную
-                 * не ставим, иначе ядро взяло бы ноль, то есть stdin */
-                if (tunFd >= 0) {
-                    char fdEnv[16];
-                    snprintf(fdEnv, sizeof(fdEnv), "%d", tunFd);
-                    setenv("XRAY_TUN_FD", fdEnv, 1);
-                }
                 char *argv[] = { (char *)binPath, "run", "-c", (char *)configPath, NULL };
-                execv(binPath, argv);
+                execve(binPath, argv, childEnv);
             }
-            dprintf(STDOUT_FILENO, "execv failed errno=%d path=%s\n", errno, binPath);
+            static const char kExecFail[] = "execve failed\n";
+            write(STDOUT_FILENO, kExecFail, sizeof(kExecFail) - 1);
             _exit(127);
         }
 
@@ -292,13 +340,17 @@ Java_com_keqdroid_keqdroid_NativeHelper_nativeStartCore(
         _exit(0);
     }
 
+    free(childEnv);
     close(pipefd[1]);
     close(pidpipe[1]);
 
-    waitpid(pid1, NULL, 0);
+    while (waitpid(pid1, NULL, 0) < 0 && errno == EINTR) {}
 
     pid_t pid2 = -1;
-    read(pidpipe[0], &pid2, sizeof(pid2));
+    ssize_t pidRead;
+    do {
+        pidRead = read(pidpipe[0], &pid2, sizeof(pid2));
+    } while (pidRead < 0 && errno == EINTR);
     close(pidpipe[0]);
 
     (*env)->ReleaseStringUTFChars(env, jBinPath,    binPath);
@@ -402,7 +454,11 @@ static void *xray_log_reader(void *arg) {
 
     while (1) {
         ssize_t n = read(fd, buf, sizeof(buf));
-        if (n <= 0) break;
+        if (n < 0) {
+            if (errno == EINTR) continue;
+            break;
+        }
+        if (n == 0) break;
         for (ssize_t i = 0; i < n; i++) {
             char c = buf[i];
             if (c == '\n' || linepos >= (int)sizeof(line) - 1) {

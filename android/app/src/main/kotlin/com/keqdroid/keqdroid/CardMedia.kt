@@ -40,6 +40,15 @@ class CardMedia(private val context: Context, messenger: BinaryMessenger) :
         MethodChannel(messenger, CHANNEL).setMethodCallHandler(this)
     }
 
+    fun close() {
+        val open = ArrayList(encoders.values)
+        encoders.clear()
+        worker.execute {
+            open.forEach { runCatching { it.release() } }
+        }
+        worker.shutdown()
+    }
+
     override fun onMethodCall(call: MethodCall, result: MethodChannel.Result) {
         when (call.method) {
             "start" -> {

@@ -83,6 +83,7 @@ class KeqdisVpnService : VpnService() {
         const val MIHOMO_TUN_READY = "[TUN] Tun adapter listening at:"
         const val MIHOMO_TUN_FAILED = "Start TUN listening error:"
         const val NOTIFICATION_ID = 1337
+        const val ERROR_NOTIFICATION_ID = 1338
         const val CHANNEL_ID_CONTROL = "keqdis_vpn_control"
         const val TUN_ADDRESS = "172.19.0.1"
         const val TUN_PREFIX = 30
@@ -377,16 +378,19 @@ class KeqdisVpnService : VpnService() {
 
         val configPath = intent.getStringExtra(EXTRA_XRAY_CONFIG) ?: run {
             NativeLog.e("KEQDIS", "onStartCommand: missing EXTRA_XRAY_CONFIG")
+            abortBeforeSessionStart(startId)
             return START_NOT_STICKY
         }
         val user = intent.getStringExtra(EXTRA_SOCKS_USERNAME)
         val pass = intent.getStringExtra(EXTRA_SOCKS_PASSWORD)
         if (user.isNullOrEmpty() || pass.isNullOrEmpty()) {
             NativeLog.e("KEQDIS", "onStartCommand: SOCKS5 credentials missing in Intent — aborting start")
+            abortBeforeSessionStart(startId)
             return START_NOT_STICKY
         }
         socksUsername = user
         socksPassword = pass
+        clearErrorNotification()
 
         val coreEngine = intent.getStringExtra(EXTRA_CORE_ENGINE) ?: CORE_ENGINE_CHAIN
         lastCoreEngine = coreEngine
@@ -508,12 +512,8 @@ class KeqdisVpnService : VpnService() {
             setStatus(VpnRunStatus.ERROR, "Connection attempt timed out")
             // вне мьютекса: возможно, завис его владелец
             runCatching { cleanup() }
-            showControlNotification(
-                getString(R.string.notif_status_timeout),
-                isConnected = false,
-                isTransitioning = false,
-            )
-            stopForeground(STOP_FOREGROUND_REMOVE)
+            runCatching { stopForeground(STOP_FOREGROUND_REMOVE) }
+            showErrorNotification(getString(R.string.notif_status_timeout))
             unregisterNotificationReceiver()
             stopSelf(startId)
         }
@@ -658,8 +658,8 @@ class KeqdisVpnService : VpnService() {
             NativeLog.e("KEQDIS", "startVpn failed: ${e.message}", e)
             setStatus(VpnRunStatus.ERROR, e.message)
             cleanup()
-            showControlNotification(e.message ?: getString(R.string.notif_status_error), isConnected = false, isTransitioning = false)
-            stopForeground(STOP_FOREGROUND_REMOVE)
+            runCatching { stopForeground(STOP_FOREGROUND_REMOVE) }
+            showErrorNotification(e.message ?: getString(R.string.notif_status_error))
             unregisterNotificationReceiver()
             stopSelf(startId)
         }
@@ -667,6 +667,7 @@ class KeqdisVpnService : VpnService() {
 
     private suspend fun stopVpn(startId: Int? = null) = opMutex.withLock {
         rememberSessionWanted(false)
+        clearErrorNotification()
         if (status == VpnRunStatus.STOPPED) {
             // prefs могли пережить убийство процесса с connected, пересинхронизируем, чтобы тайл отлип
             setStatus(VpnRunStatus.STOPPED)
@@ -678,9 +679,8 @@ class KeqdisVpnService : VpnService() {
         setStatus(VpnRunStatus.STOPPED)
         handoverJob?.cancel()
         handoverJob = null
-        showControlNotification(getString(R.string.notif_status_disconnected), isConnected = false, isTransitioning = false)
         withContext(Dispatchers.Main) {
-            stopForeground(STOP_FOREGROUND_REMOVE)
+            runCatching { stopForeground(STOP_FOREGROUND_REMOVE) }
         }
         unregisterNotificationReceiver()
 
@@ -780,12 +780,15 @@ class KeqdisVpnService : VpnService() {
         fallback?.let { applyHuaweiUnderlying(it) }
     }
 
+    @Volatile private var lastPrimaryUnderlying: Network? = null
+
     private fun startNetworkWatch() {
         val cm = getSystemService(ConnectivityManager::class.java) ?: return
         synchronized(networkWatchLock) {
             if (networkCallback != null || routeCallback != null) return
             physicalWatch.reset()
             syncPhysicalGlobals()
+            lastPrimaryUnderlying = pickUnderlyingNetwork(cm)
             val cb = object : ConnectivityManager.NetworkCallback() {
                 override fun onAvailable(network: Network) = onPhysicalNetworkUp(this, network)
                 override fun onLost(network: Network) = onPhysicalNetworkDown(this, network)
@@ -840,6 +843,7 @@ class KeqdisVpnService : VpnService() {
             physicalWatch.reset()
             syncPhysicalGlobals()
             watchStartedAt = 0L
+            lastPrimaryUnderlying = null
         }
         stopHyperOsUnderlyingWatch()
     }
@@ -852,12 +856,15 @@ class KeqdisVpnService : VpnService() {
             syncPhysicalGlobals()
             other to watchStartedAt
         }
-        applyHuaweiUnderlying(network)
-        if (!hadOther) return
-        // регистрация приносит все живые сети пачкой, и на старте они выглядят как переезд
-        if (System.currentTimeMillis() - startedAt < HANDOVER_DEBOUNCE_MS) return
+        val cm = getSystemService(ConnectivityManager::class.java)
+        val best = pickUnderlyingNetwork(cm)
+        val previous = lastPrimaryUnderlying
+        lastPrimaryUnderlying = best ?: network
+        applyHuaweiUnderlying(best ?: network)
+        val elapsed = System.currentTimeMillis() - startedAt
+        if (!shouldHandoverPrimaryNetwork(previous, best, hadOther, elapsed, HANDOVER_DEBOUNCE_MS)) return
 
-        NativeLog.i("KEQDIS", "handover: network $network came up next to a live one")
+        NativeLog.i("KEQDIS", "handover: network $network came up next to a live one (primary=$best)")
         handoverJob?.cancel()
         handoverJob = serviceScope.launch {
             delay(HANDOVER_DEBOUNCE_MS)
@@ -873,7 +880,10 @@ class KeqdisVpnService : VpnService() {
             syncPhysicalGlobals()
             next
         }
-        remaining?.let { applyHuaweiUnderlying(it) }
+        val cm = getSystemService(ConnectivityManager::class.java)
+        val best = pickUnderlyingNetwork(cm) ?: remaining
+        lastPrimaryUnderlying = best
+        best?.let { applyHuaweiUnderlying(it) }
     }
 
     // У mihomo есть DELETE /connections, и статус даже не мигнёт. У xray такой команды нет: rmo и sib проверены
@@ -1038,8 +1048,8 @@ class KeqdisVpnService : VpnService() {
             setStatus(VpnRunStatus.ERROR, "Core restart after network change failed")
             cleanup()
             cleanupDone = true
-            withContext(Dispatchers.Main) { stopForeground(STOP_FOREGROUND_REMOVE) }
-            showControlNotification(getString(R.string.notif_status_error), isConnected = false, isTransitioning = false)
+            withContext(Dispatchers.Main) { runCatching { stopForeground(STOP_FOREGROUND_REMOVE) } }
+            showErrorNotification(getString(R.string.notif_status_error))
         }
     }
 
@@ -1128,10 +1138,11 @@ class KeqdisVpnService : VpnService() {
     // свой пакет мимо туннеля: ядро работает под нашим uid, без protect() его сокеты зациклились бы
     private fun applyAppFilter(b: Builder, inc: List<String>, exc: List<String>) {
         tunOnlySelected = false
+        val safeInc = filterIncludeApps(packageName, inc)
         if (inc.isNotEmpty()) {
             // считаем добавленные: если невалидны все, establish() на Huawei/Honor возвращает null
             var addedInc = 0
-            inc.forEach { pkg ->
+            safeInc.forEach { pkg ->
                 try {
                     b.addAllowedApplication(pkg)
                     addedInc++
@@ -1178,14 +1189,15 @@ class KeqdisVpnService : VpnService() {
     private fun applyHuaweiUnderlying(network: Network) {
         if (!needsExplicitUnderlying(Build.MANUFACTURER)) return
         if (tunInterface == null) return   // режим прокси: establish() не звался
-        val knownVpn = synchronized(networkWatchLock) { physicalWatch.isKnownVpn(network) }
+        val cm = getSystemService(android.net.ConnectivityManager::class.java)
+        val target = pickUnderlyingNetwork(cm) ?: network
+        val knownVpn = synchronized(networkWatchLock) { physicalWatch.isKnownVpn(target) }
         if (knownVpn == true) return
         if (knownVpn == null) {
-            val cm = getSystemService(android.net.ConnectivityManager::class.java)
-            val caps = runCatching { cm?.getNetworkCapabilities(network) }.getOrNull()
+            val caps = runCatching { cm?.getNetworkCapabilities(target) }.getOrNull()
             if (caps?.hasTransport(android.net.NetworkCapabilities.TRANSPORT_VPN) == true) return
         }
-        runCatching { setUnderlyingNetworks(arrayOf(network)) }
+        runCatching { setUnderlyingNetworks(arrayOf(target)) }
             .onFailure { NativeLog.w("KEQDIS", "handover: setUnderlyingNetworks failed: ${it.message}") }
     }
 
@@ -1227,12 +1239,17 @@ class KeqdisVpnService : VpnService() {
             val isVpn = caps?.hasTransport(android.net.NetworkCapabilities.TRANSPORT_VPN) == true ||
                 (caps != null && !caps.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_NOT_VPN)) ||
                 (caps != null && !caps.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_NOT_RESTRICTED))
+            val isWifiOrEthernet = caps != null && (
+                caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_ETHERNET) ||
+                    caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_WIFI)
+                )
             UnderlyingCandidate(
                 network = net,
                 isVpn = isVpn,
                 hasInternet = caps != null && isPhysicalInternet(caps),
                 hasDefaultRoute = lp?.routes?.any { it.isDefaultRoute } == true,
                 hasAddress = lp?.linkAddresses?.isNotEmpty() == true,
+                isWifiOrEthernet = isWifiOrEthernet,
             )
         }
         return pickPhysicalUnderlying(active, candidates)
@@ -1710,12 +1727,13 @@ class KeqdisVpnService : VpnService() {
                     disconnectPending
                 )
             } else {
-                val connectIntent = if (
+                val flags = PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+                val connectPending = if (
                     !lastXrayConfigPath.isNullOrBlank() &&
                     socksUsername.isNotBlank() &&
                     socksPassword.isNotBlank()
                 ) {
-                    Intent(this, KeqdisVpnService::class.java).apply {
+                    val connectIntent = Intent(this, KeqdisVpnService::class.java).apply {
                         action = ACTION_START
                         // тем же ядром: конфиг на диске написан под него
                         putExtra(
@@ -1735,16 +1753,19 @@ class KeqdisVpnService : VpnService() {
                             putExtra(EXTRA_SERVER_NAME, it)
                         }
                     }
-                } else {
-                    Intent(this, KeqdisVpnService::class.java).apply {
-                        action = ACTION_TOGGLE
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                        PendingIntent.getForegroundService(this, 2, connectIntent, flags)
+                    } else {
+                        PendingIntent.getService(this, 2, connectIntent, flags)
                     }
+                } else {
+                    PendingIntent.getActivity(
+                        this,
+                        2,
+                        MainActivity.launchActionIntent(this, MainActivity.LAUNCH_ACTION_CONNECT),
+                        flags,
+                    )
                 }
-                val connectPending = PendingIntent.getService(
-                    this, 2,
-                    connectIntent,
-                    PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
-                )
                 builder.addAction(
                     android.R.drawable.ic_menu_send,
                     getString(R.string.notif_action_connect),
@@ -1762,6 +1783,35 @@ class KeqdisVpnService : VpnService() {
         isTransitioning: Boolean
     ) {
         startForeground(NOTIFICATION_ID, buildControlNotification(text, isConnected, isTransitioning))
+    }
+
+    // на Android 12+ после выхода из foreground звать startForeground ради ошибки нельзя, шлём обычное уведомление
+    private fun showErrorNotification(text: String) {
+        runCatching {
+            val nm = getSystemService(NOTIFICATION_SERVICE) as NotificationManager
+            nm.notify(
+                ERROR_NOTIFICATION_ID,
+                buildControlNotification(text, isConnected = false, isTransitioning = false),
+            )
+        }.onFailure { NativeLog.w("KEQDIS", "error notification failed: ${it.message}") }
+    }
+
+    private fun clearErrorNotification() {
+        runCatching {
+            (getSystemService(NOTIFICATION_SERVICE) as NotificationManager).cancel(ERROR_NOTIFICATION_ID)
+        }
+    }
+
+    // сервис, поднятый через startForegroundService, обязан отметиться в startForeground до stopSelf
+    private fun abortBeforeSessionStart(startId: Int) {
+        runCatching {
+            startForeground(
+                NOTIFICATION_ID,
+                buildControlNotification(getString(R.string.notif_status_error), isConnected = false, isTransitioning = false),
+            )
+            stopForeground(STOP_FOREGROUND_REMOVE)
+        }
+        stopSelf(startId)
     }
 
     private fun registerNotificationReceiver() {

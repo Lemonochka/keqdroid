@@ -302,14 +302,18 @@ void LogRegistryProxySnapshot(const char* tag) {
   DWORD auto_detect_size = sizeof(auto_detect);
   HKEY key = nullptr;
   wchar_t pac[512] = {};
-  DWORD pac_size = sizeof(pac);
+  DWORD pac_size = sizeof(pac) - sizeof(wchar_t);
+  DWORD pac_type = 0;
 
   if (RegOpenKeyExW(HKEY_CURRENT_USER, kInternetSettingsKey, 0, KEY_QUERY_VALUE, &key) ==
       ERROR_SUCCESS) {
     RegQueryValueExW(key, L"AutoDetect", nullptr, nullptr,
                      reinterpret_cast<BYTE*>(&auto_detect), &auto_detect_size);
-    RegQueryValueExW(key, L"AutoConfigURL", nullptr, nullptr,
-                     reinterpret_cast<BYTE*>(pac), &pac_size);
+    if (RegQueryValueExW(key, L"AutoConfigURL", nullptr, &pac_type,
+                         reinterpret_cast<BYTE*>(pac), &pac_size) != ERROR_SUCCESS ||
+        (pac_type != REG_SZ && pac_type != REG_EXPAND_SZ)) {
+      pac[0] = L'\0';
+    }
     RegCloseKey(key);
   }
 
@@ -532,6 +536,14 @@ bool SetWinHttpProxy(bool enabled, const std::wstring& winhttp_proxy) {
 }
 
 void ImportWinHttpFromIe() {
+  wchar_t sys_dir[MAX_PATH] = {};
+  const UINT sys_len = ::GetSystemDirectoryW(sys_dir, MAX_PATH);
+  if (sys_len == 0 || sys_len >= MAX_PATH) {
+    ProxyDebugLog("ImportWinHttpFromIe GetSystemDirectoryW failed");
+    return;
+  }
+  const std::wstring netsh_path = std::wstring(sys_dir) + L"\\netsh.exe";
+
   STARTUPINFOW si = {};
   si.cb = sizeof(si);
   si.dwFlags = STARTF_USESHOWWINDOW;
@@ -540,8 +552,8 @@ void ImportWinHttpFromIe() {
   PROCESS_INFORMATION pi = {};
   wchar_t cmdline[] = L"netsh.exe winhttp import proxy source=ie";
 
-  if (CreateProcessW(nullptr, cmdline, nullptr, nullptr, FALSE, CREATE_NO_WINDOW,
-                    nullptr, nullptr, &si, &pi)) {
+  if (CreateProcessW(netsh_path.c_str(), cmdline, nullptr, nullptr, FALSE,
+                     CREATE_NO_WINDOW, nullptr, nullptr, &si, &pi)) {
     WaitForSingleObject(pi.hProcess, 10000);
     DWORD exit_code = 1;
     GetExitCodeProcess(pi.hProcess, &exit_code);
@@ -746,9 +758,11 @@ bool ReadRegistryProxy(bool* enabled, std::wstring* server) {
   }
 
   wchar_t buffer[512] = {};
-  DWORD buffer_size = sizeof(buffer);
-  if (RegQueryValueExW(key, L"ProxyServer", nullptr, nullptr,
-                       reinterpret_cast<BYTE*>(buffer), &buffer_size) == ERROR_SUCCESS) {
+  DWORD buffer_size = sizeof(buffer) - sizeof(wchar_t);
+  DWORD buffer_type = 0;
+  if (RegQueryValueExW(key, L"ProxyServer", nullptr, &buffer_type,
+                       reinterpret_cast<BYTE*>(buffer), &buffer_size) == ERROR_SUCCESS &&
+      (buffer_type == REG_SZ || buffer_type == REG_EXPAND_SZ)) {
     *server = buffer;
   }
 
@@ -764,8 +778,12 @@ std::wstring ReadRegistryProxyOverride() {
   }
   wchar_t buffer[1024] = {};
   DWORD buffer_size = sizeof(buffer) - sizeof(wchar_t);
-  RegQueryValueExW(key, L"ProxyOverride", nullptr, nullptr,
-                   reinterpret_cast<BYTE*>(buffer), &buffer_size);
+  DWORD buffer_type = 0;
+  if (RegQueryValueExW(key, L"ProxyOverride", nullptr, &buffer_type,
+                       reinterpret_cast<BYTE*>(buffer), &buffer_size) != ERROR_SUCCESS ||
+      (buffer_type != REG_SZ && buffer_type != REG_EXPAND_SZ)) {
+    buffer[0] = L'\0';
+  }
   RegCloseKey(key);
   return buffer;
 }
@@ -1076,11 +1094,11 @@ void KeqdroidShutdownTunnelChannel() {
   SendMessageTimeoutW(
       HWND_BROADCAST, WM_SETTINGCHANGE, 0,
       reinterpret_cast<LPARAM>(const_cast<wchar_t*>(L"InternetSettings")),
-      SMTO_ABORTIFHUNG | SMTO_NOTIMEOUTIFNOTHUNG, 200, &broadcast_result);
+      SMTO_ABORTIFHUNG, 250, &broadcast_result);
   SendMessageTimeoutW(
       HWND_BROADCAST, WM_SETTINGCHANGE, 0,
       reinterpret_cast<LPARAM>(const_cast<wchar_t*>(L"ProxyEnable")),
-      SMTO_ABORTIFHUNG | SMTO_NOTIMEOUTIFNOTHUNG, 200, &broadcast_result);
+      SMTO_ABORTIFHUNG, 250, &broadcast_result);
 }
 
 namespace {

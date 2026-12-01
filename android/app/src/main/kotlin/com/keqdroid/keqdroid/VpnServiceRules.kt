@@ -65,7 +65,22 @@ internal data class UnderlyingCandidate<K>(
     val hasInternet: Boolean,
     val hasDefaultRoute: Boolean,
     val hasAddress: Boolean,
+    val isWifiOrEthernet: Boolean = false,
 )
+
+internal fun filterIncludeApps(ownPackage: String, include: List<String>): List<String> =
+    include.filter { it.isNotBlank() && it != ownPackage }
+
+internal fun <K> shouldHandoverPrimaryNetwork(
+    previousPrimary: K?,
+    nextPrimary: K?,
+    hadOtherLive: Boolean,
+    elapsedSinceWatchStartMs: Long,
+    debounceMs: Long,
+): Boolean =
+    hadOtherLive &&
+        elapsedSinceWatchStartMs >= debounceMs &&
+        (nextPrimary == null || nextPrimary != previousPrimary)
 
 // при переподключении activeNetwork часто указывает на наш же tun0; при белых списках берём живой маршрут без INTERNET
 internal fun <K> pickPhysicalUnderlying(
@@ -79,7 +94,9 @@ internal fun <K> pickPhysicalUnderlying(
             return net
         }
     }
-    return candidates.firstOrNull { !it.isVpn && it.hasInternet }?.network
+    return candidates.firstOrNull { !it.isVpn && it.hasInternet && it.isWifiOrEthernet }?.network
+        ?: candidates.firstOrNull { !it.isVpn && it.hasInternet }?.network
+        ?: candidates.firstOrNull { !it.isVpn && it.hasDefaultRoute && it.hasAddress && it.isWifiOrEthernet }?.network
         ?: candidates.firstOrNull { !it.isVpn && it.hasDefaultRoute && it.hasAddress }?.network
 }
 

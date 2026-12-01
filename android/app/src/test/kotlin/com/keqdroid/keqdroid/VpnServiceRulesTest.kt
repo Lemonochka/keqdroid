@@ -262,4 +262,61 @@ class VpnServiceRulesTest {
         watch.onNetworkLost("wifi0")
         assertEquals(listOf("83.149.24.2"), watch.cachedPhysicalDns())
     }
+
+    @Test
+    fun `when activeNetwork is tun0, Wi-Fi or Ethernet beats an older cellular link in allNetworks order`() {
+        val candidates = listOf(
+            UnderlyingCandidate("tun0", isVpn = true, hasInternet = true, hasDefaultRoute = true, hasAddress = true),
+            UnderlyingCandidate("lte0", isVpn = false, hasInternet = true, hasDefaultRoute = true, hasAddress = true, isWifiOrEthernet = false),
+            UnderlyingCandidate("wifi0", isVpn = false, hasInternet = true, hasDefaultRoute = true, hasAddress = true, isWifiOrEthernet = true),
+        )
+        assertEquals("wifi0", pickPhysicalUnderlying(active = "tun0", candidates = candidates))
+        assertEquals("lte0", pickPhysicalUnderlying(active = "lte0", candidates = candidates))
+    }
+
+    @Test
+    fun `per-app whitelist always excludes our own package so un-protected core sockets never loop into tun0`() {
+        assertEquals(
+            listOf("org.telegram.messenger", "com.android.chrome"),
+            filterIncludeApps(
+                "com.keqdroid.keqdroid",
+                listOf("org.telegram.messenger", "com.keqdroid.keqdroid", "", "com.android.chrome"),
+            ),
+        )
+        assertEquals(
+            emptyList<String>(),
+            filterIncludeApps("com.keqdroid.keqdroid", listOf("com.keqdroid.keqdroid")),
+        )
+    }
+
+    @Test
+    fun `background cellular flap while Wi-Fi remains primary does not trigger handover restart`() {
+        assertFalse(
+            shouldHandoverPrimaryNetwork(
+                previousPrimary = "wifi0",
+                nextPrimary = "wifi0",
+                hadOtherLive = true,
+                elapsedSinceWatchStartMs = 5_000L,
+                debounceMs = 1_500L,
+            ),
+        )
+        assertTrue(
+            shouldHandoverPrimaryNetwork(
+                previousPrimary = "lte0",
+                nextPrimary = "wifi0",
+                hadOtherLive = true,
+                elapsedSinceWatchStartMs = 5_000L,
+                debounceMs = 1_500L,
+            ),
+        )
+        assertFalse(
+            shouldHandoverPrimaryNetwork(
+                previousPrimary = "lte0",
+                nextPrimary = "wifi0",
+                hadOtherLive = true,
+                elapsedSinceWatchStartMs = 500L,
+                debounceMs = 1_500L,
+            ),
+        )
+    }
 }

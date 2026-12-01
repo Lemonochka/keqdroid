@@ -120,6 +120,7 @@ class MainActivity : FlutterFragmentActivity() {
     private var vpnServiceBinder: KeqdisVpnService.LocalBinder? = null
     private var methodChannel: MethodChannel? = null
     private var eventChannel: EventChannel? = null
+    private var cardMedia: CardMedia? = null
 
     // нет слушателя, молчим: итог всё равно придёт ответом на вызов
     private var pingProgressChannel: EventChannel? = null
@@ -213,7 +214,8 @@ class MainActivity : FlutterFragmentActivity() {
         ensureVpnServiceBound()
         setupMethodChannel(flutterEngine)
         setupEventChannel(flutterEngine)
-        CardMedia(applicationContext, flutterEngine.dartExecutor.binaryMessenger)
+        cardMedia?.close()
+        cardMedia = CardMedia(applicationContext, flutterEngine.dartExecutor.binaryMessenger)
         pingProgressChannel = EventChannel(
             flutterEngine.dartExecutor.binaryMessenger, PING_PROGRESS_CHANNEL,
         ).also { ch ->
@@ -891,7 +893,7 @@ class MainActivity : FlutterFragmentActivity() {
                 .putInt("flutter.keqdis_socks_port", socksPort)
                 .apply()
 
-            startService(Intent(this@MainActivity, KeqdisVpnService::class.java).apply {
+            ContextCompat.startForegroundService(this@MainActivity, Intent(this@MainActivity, KeqdisVpnService::class.java).apply {
                 action = KeqdisVpnService.ACTION_START
                 putExtra(KeqdisVpnService.EXTRA_VPN_BACKEND, backend)
                 putExtra(KeqdisVpnService.EXTRA_XRAY_CONFIG, xrayPath)
@@ -920,9 +922,11 @@ class MainActivity : FlutterFragmentActivity() {
         // иначе getSocksCredentials без startVpn оставил бы устаревшие логин и пароль
         pendingSocksUsername = null
         pendingSocksPassword = null
-        startService(Intent(this, KeqdisVpnService::class.java).apply {
+        val stop = Intent(this, KeqdisVpnService::class.java).apply {
             action = KeqdisVpnService.ACTION_STOP
-        })
+        }
+        runCatching { startService(stop) }
+            .onFailure { runCatching { stopService(stop) } }
         result.success(null)
     }
 
@@ -1471,6 +1475,8 @@ class MainActivity : FlutterFragmentActivity() {
         methodChannel?.setMethodCallHandler(null)
         eventChannel?.setStreamHandler(null)
         pingProgressChannel?.setStreamHandler(null)
+        cardMedia?.close()
+        cardMedia = null
         methodChannel = null
         eventChannel  = null
         pingProgressChannel = null
