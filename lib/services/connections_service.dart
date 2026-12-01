@@ -223,6 +223,7 @@ class ConnectionsService {
   static HttpClient? _httpClient;
 
   static HttpClient get _http => _httpClient ??= HttpClient()
+    ..findProxy = ((_) => 'DIRECT')
     ..connectionTimeout = const Duration(seconds: 2)
     ..idleTimeout = const Duration(seconds: 15);
 

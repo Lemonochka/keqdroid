@@ -481,18 +481,44 @@ class SubscriptionService {
     'fd00:ec2::254', // AWS IMDSv2 IPv6
   };
 
+  static String? _normalizeSafeHost(String rawHost) {
+    if (rawHost.isEmpty || rawHost.contains('%')) return null;
+    for (final c in rawHost.codeUnits) {
+      if (c <= 0x20 || c >= 0x7f) return null;
+    }
+    final bracketed = rawHost.startsWith('[') || rawHost.endsWith(']');
+    var h = bracketed
+        ? (rawHost.startsWith('[') && rawHost.endsWith(']')
+              ? rawHost.substring(1, rawHost.length - 1)
+              : '')
+        : rawHost;
+    if (h.isEmpty) return null;
+    if (bracketed || h.contains(':')) {
+      final v6 = InternetAddress.tryParse(h);
+      if (v6 == null || v6.type != InternetAddressType.IPv6) return null;
+      return h.toLowerCase();
+    }
+    while (h.endsWith('.')) {
+      h = h.substring(0, h.length - 1);
+    }
+    return h.isEmpty ? null : h.toLowerCase();
+  }
+
   static bool isSafeUrl(String url) {
     try {
-      if (url.length > 2048) return false;
+      if (url.length > 2048 || url.contains('[') && url.contains('%')) {
+        return false;
+      }
       final uri = Uri.parse(url);
       // только https: в payload пароли и ключи серверов, по http их читает любой посредник
       if (!uri.hasScheme || uri.scheme != 'https') {
         return false;
       }
-      if (uri.host.isEmpty) return false;
-      final host = uri.host.toLowerCase();
+      final host = _normalizeSafeHost(uri.host);
+      if (host == null) return false;
 
       if (host == 'localhost' ||
+          host.endsWith('.localhost') ||
           host.startsWith('127.') ||
           host == '0.0.0.0' ||
           host == '::1' ||
@@ -573,12 +599,11 @@ class SubscriptionService {
     String host, {
     required String url,
   }) async {
-    final clean =
-        (host.startsWith('[') && host.endsWith(']')
-                ? host.substring(1, host.length - 1)
-                : host)
-            .toLowerCase();
-    if (clean.isEmpty) {
+    final clean = _normalizeSafeHost(host);
+    if (clean == null ||
+        clean == 'localhost' ||
+        clean.endsWith('.localhost') ||
+        _blockedHostnames.contains(clean)) {
       throw _UnsafeUrlException('Forbidden URL', url: url);
     }
     if (InternetAddress.tryParse(clean) != null ||

@@ -1,5 +1,6 @@
 import 'dart:io';
 
+import 'package:flutter/foundation.dart' show visibleForTesting;
 import 'package:path/path.dart' as p;
 
 import 'windows_desktop_service.dart';
@@ -138,6 +139,9 @@ class WindowsZipUpdater {
     ], mode: ProcessStartMode.detached);
   }
 
+  @visibleForTesting
+  static String updaterScriptForTesting() => _updaterScript();
+
   static String _updaterScript() => r'''
 param(
   [Parameter(Mandatory = $true)][string]$SourceDir,
@@ -190,14 +194,21 @@ $isAdmin = ([Security.Principal.WindowsPrincipal] `
   [Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole(
     [Security.Principal.WindowsBuiltInRole]::Administrator)
 
+function Quote-Arg([string]$s) {
+  '"' + (($s -replace '(\\*)"', '$1$1\"') -replace '(\\+)$', '$1$1') + '"'
+}
+
 if (-not $writable -and -not $isAdmin) {
   Log "target not writable; relaunching elevated"
   try {
     Start-Process -FilePath 'powershell.exe' -Verb RunAs -ArgumentList @(
       '-NoProfile', '-ExecutionPolicy', 'Bypass', '-WindowStyle', 'Hidden',
-      '-File', $PSCommandPath,
-      '-SourceDir', $SourceDir, '-TargetDir', $TargetDir, '-ExePath', $ExePath,
-      '-AppPid', $AppPid, '-CleanupDir', $CleanupDir)
+      '-File', (Quote-Arg $PSCommandPath),
+      '-SourceDir', (Quote-Arg $SourceDir),
+      '-TargetDir', (Quote-Arg $TargetDir),
+      '-ExePath', (Quote-Arg $ExePath),
+      '-AppPid', "$AppPid",
+      '-CleanupDir', (Quote-Arg $CleanupDir))
     exit 0
   } catch {
     Log "elevation failed: $_"

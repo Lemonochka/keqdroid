@@ -16,7 +16,9 @@ Future<bool> putMihomoConfig({
     AppLogger.instance.warn('mihomo reload refused: unsafe config');
     return false;
   }
-  final client = HttpClient()..connectionTimeout = const Duration(seconds: 2);
+  final client = HttpClient()
+    ..findProxy = ((_) => 'DIRECT')
+    ..connectionTimeout = const Duration(seconds: 2);
   try {
     final put = await client
         .openUrl('PUT', Uri.parse('http://127.0.0.1:$port/configs?force=true'))

@@ -83,6 +83,7 @@ class UpdateService {
   static UpdateInfo? _cachedAutoResult;
   static DateTime? _lastAutoCheckAt;
   static Future<UpdateInfo?>? _autoCheckInFlight;
+  static bool _autoCheckInFlightViaProxy = false;
 
   @visibleForTesting
   static Duration minAutoCheckGap = const Duration(minutes: 30);
@@ -101,6 +102,7 @@ class UpdateService {
     _cachedAutoResult = null;
     _lastAutoCheckAt = null;
     _autoCheckInFlight = null;
+    _autoCheckInFlightViaProxy = false;
   }
 
   // при включённом VPN через локальный HTTP-инбаунд: пакет приложения исключён из TUN,
@@ -139,10 +141,28 @@ class UpdateService {
     if (last != null && DateTime.now().difference(last) < minAutoCheckGap) {
       return _cachedAutoResult;
     }
-    return _autoCheckInFlight ??= _autoCheck(
+    final inFlight = _autoCheckInFlight;
+    if (inFlight != null) {
+      final startedViaProxy = _autoCheckInFlightViaProxy;
+      if (!viaLocalProxy || startedViaProxy) return inFlight;
+      try {
+        return await inFlight;
+      } catch (_) {
+        // прямой запрос при старте мог упасть до подъёма туннеля: повторяем уже через инбаунд
+        return checkForUpdate(
+          viaLocalProxy: true,
+          httpPort: httpPort,
+        );
+      }
+    }
+    _autoCheckInFlightViaProxy = viaLocalProxy;
+    return _autoCheckInFlight = _autoCheck(
       viaLocalProxy: viaLocalProxy,
       httpPort: httpPort,
-    ).whenComplete(() => _autoCheckInFlight = null);
+    ).whenComplete(() {
+      _autoCheckInFlight = null;
+      _autoCheckInFlightViaProxy = false;
+    });
   }
 
   static Future<UpdateInfo?> _autoCheck({
@@ -239,6 +259,7 @@ class UpdateService {
     if (asset == null) return null;
 
     final assetName = (asset['name'] ?? '').toString();
+    if (!_assetMatchesReleaseVersion(assetName, latestTag)) return null;
     final checksumAsset =
         ReleaseSignature.sumsAsset(assets) ??
         _findChecksumAsset(assets, assetName);
@@ -840,6 +861,12 @@ class UpdateService {
     UpdateInfo info,
     Dio dio,
   ) async {
+    if (!_assetMatchesReleaseVersion(info.assetName, info.latestVersion)) {
+      throw StateError(
+        'Release asset ${info.assetName} does not match target version ${info.latestVersion}; '
+        'aborting update.',
+      );
+    }
     final checksumUrl = info.checksumUrl;
     final signatureUrl = info.signatureUrl;
     if (checksumUrl == null ||
@@ -881,21 +908,48 @@ class UpdateService {
   static String? extractSha256(String manifest, String assetName) =>
       _parseSha256(manifest, assetName);
 
-  static String? _parseSha256(String text, String assetName) {
-    final hexPattern = RegExp(r'\b[a-fA-F0-9]{64}\b');
-    final lowerAsset = assetName.toLowerCase();
+  static bool _assetMatchesReleaseVersion(String assetName, String releaseTag) {
+    final ver = displayVersion(releaseTag);
+    if (ver.isEmpty || ver == '0.0.0' || assetName.isEmpty) return false;
+    return RegExp('(?<!\\d)${RegExp.escape(ver)}(?!\\d)').hasMatch(assetName);
+  }
 
-    if (lowerAsset.isNotEmpty) {
-      for (final line in const LineSplitter().convert(text)) {
-        if (line.toLowerCase().contains(lowerAsset)) {
-          final m = hexPattern.firstMatch(line);
-          if (m != null) return m.group(0)!.toLowerCase();
+  static final _bareSha256 = RegExp(r'^\s*([a-fA-F0-9]{64})\s*$');
+  static final _gnuSha256Line = RegExp(
+    r'^\s*([a-fA-F0-9]{64})\s+\*?(.+?)\s*$',
+  );
+  static final _bsdSha256Line = RegExp(
+    r'^\s*SHA256\s*\((.+?)\)\s*=\s*([a-fA-F0-9]{64})\s*$',
+    caseSensitive: false,
+  );
+
+  static String? _parseSha256(String text, String assetName) {
+    final bare = _bareSha256.firstMatch(text);
+    if (bare != null) return bare.group(1)!.toLowerCase();
+
+    final lowerAsset = assetName.trim().toLowerCase();
+    if (lowerAsset.isEmpty) return null;
+
+    for (final line in const LineSplitter().convert(text)) {
+      final gnu = _gnuSha256Line.firstMatch(line);
+      if (gnu != null) {
+        var name = gnu.group(2)!.trim();
+        if (name.startsWith('./')) name = name.substring(2);
+        if (name.toLowerCase() == lowerAsset) {
+          return gnu.group(1)!.toLowerCase();
+        }
+        continue;
+      }
+      final bsd = _bsdSha256Line.firstMatch(line);
+      if (bsd != null) {
+        var name = bsd.group(1)!.trim();
+        if (name.startsWith('./')) name = name.substring(2);
+        if (name.toLowerCase() == lowerAsset) {
+          return bsd.group(2)!.toLowerCase();
         }
       }
     }
-
-    final m = hexPattern.firstMatch(text);
-    return m?.group(0)?.toLowerCase();
+    return null;
   }
 
   // только https и без метасимволов cmd: ссылка идёт в cmd /c start

@@ -59,6 +59,7 @@ class _TvSendDialogState extends State<TvSendDialog> {
       _sending = true;
       _error = null;
     });
+    var popped = false;
     try {
       await sendToTv(
         widget.tv,
@@ -68,17 +69,21 @@ class _TvSendDialogState extends State<TvSendDialog> {
           nameIsAuto: sub.nameIsAuto,
         ),
       );
-      if (mounted) Navigator.pop(context, true);
+      if (mounted) {
+        popped = true;
+        Navigator.pop(context, true);
+      }
     } on TvSendException catch (e) {
       if (!mounted) return;
       setState(() {
-        _sending = false;
         _error = switch (e.failure) {
           TvSendFailure.unreachable => l10n.tvSendUnreachable,
           TvSendFailure.expired => l10n.tvSendExpired,
           TvSendFailure.rejected => l10n.tvSendRejected(e.message ?? ''),
         };
       });
+    } finally {
+      if (!popped && mounted) setState(() => _sending = false);
     }
   }
 

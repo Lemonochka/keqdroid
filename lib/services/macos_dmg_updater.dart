@@ -235,9 +235,8 @@ class MacosDmgUpdater {
       _deleteQuietly(mountDir);
     }
 
-    final scriptFile = File(
-      p.join(tempDir().path, 'keqdroid_update_$stamp.sh'),
-    );
+    final scriptDir = await tempDir().createTemp('keqdroid_update_');
+    final scriptFile = File(p.join(scriptDir.path, 'update.sh'));
     try {
       await beforeRestart?.call();
       await scriptFile.writeAsString(updaterScript(), flush: true);
@@ -250,7 +249,7 @@ class MacosDmgUpdater {
       ]);
     } catch (_) {
       _deleteQuietly(Directory(stagedApp));
-      _deleteQuietly(scriptFile);
+      _deleteQuietly(scriptDir);
       rethrow;
     }
 
@@ -287,7 +286,7 @@ DMG="\${4:-}"
 SCRIPT="\$0"
 LOG="\${TMPDIR:-/tmp}/keqdroid_update.log"
 BACKUP="\${TARGET}.old.\$\$"
-trap 'rm -f "\$SCRIPT" 2>/dev/null' EXIT
+trap 'rm -f "\$SCRIPT" 2>/dev/null; rmdir "\$(dirname "\$SCRIPT")" 2>/dev/null' EXIT
 
 log() {
   printf '%s  %s\\n' "\$(date '+%Y-%m-%dT%H:%M:%S' 2>/dev/null)" "\$1" >>"\$LOG" 2>/dev/null

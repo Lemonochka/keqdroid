@@ -338,7 +338,11 @@ class _GeoDownloadTileState extends ConsumerState<_GeoDownloadTile> {
       _error = null;
     });
     try {
+      final vpn = ref.read(vpnStateProvider).value;
+      final settings = await ref.read(storageProvider).getSettings();
       await GeoBaseDownloader.install(
+        viaLocalProxy: vpn?.status == VpnStatus.connected,
+        httpPort: ActiveLocalPorts().httpPortOr(settings.httpPort),
         onProgress: (p) {
           if (mounted) setState(() => _progress = p);
         },

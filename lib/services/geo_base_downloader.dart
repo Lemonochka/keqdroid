@@ -7,6 +7,7 @@ import 'package:path/path.dart' as p;
 
 import '../core/app_logger.dart';
 import '../utils/geo_asset_index.dart';
+import '../utils/local_vpn_proxy.dart';
 import 'geo_asset_service.dart';
 import 'release_signature.dart';
 import 'update_service.dart';
@@ -23,16 +24,36 @@ class GeoBaseDownloader {
 
   static bool get isSupported => Platform.isAndroid;
 
+  @visibleForTesting
+  static Dio buildDio({bool viaLocalProxy = false, int httpPort = 2081}) {
+    final dio = Dio(
+      BaseOptions(
+        connectTimeout: const Duration(seconds: 15),
+        receiveTimeout: const Duration(seconds: 60),
+        headers: {'User-Agent': '$_repo-updater'},
+      ),
+    );
+    configureDioForActiveVpn(
+      dio,
+      useLocalProxy: viaLocalProxy,
+      httpPort: httpPort,
+    );
+    return dio;
+  }
+
   static Future<void> install({
     void Function(double progress)? onProgress,
     Dio? client,
+    bool viaLocalProxy = false,
+    int httpPort = 2081,
   }) async {
     final dir = await GeoAssetService.geoDir();
     if (dir == null) {
       throw const GeoBaseDownloadException('geo directory is unknown');
     }
 
-    final dio = client ?? Dio();
+    final dio =
+        client ?? buildDio(viaLocalProxy: viaLocalProxy, httpPort: httpPort);
     final (url, sumsUrl, signatureUrl) = await _resolveUrls(dio);
 
     // во временный файл рядом: под работающим ядром базу не подменить, а rename в каталоге атомарный

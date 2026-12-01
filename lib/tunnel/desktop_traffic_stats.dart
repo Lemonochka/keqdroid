@@ -43,6 +43,7 @@ mixin DesktopTrafficStats {
   @protected
   HttpClient get statsHttp =>
       _statsHttpClient ??= HttpClient()
+        ..findProxy = ((_) => 'DIRECT')
         ..connectionTimeout = const Duration(seconds: 2);
 
   @protected

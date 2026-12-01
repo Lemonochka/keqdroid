@@ -276,7 +276,9 @@ Future<void> sendToTv(
     request.headers.contentType = ContentType.json;
     request.write(jsonEncode({'t': tv.token, ...offer.toJson()}));
     final response = await request.close().timeout(timeout);
-    final body = await utf8.decodeStream(response).timeout(timeout);
+    final body = await const Utf8Decoder(
+      allowMalformed: true,
+    ).bind(response).join().timeout(timeout);
     if (response.statusCode == HttpStatus.ok) return;
     if (response.statusCode == HttpStatus.forbidden) {
       throw const TvSendException(TvSendFailure.expired);

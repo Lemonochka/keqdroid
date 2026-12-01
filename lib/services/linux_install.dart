@@ -222,12 +222,8 @@ setsid "$DST/keqdroid" >/dev/null 2>&1 < /dev/null &
 
 // setsid уводит процесс из нашей группы, чтобы exit(0) его не прихватил
 Future<void> launchAfterExit(String body, List<String> args) async {
-  final script = File(
-    p.join(
-      Directory.systemTemp.path,
-      'keqdroid_update_${DateTime.now().millisecondsSinceEpoch}.sh',
-    ),
-  );
+  final scriptDir = await Directory.systemTemp.createTemp('keqdroid_update_');
+  final script = File(p.join(scriptDir.path, 'update.sh'));
   await script.writeAsString('$_waitForApp\n$body');
   final shArgs = [script.path, '$pid', ...args];
   try {
@@ -241,6 +237,8 @@ Future<void> launchAfterExit(String body, List<String> args) async {
 }
 
 const _waitForApp = r'''
+SCRIPT="$0"
+trap 'rm -f "$SCRIPT" 2>/dev/null; rmdir "$(dirname "$SCRIPT")" 2>/dev/null' EXIT
 APPPID="$1"; shift
 LOG="${TMPDIR:-/tmp}/keqdroid_update.log"
 log() { printf '%s  %s\n' "$(date -Is 2>/dev/null)" "$1" >>"$LOG" 2>/dev/null; }

@@ -97,26 +97,35 @@ class DohLookup {
     required int proxyPort,
     required bool Function(InternetAddress) isDisallowed,
   }) async {
-    final clean =
+    if (host.contains('%')) return true;
+    var clean =
         (host.startsWith('[') && host.endsWith(']')
                 ? host.substring(1, host.length - 1)
                 : host)
             .trim();
-    if (clean.isEmpty || InternetAddress.tryParse(clean) != null) return false;
+    while (clean.endsWith('.')) {
+      clean = clean.substring(0, clean.length - 1);
+    }
+    if (clean.isEmpty) return true;
+    final literal = InternetAddress.tryParse(clean);
+    if (literal != null) return isDisallowed(literal);
 
+    var resolvedCount = 0;
     for (final qtype in const [1, 28]) {
       final wire = encodeQuery(clean, qtype: qtype);
-      if (wire == null) return false;
+      if (wire == null) return true;
       final bytes = await _postWireToFirstReachable(
         wire,
         endpoints: _defaultEndpoints,
         localHttpProxyPort: proxyPort,
+        allowNxdomain: true,
       );
-      if (bytes == null) return false;
+      if (bytes == null) return true;
       final addrs = decodeAddresses(bytes);
       if (addrs.any(isDisallowed)) return true;
+      resolvedCount += addrs.length;
     }
-    return false;
+    return resolvedCount == 0;
   }
 
   static String? _lookupStaticHost(String host, AppSettings? settings) {
@@ -370,10 +379,19 @@ class DohLookup {
     return decodeAResponse(bytes);
   }
 
+  static bool _isUsableDnsResponse(Uint8List b, {bool allowNxdomain = false}) {
+    if (b.length < 12) return false;
+    // RFC 8484 / RFC 1035: QR=1 (ответ) и TC=0 (по HTTPS усечённый пакет битый)
+    if ((b[2] & 0x80) == 0 || (b[2] & 0x02) != 0) return false;
+    final rcode = b[3] & 0x0f;
+    return rcode == 0 || (allowNxdomain && rcode == 3);
+  }
+
   static Future<Uint8List?> _postWireToFirstReachable(
     Uint8List wire, {
     required List<String> endpoints,
     required int? localHttpProxyPort,
+    bool allowNxdomain = false,
     void Function()? onAllTransportFailed,
   }) async {
     var transportFailed = 0;
@@ -384,8 +402,13 @@ class DohLookup {
         localHttpProxyPort: localHttpProxyPort,
         allowAuthRetry: true,
       );
-      if (respBytes != null) return respBytes;
-      transportFailed++;
+      if (respBytes == null) {
+        transportFailed++;
+        continue;
+      }
+      if (_isUsableDnsResponse(respBytes, allowNxdomain: allowNxdomain)) {
+        return respBytes;
+      }
     }
     if (endpoints.isNotEmpty && transportFailed == endpoints.length) {
       onAllTransportFailed?.call();
@@ -402,6 +425,8 @@ class DohLookup {
     final client = HttpClient()..connectionTimeout = _timeout;
     if (localHttpProxyPort != null) {
       configureHttpClientForLocalVpnProxy(client, () => localHttpProxyPort);
+    } else {
+      client.findProxy = (_) => 'DIRECT';
     }
     try {
       final req = await client.postUrl(Uri.parse(endpoint)).timeout(_timeout);
@@ -411,14 +436,15 @@ class DohLookup {
       req.contentLength = wire.length;
       req.add(wire);
       final resp = await req.close().timeout(_timeout);
-      if (resp.statusCode != 200) {
+      final mime = resp.headers.contentType?.mimeType.toLowerCase() ?? '';
+      if (resp.statusCode != 200 || mime != 'application/dns-message') {
         await resp.drain<void>().timeout(_timeout).catchError((_) {});
         return null;
       }
       final builder = BytesBuilder(copy: false);
       await for (final chunk in resp.timeout(_timeout)) {
         builder.add(chunk);
-        if (builder.length > 4096) break;
+        if (builder.length > 65535) return null;
       }
       return builder.takeBytes();
     } catch (e) {
@@ -484,9 +510,7 @@ class DohLookup {
 
   @visibleForTesting
   static List<InternetAddress> decodeAddresses(Uint8List b) {
-    if (b.length < 12) return const [];
-    final rcode = b[3] & 0x0f;
-    if (rcode != 0) return const [];
+    if (!_isUsableDnsResponse(b)) return const [];
     final qdCount = (b[4] << 8) | b[5];
     final anCount = (b[6] << 8) | b[7];
     var offset = 12;

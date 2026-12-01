@@ -149,7 +149,9 @@ class MihomoGroupsApi {
   }) async {
     final port = ConnectionsService.activeClashPort();
     if (port == null) return null;
-    final client = HttpClient()..connectionTimeout = const Duration(seconds: 2);
+    final client = HttpClient()
+      ..findProxy = ((_) => 'DIRECT')
+      ..connectionTimeout = const Duration(seconds: 2);
     try {
       // parse, а не Uri.http: имя группы уже в процентах, а ядро снимает их с параметра (getEscapeParam)
       final req = await client

@@ -41,8 +41,9 @@ class TrafficSplitSource {
 
   static HttpClient? _client;
 
-  static HttpClient get _http =>
-      _client ??= HttpClient()..connectionTimeout = const Duration(seconds: 2);
+  static HttpClient get _http => _client ??= HttpClient()
+    ..findProxy = ((_) => 'DIRECT')
+    ..connectionTimeout = const Duration(seconds: 2);
 
   // поле обнуляем до закрытия, иначе рекурсия через catch рвущихся запросов
   static void _reset() {
