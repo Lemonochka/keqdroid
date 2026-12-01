@@ -6,6 +6,7 @@ import '../models/traffic_route.dart';
 import '../models/tun_settings.dart';
 import '../models/xray_core_settings.dart';
 import '../tunnel/app_routing_mode.dart';
+import '../utils/core_config_guard.dart';
 import '../utils/custom_xray_config.dart';
 import '../utils/desktop_tun.dart';
 import '../utils/exit_ip_probe.dart';
@@ -227,7 +228,7 @@ class ConfigGeneratorV2 {
 
   // IPv6 тоже: regex только под IPv4 делал direct-правило для сервера доменным, и трафик к нему мог закольцеваться
   static bool _isIpLiteral(String value) =>
-      InternetAddress.tryParse(value.trim()) != null;
+      InternetAddress.tryParse(ProxyLink.unbracketHost(value.trim())) != null;
 
   // держать в паре с KeqdisVpnService.TUN_DNS_ADDRESS. слушать на нём некому, запрос обязан попасть в перехват
   static const String _androidTunDns = '172.19.0.2';
@@ -485,7 +486,7 @@ class ConfigGeneratorV2 {
 
     final scheme = isVmess ? 'vmess' : uri.scheme.toLowerCase();
     final address = vmessConfig != null
-        ? (vmessConfig['add']?.toString() ?? '')
+        ? ProxyLink.unbracketHost(vmessConfig['add']?.toString().trim() ?? '')
         : uri.host;
     final port = vmessConfig != null
         ? int.tryParse(vmessConfig['port']?.toString() ?? '') ?? 0
@@ -502,8 +503,14 @@ class ConfigGeneratorV2 {
         final value = vmessConfig[key];
         if (value != null) return value.toString();
       }
-      // base64 в запросе: queryParameters превращает + в пробел, а панели + не кодируют. fm тоже json с base64
-      if (key == 'ech' || key == 'pcs' || key == 'fm' || key == 'pinSHA256') {
+      // base64 в запросе: queryParameters превращает + в пробел, а панели + не кодируют. fm и extra тоже json с base64
+      if (key == 'ech' ||
+          key == 'pcs' ||
+          key == 'fm' ||
+          key == 'pinSHA256' ||
+          key == 'pbk' ||
+          key == 'pqv' ||
+          key == 'extra') {
         final raw = _rawQueryParam(uri, key, '');
         return raw.isNotEmpty ? raw : def;
       }
@@ -1780,6 +1787,7 @@ class ConfigGeneratorV2 {
         final decoded = jsonDecode(trimmed);
         if (decoded is Map) {
           extra = Map<String, dynamic>.from(decoded);
+          CoreConfigGuard.stripXrayDeniedKeys(extra, asciiKeysOnly: true);
         }
       } on FormatException {
         // битый extra: сервер без паддинга лучше, чем не добавившийся
@@ -1916,7 +1924,8 @@ class ConfigGeneratorV2 {
     int port,
     Map<String, dynamic> streamSettings,
   ) {
-    final uuid = (vmessConfig?['id'] ?? uri.userInfo).toString();
+    final uuid = (vmessConfig?['id']?.toString() ?? _decodedUserInfo(uri))
+        .trim();
     if (uuid.isEmpty) {
       throw ArgumentError('VMess requires id in payload');
     }
@@ -2048,7 +2057,9 @@ class ConfigGeneratorV2 {
     final beforeHash = hashIdx >= 0
         ? withoutScheme.substring(0, hashIdx)
         : withoutScheme;
-    final atIdx = beforeHash.lastIndexOf('@');
+    final queryIdx = beforeHash.indexOf('?');
+    final core = queryIdx >= 0 ? beforeHash.substring(0, queryIdx) : beforeHash;
+    final atIdx = core.lastIndexOf('@');
 
     String method;
     String password;
@@ -2057,7 +2068,7 @@ class ConfigGeneratorV2 {
       throw ArgumentError('Shadowsocks requires userInfo with method:password');
     }
 
-    final userInfo = beforeHash.substring(0, atIdx);
+    final userInfo = core.substring(0, atIdx);
 
     // без base64 метод и пароль по SIP002 обязаны быть в percent-кодировке, у ключей 2022 там + / =
     if (userInfo.contains(':')) {
@@ -2116,36 +2127,6 @@ class ConfigGeneratorV2 {
 
     final udpIdleTimeout = int.tryParse(getParam('udpIdleTimeout', '60')) ?? 60;
 
-    Map<String, dynamic>? buildMasquerade() {
-      final type = getParam('masqueradeType', getParam('masqType', ''));
-      final dir = getParam('masqueradeDir', getParam('masqDir', ''));
-      final url = getParam('masqueradeUrl', getParam('masqUrl', ''));
-      final content = getParam(
-        'masqueradeContent',
-        getParam('masqContent', ''),
-      );
-      final statusCode = int.tryParse(
-        getParam('masqueradeStatusCode', getParam('masqStatusCode', '')),
-      );
-
-      if (type.isEmpty &&
-          dir.isEmpty &&
-          url.isEmpty &&
-          content.isEmpty &&
-          statusCode == null) {
-        return null;
-      }
-
-      final map = <String, dynamic>{
-        if (type.isNotEmpty) 'type': type,
-        if (dir.isNotEmpty) 'dir': dir,
-        if (url.isNotEmpty) 'url': url,
-        if (content.isNotEmpty) 'content': content,
-        'statusCode': ?statusCode,
-      };
-      return map;
-    }
-
     // из исходной ссылки: список портов из адреса при разборе уже вынули
     final hyParams = HysteriaLinkParams.fromConfig(rawLink);
     final sni = getParam(
@@ -2182,7 +2163,6 @@ class ConfigGeneratorV2 {
       'version': version,
       'auth': auth,
       'udpIdleTimeout': udpIdleTimeout,
-      'masquerade': ?buildMasquerade(),
     };
 
     // полоса в xray 26 живёт в finalmask.quicParams, а перебор портов стал маской udphop в finalmask.udp

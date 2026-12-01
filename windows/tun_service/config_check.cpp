@@ -8,6 +8,7 @@ namespace {
 struct Policy {
   // пусто: разделы верхнего уровня любые
   std::initializer_list<const char*> top_allowed;
+  std::initializer_list<const char*> top_denied;
   std::initializer_list<const char*> denied_anywhere;
   bool xray_log;
   bool ascii_keys_only;
@@ -17,15 +18,20 @@ struct Policy {
 const Policy kXray = {
     {"log", "inbounds", "outbounds", "routing", "dns", "policy", "stats",
      "metrics", "fakedns", "observatory", "burstobservatory", "version"},
-    // script читает файл и гоняет Lua, webhook шлёт наружу, certificateFile и keyFile отдают в TLS любой файл
-    {"script", "webhook", "certificatefile", "keyfile"},
+    {},
+    // script читает файл и гоняет Lua, webhook шлёт наружу, certificateFile/keyFile/masterKeyLog/xdrive/masquerade читают и пишут диск
+    {"script", "webhook", "certificatefile", "keyfile", "masterkeylog",
+     "xdrivesettings", "remotefolder", "masquerade"},
     true,
     true,
 };
 
-// write-to-system переводит системные часы, сокеты API на диске ложатся по любому пути
+// write-to-system переводит системные часы, сокеты API на диске ложатся по любому пути, iptables запускает внешние команды
 const Policy kMihomo = {
     {},
+    {"iptables", "tuic-server", "tunnels", "ss-config", "vmess-config",
+     "external-ui", "external-ui-url", "external-ui-name",
+     "external-doh-server", "geox-url"},
     {"write-to-system", "external-controller-unix", "external-controller-pipe"},
     false,
     false,
@@ -56,6 +62,7 @@ class Scanner {
       if (!ascii && policy_.ascii_keys_only) return false;
       const std::string name = Lower(key);
       if (Listed(policy_.denied_anywhere, name)) return false;
+      if (top && Listed(policy_.top_denied, name)) return false;
       if (top && policy_.top_allowed.size() > 0 &&
           !Listed(policy_.top_allowed, name)) {
         return false;

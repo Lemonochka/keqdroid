@@ -900,7 +900,10 @@ abstract final class SubscriptionBodyParser {
           'udp-over-tcp-version': pick(['udp-over-tcp-version']),
       };
       final tail = query.isEmpty ? '' : '?${Uri(queryParameters: query).query}';
-      return 'ss://$userInfo@$host:$port$tail$fragment';
+      final bracketedHost = host.contains(':') && !host.startsWith('[')
+          ? '[$host]'
+          : host;
+      return 'ss://$userInfo@$bracketedHost:$port$tail$fragment';
     }
 
     if (type == 'ssr' || type == 'shadowsocksr') {
@@ -973,7 +976,7 @@ abstract final class SubscriptionBodyParser {
       };
       return Uri(
         scheme: 'anytls',
-        userInfo: userInfoForUri(password),
+        userInfo: Uri.encodeComponent(password),
         host: host,
         port: port,
         queryParameters: query.isEmpty ? null : query,
@@ -1033,6 +1036,18 @@ abstract final class SubscriptionBodyParser {
       if (obfs.isNotEmpty) query['obfs'] = obfs;
       final obfsPass = pick(['obfs-password', 'obfs_password', 'obfspassword']);
       if (obfsPass.isNotEmpty) query['obfs-password'] = obfsPass;
+      final minPkt = pick([
+        'min-packet-size',
+        'obfs-min-packet-size',
+        'min_packet_size',
+      ]);
+      if (minPkt.isNotEmpty) query['obfs-min-packet-size'] = minPkt;
+      final maxPkt = pick([
+        'max-packet-size',
+        'obfs-max-packet-size',
+        'max_packet_size',
+      ]);
+      if (maxPkt.isNotEmpty) query['obfs-max-packet-size'] = maxPkt;
       final alpn = pick(['alpn']);
       if (alpn.isNotEmpty) query['alpn'] = alpn;
       final up = pick(['up', 'upmbps']);

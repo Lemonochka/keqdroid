@@ -5,6 +5,7 @@ import 'package:yaml/yaml.dart';
 import 'core_config_guard.dart';
 import 'geo_asset_index.dart';
 import 'geo_rule_sanitizer.dart';
+import 'proxy_link.dart';
 
 // храним JSON: YAML 1.2 его надмножество, и mihomo разбирает тем же парсером; инбаунды автора не берём никогда
 class CustomClashConfig {
@@ -70,7 +71,7 @@ class CustomClashConfig {
       node = (peers.first as Map).cast<String, dynamic>();
     }
     return (
-      address: node['server']?.toString().trim() ?? '',
+      address: ProxyLink.unbracketHost(node['server']?.toString().trim() ?? ''),
       port: int.tryParse(node['port']?.toString() ?? '') ?? 0,
     );
   }

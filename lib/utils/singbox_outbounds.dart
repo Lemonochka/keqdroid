@@ -94,6 +94,9 @@ class SingboxOutbounds {
       if (type == 'trojan' && security.isEmpty) {
         return (link: null, kind: 'trojan without tls');
       }
+      if (type == 'trojan' && transport['type'] == 'http') {
+        return (link: null, kind: 'trojan over http');
+      }
       final link = switch (type) {
         'vless' => _vless(o, transport, security),
         'vmess' => _vmess(o, transport, security),
@@ -244,19 +247,28 @@ class SingboxOutbounds {
     if (password.isEmpty || server.isEmpty || port <= 0) return null;
     final obfs = _map(o['obfs']);
     final obfsType = _str(obfs?['type']);
+    final minPkt = _int(obfs?['min_packet_size']);
+    final maxPkt = _int(obfs?['max_packet_size']);
     final up = _int(o['up_mbps']);
     final down = _int(o['down_mbps']);
     final hop = _seconds(_str(o['hop_interval']));
+    final hopMax = _seconds(_str(o['hop_interval_max']));
+    final hopInterval = hop.isNotEmpty && hopMax.isNotEmpty
+        ? '$hop-$hopMax'
+        : hop;
     return _uri('hysteria2', password, server, port, _str(o['tag']), {
       if (security['sni'] != null) 'sni': security['sni']!,
       if (security['alpn'] != null) 'alpn': security['alpn']!,
       if (security['ech'] != null) 'ech': security['ech']!,
       if (obfsType.isNotEmpty) 'obfs': obfsType,
       if (obfsType.isNotEmpty) 'obfs-password': _str(obfs?['password']),
+      if (minPkt > 0) 'obfs-min-packet-size': '$minPkt',
+      if (maxPkt > 0) 'obfs-max-packet-size': '$maxPkt',
       if (up > 0) 'up': '$up',
       if (down > 0) 'down': '$down',
       if (ports.isNotEmpty) 'mport': ports.join(','),
-      if (ports.isNotEmpty && hop.isNotEmpty) 'hop-interval': hop,
+      if (ports.isNotEmpty && hopInterval.isNotEmpty)
+        'hop-interval': hopInterval,
     });
   }
 
@@ -272,14 +284,22 @@ class SingboxOutbounds {
     final userInfo =
         '${Uri.encodeComponent(uuid)}:'
         '${Uri.encodeComponent(_str(o['password']))}';
-    return _uri('tuic', userInfo, server, port, _str(o['tag']), {
-      if (security['sni'] != null) 'sni': security['sni']!,
-      if (security['alpn'] != null) 'alpn': security['alpn']!,
-      if (security['ech'] != null) 'ech': security['ech']!,
-      if (congestion.isNotEmpty) 'congestion_control': congestion,
-      if (relay.isNotEmpty) 'udp_relay_mode': relay,
-      if (disableSni) 'disable_sni': '1',
-    });
+    return _uri(
+      'tuic',
+      userInfo,
+      server,
+      port,
+      _str(o['tag']),
+      {
+        if (security['sni'] != null) 'sni': security['sni']!,
+        if (security['alpn'] != null) 'alpn': security['alpn']!,
+        if (security['ech'] != null) 'ech': security['ech']!,
+        if (congestion.isNotEmpty) 'congestion_control': congestion,
+        if (relay.isNotEmpty) 'udp_relay_mode': relay,
+        if (disableSni) 'disable_sni': '1',
+      },
+      preEncodedUserInfo: true,
+    );
   }
 
   static String? _anytls(Map<String, dynamic> o, Map<String, String> security) {
@@ -297,6 +317,7 @@ class SingboxOutbounds {
         for (final key in const ['sni', 'alpn', 'fp', 'ech'])
           if (security[key] != null) key: security[key]!,
       },
+      preEncodedUserInfo: true,
     );
   }
 
@@ -417,10 +438,11 @@ class SingboxOutbounds {
     String host,
     int port,
     String name,
-    Map<String, String> query,
-  ) => Uri(
+    Map<String, String> query, {
+    bool preEncodedUserInfo = false,
+  }) => Uri(
     scheme: scheme,
-    userInfo: userInfoForUri(userInfo),
+    userInfo: preEncodedUserInfo ? userInfo : userInfoForUri(userInfo),
     host: host,
     port: port,
     queryParameters: query.isEmpty ? null : query,
@@ -467,11 +489,14 @@ class SingboxOutbounds {
     final password = _str(o['password']);
     return _uri(
       'socks5',
-      user.isEmpty ? '' : '$user:$password',
+      user.isEmpty
+          ? ''
+          : '${Uri.encodeComponent(user)}:${Uri.encodeComponent(password)}',
       server,
       port,
       _str(o['tag']),
       const {},
+      preEncodedUserInfo: true,
     );
   }
 

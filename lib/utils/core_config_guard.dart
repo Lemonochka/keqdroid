@@ -39,6 +39,23 @@ class CoreConfigGuard {
     'webhook',
     'certificatefile',
     'keyfile',
+    'masterkeylog',
+    'xdrivesettings',
+    'remotefolder',
+    'masquerade',
+  };
+
+  static const mihomoDeniedTopSections = {
+    'iptables',
+    'tuic-server',
+    'tunnels',
+    'ss-config',
+    'vmess-config',
+    'external-ui',
+    'external-ui-url',
+    'external-ui-name',
+    'external-doh-server',
+    'geox-url',
   };
 
   static const mihomoDeniedKeysAnywhere = {
@@ -144,8 +161,11 @@ class CoreConfigGuard {
     asciiKeysOnly: true,
   );
 
-  static bool mihomoConfigIsSafe(String raw) =>
-      _checkJson(raw, deniedAnywhere: mihomoDeniedKeysAnywhere);
+  static bool mihomoConfigIsSafe(String raw) => _checkJson(
+    raw,
+    topDenied: mihomoDeniedTopSections,
+    deniedAnywhere: mihomoDeniedKeysAnywhere,
+  );
 
   static String sanitizeXrayForElevated(String xrayConfig) {
     final Object? json;
@@ -204,6 +224,7 @@ class CoreConfigGuard {
   static bool _checkJson(
     String raw, {
     Set<String> topAllowed = const {},
+    Set<String> topDenied = const {},
     required Set<String> deniedAnywhere,
     bool xrayLog = false,
     bool asciiKeysOnly = false,
@@ -226,6 +247,7 @@ class CoreConfigGuard {
           if (asciiKeysOnly && !isAsciiJsonKey(key)) return false;
           final lower = key.toLowerCase();
           if (deniedAnywhere.contains(lower)) return false;
+          if (top && topDenied.contains(lower)) return false;
           if (top && topAllowed.isNotEmpty && !topAllowed.contains(lower)) {
             return false;
           }

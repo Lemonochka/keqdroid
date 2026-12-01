@@ -385,11 +385,11 @@ proxies:
             'windows/tun_service/config_check.cpp',
           ).readAsStringSync();
           final kXrayMatch = RegExp(
-            r'const Policy kXray\s*=\s*\{\s*\{([^}]*)\}.*?\{([^}]*)\}',
+            r'const Policy kXray\s*=\s*\{\s*\{([^}]*)\}\s*,\s*\{[^}]*\}\s*,\s*.*?\{([^}]*)\}',
             dotAll: true,
           ).firstMatch(cpp)!;
           final kMihomoMatch = RegExp(
-            r'const Policy kMihomo\s*=\s*\{\s*\{[^}]*\}\s*,\s*\{([^}]*)\}',
+            r'const Policy kMihomo\s*=\s*\{\s*\{[^}]*\}\s*,\s*\{([^}]*)\}\s*,\s*\{([^}]*)\}',
             dotAll: true,
           ).firstMatch(cpp)!;
 
@@ -403,6 +403,10 @@ proxies:
           );
           expect(
             extractQuoted(kMihomoMatch.group(1)!),
+            CoreConfigGuard.mihomoDeniedTopSections,
+          );
+          expect(
+            extractQuoted(kMihomoMatch.group(2)!),
             CoreConfigGuard.mihomoDeniedKeysAnywhere,
           );
 
@@ -414,7 +418,7 @@ proxies:
             dotAll: true,
           ).firstMatch(go)!;
           final goMihomoMatch = RegExp(
-            r'var mihomoPolicy\s*=\s*configPolicy\{.*?deniedAnywhere:\s*setOf\(([^)]*)\)',
+            r'var mihomoPolicy\s*=\s*configPolicy\{.*?topDenied:\s*setOf\(([^)]*)\).*?deniedAnywhere:\s*setOf\(([^)]*)\)',
             dotAll: true,
           ).firstMatch(go)!;
 
@@ -428,6 +432,10 @@ proxies:
           );
           expect(
             extractQuoted(goMihomoMatch.group(1)!),
+            CoreConfigGuard.mihomoDeniedTopSections,
+          );
+          expect(
+            extractQuoted(goMihomoMatch.group(2)!),
             CoreConfigGuard.mihomoDeniedKeysAnywhere,
           );
         },

@@ -4,6 +4,7 @@ import "strings"
 
 type configPolicy struct {
 	topAllowed     map[string]struct{}
+	topDenied      map[string]struct{}
 	deniedAnywhere map[string]struct{}
 	xrayLog        bool
 	asciiKeysOnly  bool
@@ -15,12 +16,20 @@ var xrayPolicy = configPolicy{
 		"log", "inbounds", "outbounds", "routing", "dns", "policy",
 		"stats", "metrics", "fakedns", "observatory", "burstobservatory", "version",
 	),
-	deniedAnywhere: setOf("script", "webhook", "certificatefile", "keyfile"),
-	xrayLog:        true,
-	asciiKeysOnly:  true,
+	deniedAnywhere: setOf(
+		"script", "webhook", "certificatefile", "keyfile",
+		"masterkeylog", "xdrivesettings", "remotefolder", "masquerade",
+	),
+	xrayLog:       true,
+	asciiKeysOnly: true,
 }
 
 var mihomoPolicy = configPolicy{
+	topDenied: setOf(
+		"iptables", "tuic-server", "tunnels", "ss-config", "vmess-config",
+		"external-ui", "external-ui-url", "external-ui-name",
+		"external-doh-server", "geox-url",
+	),
 	deniedAnywhere: setOf(
 		"write-to-system",
 		"external-controller-unix",
@@ -87,6 +96,11 @@ func (sc *scanner) object(depth int, top bool) bool {
 		name := asciiLower(key)
 		if _, denied := sc.policy.deniedAnywhere[name]; denied {
 			return false
+		}
+		if top {
+			if _, denied := sc.policy.topDenied[name]; denied {
+				return false
+			}
 		}
 		if top && len(sc.policy.topAllowed) > 0 {
 			if _, allowed := sc.policy.topAllowed[name]; !allowed {

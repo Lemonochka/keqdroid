@@ -1,7 +1,7 @@
 // Uri(userInfo:) бросает на @ # / ? [ ], и trojan с таким паролем ронял разбор; генераторы userInfo раскодируют.
 // Остальное не трогаем: ссылка прежних паролей должна остаться байт в байт, по ней узнаётся сервер
 String userInfoForUri(String raw) => raw.replaceAllMapped(
-  RegExp(r'[@#/?\[\]]'),
+  RegExp(r'[%@#/?\[\]]'),
   (m) => '%${m[0]!.codeUnitAt(0).toRadixString(16).toUpperCase()}',
 );
 

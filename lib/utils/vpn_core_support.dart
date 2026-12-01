@@ -111,6 +111,10 @@ Set<VpnBackend> backendsForLink(String link) {
   if ((scheme == 'vless' || scheme == 'trojan') && param('pqv').isNotEmpty) {
     return const {VpnBackend.xray};
   }
+  if (scheme == 'vless' &&
+      (param('packetEncoding') == 'none' || _hasXrayOnlyDownloadSettings(uri))) {
+    return const {VpnBackend.xray};
+  }
 
   final transport = _transportBackends(
     scheme,
@@ -118,7 +122,8 @@ Set<VpnBackend> backendsForLink(String link) {
     param('headerType'),
   );
   if (transport.contains(VpnBackend.xray) &&
-      _hasMultipleCertPins(scheme, trimmed, uri)) {
+      (_hasMultipleCertPins(scheme, trimmed, uri) ||
+          _hasMultipleVerifyCertNames(scheme, uri))) {
     return const {VpnBackend.xray};
   }
   return transport;
@@ -127,6 +132,12 @@ Set<VpnBackend> backendsForLink(String link) {
 Set<VpnBackend> _vmessBackends(String link) {
   final decoded = ProxyLink.tryDecodeVmessJson(link);
   if (decoded != null) {
+    final cipher =
+        (decoded['scy'] ?? decoded['security'])?.toString().trim().toLowerCase() ??
+        '';
+    if (cipher == 'none' || cipher == 'zero') {
+      return const {VpnBackend.mihomo};
+    }
     if ((decoded['fm']?.toString() ?? '').trim().isNotEmpty) {
       return const {VpnBackend.xray};
     }
@@ -139,10 +150,11 @@ Set<VpnBackend> _vmessBackends(String link) {
     final tls = decoded['tls']?.toString().trim().toLowerCase() ?? '';
     if (tls == 'tls' &&
         transport.contains(VpnBackend.xray) &&
-        ProxyLink.normalizedCertSha256Pins(
-              decoded['pcs']?.toString() ?? '',
-            ).length >
-            1) {
+        (ProxyLink.normalizedCertSha256Pins(
+                  decoded['pcs']?.toString() ?? '',
+                ).length >
+                1 ||
+            _distinctCsvCount(decoded['vcn']?.toString() ?? '') > 1)) {
       return const {VpnBackend.xray};
     }
     return transport;
@@ -151,6 +163,8 @@ Set<VpnBackend> _vmessBackends(String link) {
   if (aead != null) {
     String param(String key) =>
         (aead.uri.queryParameters[key] ?? '').trim().toLowerCase();
+    final enc = param('encryption');
+    if (enc == 'none' || enc == 'zero') return const {VpnBackend.mihomo};
     if (param('fm').isNotEmpty) return const {VpnBackend.xray};
     final transport = _transportBackends(
       'vmess',
@@ -158,7 +172,8 @@ Set<VpnBackend> _vmessBackends(String link) {
       param('headerType'),
     );
     if (transport.contains(VpnBackend.xray) &&
-        _hasMultipleCertPins('vmess', link, aead.uri)) {
+        (_hasMultipleCertPins('vmess', link, aead.uri) ||
+            _hasMultipleVerifyCertNames('vmess', aead.uri))) {
       return const {VpnBackend.xray};
     }
     return transport;
@@ -177,6 +192,53 @@ String _rawQueryParam(Uri uri, String key) {
     } catch (_) {}
   }
   return '';
+}
+
+int _distinctCsvCount(String raw) => {
+  for (final s in raw.split(','))
+    if (s.trim().isNotEmpty) s.trim().toLowerCase(),
+}.length;
+
+bool _hasMultipleVerifyCertNames(String scheme, Uri uri) {
+  if (_distinctCsvCount(_rawQueryParam(uri, 'vcn')) > 1) return true;
+  if (scheme == 'vless' || scheme == 'vmess' || scheme == 'trojan') {
+    final extraRaw = _rawQueryParam(uri, 'extra');
+    if (extraRaw.isNotEmpty) {
+      try {
+        final extra = jsonDecode(extraRaw);
+        final ds = extra is Map ? extra['downloadSettings'] : null;
+        final tls = ds is Map ? ds['tlsSettings'] : null;
+        final vcn = tls is Map
+            ? tls['verifyPeerCertByName']?.toString() ?? ''
+            : '';
+        if (_distinctCsvCount(vcn) > 1) return true;
+      } catch (_) {}
+    }
+  }
+  return false;
+}
+
+bool _hasXrayOnlyDownloadSettings(Uri uri) {
+  final extraRaw = _rawQueryParam(uri, 'extra');
+  if (extraRaw.isEmpty) return false;
+  try {
+    final extra = jsonDecode(extraRaw);
+    final ds = extra is Map ? extra['downloadSettings'] : null;
+    if (ds is! Map) return false;
+    final net = ds['network']?.toString().trim().toLowerCase() ?? '';
+    if (net.isNotEmpty && net != 'xhttp' && net != 'splithttp') return true;
+    final reality = ds['realitySettings'];
+    if (reality is Map &&
+        (reality['mldsa65Verify']?.toString().trim().isNotEmpty ?? false)) {
+      return true;
+    }
+    if (ds['finalmask'] != null ||
+        ds['sockopt'] != null ||
+        ds['quicParams'] != null) {
+      return true;
+    }
+  } catch (_) {}
+  return false;
 }
 
 bool _hasMultipleCertPins(String scheme, String rawLink, Uri uri) {

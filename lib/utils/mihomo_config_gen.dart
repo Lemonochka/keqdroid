@@ -1114,7 +1114,12 @@ class MihomoConfigGen {
 
     final reuse = _xmux(extra);
     if (reuse != null) opts['reuse-settings'] = reuse;
-    final download = _downloadSettings(extra['downloadSettings']);
+    final download = _downloadSettings(
+      extra['downloadSettings'],
+      uplinkHasAlpn: _alpn(_param(uri, 'alpn')) != null,
+      uplinkHasEch: _echOpts(_rawParam(uri, 'ech')) != null,
+      uplinkHasHeaders: headers != null,
+    );
     if (download != null) opts['download-settings'] = download;
     return opts;
   }
@@ -1157,7 +1162,7 @@ class MihomoConfigGen {
   }
 
   static Map<String, dynamic> _extraObject(Uri uri) {
-    final raw = _param(uri, 'extra').trim();
+    final raw = _rawParam(uri, 'extra').trim();
     if (raw.isEmpty) return const {};
     try {
       final decoded = jsonDecode(raw);
@@ -1198,7 +1203,12 @@ class MihomoConfigGen {
 
   // у xray эти поля полностью описывают подключение, а mihomo незаданное берёт у основного, и скачивание
   // уехало бы с его SNI, REALITY и пином; поэтому пишем явно, даже пустым
-  static Map<String, dynamic>? _downloadSettings(Object? raw) {
+  static Map<String, dynamic>? _downloadSettings(
+    Object? raw, {
+    bool uplinkHasAlpn = false,
+    bool uplinkHasEch = false,
+    bool uplinkHasHeaders = false,
+  }) {
     if (raw is! Map) return null;
     Map<String, dynamic> obj(Object? v) =>
         v is Map ? Map<String, dynamic>.from(v) : const {};
@@ -1210,7 +1220,7 @@ class MihomoConfigGen {
     }
 
     final ds = obj(raw);
-    final address = str(ds, 'address');
+    final address = ProxyLink.unbracketHost(str(ds, 'address'));
     final security = str(ds, 'security').toLowerCase();
     final reality = security == 'reality';
     final isTls = reality || security == 'tls';
@@ -1252,10 +1262,24 @@ class MihomoConfigGen {
       final alpn = _alpn(
         alpnRaw is List ? alpnRaw.join(',') : alpnRaw?.toString() ?? '',
       );
-      if (alpn != null) out['alpn'] = alpn;
+      if (alpn != null) {
+        out['alpn'] = alpn;
+      } else if (uplinkHasAlpn) {
+        out['alpn'] = const <String>[];
+      }
+      final dlEch = !reality ? _echOpts(str(tls, 'echConfigList')) : null;
+      if (dlEch != null) {
+        out['ech-opts'] = dlEch;
+      } else if (uplinkHasEch) {
+        out['ech-opts'] = const {'enable': false};
+      }
     }
     final headers = _headers(shape['headers']);
-    if (headers != null) out['headers'] = headers;
+    if (headers != null) {
+      out['headers'] = headers;
+    } else if (uplinkHasHeaders) {
+      out['headers'] = const <String, String>{};
+    }
     final reuse = _xmux(shape);
     if (reuse != null) out['reuse-settings'] = reuse;
     return out;
@@ -1341,7 +1365,7 @@ class MihomoConfigGen {
     if (security == 'tls') _applyCertPinning(out, uri);
     if (security == 'reality') {
       out['reality-opts'] = _realityOpts(
-        publicKey: _param(uri, 'pbk'),
+        publicKey: _rawParam(uri, 'pbk'),
         shortId: _param(uri, 'sid'),
       );
     }
@@ -1385,7 +1409,7 @@ class MihomoConfigGen {
     final json = cfg;
     String s(String key, [String def = '']) => json[key]?.toString() ?? def;
 
-    final host = s('add');
+    final host = ProxyLink.unbracketHost(s('add').trim());
     final sni = s('sni', s('host'));
     final out = <String, dynamic>{
       'name': proxyName,
@@ -1480,7 +1504,7 @@ class MihomoConfigGen {
     // без reality-opts trojan шёл обычным TLS и получал сертификат маскировочного сайта
     if (_param(uri, 'security').trim().toLowerCase() == 'reality') {
       out['reality-opts'] = _realityOpts(
-        publicKey: _param(uri, 'pbk'),
+        publicKey: _rawParam(uri, 'pbk'),
         shortId: _param(uri, 'sid'),
       );
     } else {
@@ -1748,7 +1772,7 @@ class MihomoConfigGen {
     if (userInfo.isEmpty) throw ArgumentError('AnyTLS requires password');
     final split = userInfo.indexOf(':');
     final password = Uri.decodeComponent(
-      split > 0 ? userInfo.substring(split + 1) : userInfo,
+      split >= 0 ? userInfo.substring(split + 1) : userInfo,
     );
 
     final sni = _param(uri, 'sni', _param(uri, 'peer'));

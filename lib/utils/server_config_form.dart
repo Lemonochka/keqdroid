@@ -122,7 +122,7 @@ class ServerConfigForm {
         _drop['security'] = security.isEmpty ? 'none' : security;
         break;
       case 'trojan':
-        _ctrl('userInfo', uri.userInfo);
+        _ctrl('userInfo', _tryDecodeUriPart(uri.userInfo));
         // у trojan пустой security подразумевает tls, ссылки его обычно не пишут
         final trojanSecurity = uri.takeParam('security');
         _drop['security'] = trojanSecurity.isEmpty ? 'tls' : trojanSecurity;
@@ -133,8 +133,8 @@ class ServerConfigForm {
         if (userInfo.contains(':')) {
           _ssBase64 = false;
           final idx = userInfo.indexOf(':');
-          _ctrl('method', userInfo.substring(0, idx));
-          _ctrl('password', userInfo.substring(idx + 1));
+          _ctrl('method', _tryDecodeUriPart(userInfo.substring(0, idx)));
+          _ctrl('password', _tryDecodeUriPart(userInfo.substring(idx + 1)));
         } else {
           _ssBase64 = true;
           try {
@@ -338,9 +338,18 @@ class ServerConfigForm {
     }
   }
 
+  static String _tryDecodeUriPart(String raw) {
+    try {
+      return Uri.decodeComponent(raw);
+    } catch (_) {
+      return raw;
+    }
+  }
+
   String _buildUri() {
     final uri = _uri!;
-    uri.host = _v('address');
+    final addr = _v('address');
+    uri.host = addr.contains(':') && !addr.startsWith('[') ? '[$addr]' : addr;
     uri.port = _v('port');
 
     final managed = <MapEntry<String, String>>[];
@@ -376,7 +385,7 @@ class ServerConfigForm {
         _addTransportParams(add);
         break;
       case 'trojan':
-        uri.userInfo = _v('userInfo');
+        uri.userInfo = userInfoForUri(_v('userInfo'));
         final trojanSecurity = _drop['security'] ?? 'tls';
         add('security', trojanSecurity == 'tls' ? '' : trojanSecurity);
         add('sni', _v('sni'));
@@ -404,7 +413,9 @@ class ServerConfigForm {
               .encode(utf8.encode('$method:$password'))
               .replaceAll('=', '');
         } else {
-          uri.userInfo = '$method:$password';
+          uri.userInfo =
+              '${userInfoForUri(method).replaceAll(':', '%3A')}:'
+              '${userInfoForUri(password)}';
         }
         break;
       case 'hysteria':

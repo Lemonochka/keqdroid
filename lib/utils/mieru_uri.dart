@@ -30,6 +30,19 @@ class MieruLink {
   static bool looksLikeUri(String config) =>
       config.trimLeft().toLowerCase().startsWith('mierus://');
 
+  static String _rawParam(Uri uri, String key) {
+    for (final pair in uri.query.split('&')) {
+      final eq = pair.indexOf('=');
+      if (eq <= 0) continue;
+      try {
+        if (Uri.decodeComponent(pair.substring(0, eq)) != key) continue;
+        final val = Uri.decodeComponent(pair.substring(eq + 1)).trim();
+        if (val.isNotEmpty) return val;
+      } catch (_) {}
+    }
+    return '';
+  }
+
   static MieruLink? tryParse(String link) {
     if (!looksLikeUri(link)) return null;
     final Uri uri;
@@ -62,7 +75,7 @@ class MieruLink {
       transport: protocols.first.trim(),
       multiplexing: param('multiplexing'),
       handshakeMode: param('handshake-mode'),
-      trafficPattern: param('traffic-pattern'),
+      trafficPattern: _rawParam(uri, 'traffic-pattern'),
     );
   }
 
@@ -88,6 +101,8 @@ class MieruLink {
     final rest = Map<String, String>.from(uri.queryParameters)
       ..remove('port')
       ..remove('protocol');
+    final rawTraffic = _rawParam(uri, 'traffic-pattern');
+    if (rawTraffic.isNotEmpty) rest['traffic-pattern'] = rawTraffic;
 
     return [
       for (var i = 0; i < ports.length; i++)
