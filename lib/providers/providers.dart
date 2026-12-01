@@ -62,6 +62,7 @@ import '../utils/geo_rule_sanitizer.dart';
 import '../utils/hysteria_uri.dart';
 import '../utils/mieru_uri.dart';
 import '../utils/desktop_tun.dart';
+import '../utils/doh_lookup.dart';
 import '../utils/host_ipv6.dart';
 import '../utils/process_name_utils.dart';
 import '../utils/local_vpn_proxy.dart' show localProxyCredentialsSync;
@@ -108,31 +109,7 @@ Future<String?> _resolveFirstAddress(String host) =>
 Future<String?> resolveFirstServerAddress(
   String host, {
   Future<List<InternetAddress>> Function(String)? lookup,
-}) async {
-  final trimmed = host.trim();
-  if (trimmed.isEmpty || trimmed == '0.0.0.0' || trimmed == '::') return null;
-  if (InternetAddress.tryParse(trimmed) != null) {
-    return ConfigGeneratorV2.isUsableResolvedServerIp(trimmed) ? trimmed : null;
-  }
-  try {
-    final addresses = await (lookup != null
-        ? lookup(trimmed)
-        : InternetAddress.lookup(trimmed).timeout(const Duration(seconds: 3)));
-    for (final item in addresses) {
-      if (ConfigGeneratorV2.isUsableResolvedServerIpv4(item.address)) {
-        return item.address;
-      }
-    }
-    for (final item in addresses) {
-      if (ConfigGeneratorV2.isUsableResolvedServerIp(item.address)) {
-        return item.address;
-      }
-    }
-  } catch (e) {
-    AppLogger.instance.debug('Server address not resolved', error: e);
-  }
-  return null;
-}
+}) => DohLookup.resolveServerAddress(host, systemLookup: lookup);
 
 final storageProvider = Provider<StorageService>((ref) {
   throw UnimplementedError('Override storageProvider before runApp');

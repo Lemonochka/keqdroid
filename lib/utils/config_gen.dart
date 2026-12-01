@@ -177,7 +177,6 @@ class ConfigGeneratorV2 {
     final domains = bootstrapDomains.toSet().toList();
     return {
       if (hosts.isNotEmpty) 'hosts': hosts,
-      if (domains.isNotEmpty) 'enableParallelQuery': true,
       'servers': [
         if (domains.isNotEmpty) ...[
           {

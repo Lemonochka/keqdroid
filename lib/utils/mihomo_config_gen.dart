@@ -664,8 +664,10 @@ class MihomoConfigGen {
     'nameserver': const [
       'https://1.1.1.1/dns-query#DIRECT',
       'https://8.8.8.8/dns-query#DIRECT',
-      'system',
     ],
+    'fallback': const ['system'],
+    'fallback-lazy-query': true,
+    'fallback-filter': const {'geoip': false, 'ipcidr': <String>[]},
   };
 
   // без enable mihomo резолвит средствами Go, а на Android нет /etc/resolv.conf, и домен сервера не резолвится

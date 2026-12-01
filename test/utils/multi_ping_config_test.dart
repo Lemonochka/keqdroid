@@ -365,10 +365,10 @@ void main() {
           'bs1.example.com': '198.51.100.61',
           'bs2.example.com': '198.51.100.62',
         });
-        expect(
-          ((combined['dns'] as Map)['nameserver'] as List),
-          contains('system'),
-        );
+        final mergedDns = combined['dns'] as Map;
+        expect(mergedDns['nameserver'], isNot(contains('system')));
+        expect(mergedDns['fallback'], contains('system'));
+        expect(mergedDns['fallback-lazy-query'], isTrue);
 
         // Одиночный IPv6 при ipv6: false не попадает в hosts
         final v6 =

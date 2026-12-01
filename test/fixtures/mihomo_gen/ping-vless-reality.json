@@ -16,9 +16,16 @@
     ],
     "nameserver": [
       "https://1.1.1.1/dns-query#DIRECT",
-      "https://8.8.8.8/dns-query#DIRECT",
+      "https://8.8.8.8/dns-query#DIRECT"
+    ],
+    "fallback": [
       "system"
-    ]
+    ],
+    "fallback-lazy-query": true,
+    "fallback-filter": {
+      "geoip": false,
+      "ipcidr": []
+    }
   },
   "proxies": [
     {

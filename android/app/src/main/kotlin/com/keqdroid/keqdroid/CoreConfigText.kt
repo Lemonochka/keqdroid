@@ -223,6 +223,7 @@ internal fun mihomoConfigWithPhysicalDns(text: String, physicalDns: List<String>
     }
 
     dns.optJSONArray("nameserver")?.let { dns.put("nameserver", rewriteList(it, directSuffix = true, appendAll = false)) }
+    dns.optJSONArray("fallback")?.let { dns.put("fallback", rewriteList(it, directSuffix = true, appendAll = false)) }
     dns.optJSONArray("proxy-server-nameserver")?.let {
         dns.put("proxy-server-nameserver", rewriteList(it, directSuffix = false, appendAll = false))
     }

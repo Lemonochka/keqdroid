@@ -1,5 +1,6 @@
 import 'dart:convert';
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:dio/dio.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -9,6 +10,7 @@ import 'package:keqdroid/models/xray_core_settings.dart';
 import 'package:keqdroid/providers/providers.dart';
 import 'package:keqdroid/services/subscription_service.dart';
 import 'package:keqdroid/utils/config_gen.dart';
+import 'package:keqdroid/utils/doh_lookup.dart';
 import 'package:keqdroid/utils/mihomo_config_gen.dart';
 
 import '../helpers/test_storage.dart';
@@ -197,6 +199,85 @@ void main() {
           ],
         );
         expect(picked, '203.0.113.55');
+      },
+    );
+
+    test(
+      'Ping configs keep encrypted DoH strictly ahead of system DNS instead of querying ISP in parallel',
+      () {
+        final xrayRaw = ConfigGeneratorV2.generatePingConfig(
+          'vless://00000000-0000-4000-8000-000000000000@edge.example.com:443?security=tls#Edge',
+          const AppSettings(),
+          socksPort: 28150,
+        );
+        final xrayDns =
+            (jsonDecode(xrayRaw) as Map<String, dynamic>)['dns']
+                as Map<String, dynamic>;
+        expect(xrayDns.containsKey('enableParallelQuery'), isFalse);
+
+        final mihomoRaw = MihomoConfigGen.generatePingConfig(
+          'vless://00000000-0000-4000-8000-000000000000@edge.example.com:443?security=tls#Edge',
+          const AppSettings(),
+          socksPort: 28150,
+        );
+        final mihomoDns =
+            (jsonDecode(mihomoRaw) as Map<String, dynamic>)['dns']
+                as Map<String, dynamic>;
+        expect(mihomoDns['nameserver'], isNot(contains('system')));
+        expect(mihomoDns['fallback'], ['system']);
+        expect(mihomoDns['fallback-lazy-query'], isTrue);
+      },
+    );
+
+    test(
+      'DohLookup resolves server domain via encrypted DoH without touching ISP DNS unless DoH is blocked',
+      () async {
+        addTearDown(() {
+          DohLookup.debugDohQuery = null;
+          DohLookup.resetCooldownForTesting();
+        });
+
+        // 1. Wireformat encode + CNAME + 0xC0 pointer compression decode
+        final query = DohLookup.encodeAQuery('edge.vpn.example');
+        expect(query, isNotNull);
+        final response = BytesBuilder()
+          // Header: ID=0, QR=1/RD=1/RA=1, QDCOUNT=1, ANCOUNT=2
+          ..add(const [0, 0, 0x81, 0x80, 0, 1, 0, 2, 0, 0, 0, 0])
+          // Question echoed from query[12..]
+          ..add(query!.sublist(12))
+          // Answer 1: CNAME pointing to 0xc00c -> "cdn.net"
+          ..add(const [0xc0, 0x0c, 0, 5, 0, 1, 0, 0, 0, 60, 0, 9])
+          ..add(const [3, 99, 100, 110, 3, 110, 101, 116, 0])
+          // Answer 2: A record on compressed name -> 95.216.10.20
+          ..add(const [0xc0, 0x0c, 0, 1, 0, 1, 0, 0, 0, 60, 0, 4])
+          ..add(const [95, 216, 10, 20]);
+        expect(DohLookup.decodeAResponse(response.takeBytes()), '95.216.10.20');
+
+        // 2. Normal network: DoH succeeds -> ISP DNS is NEVER called even if poisoned!
+        var systemCalled = false;
+        DohLookup.debugDohQuery = (_) async => '95.216.10.20';
+        final cleanIp = await DohLookup.resolveServerAddress(
+          'edge.vpn.example',
+          systemLookup: (_) async {
+            systemCalled = true;
+            return [InternetAddress('188.186.154.88')];
+          },
+        );
+        expect(cleanIp, '95.216.10.20');
+        expect(systemCalled, isFalse);
+
+        // 3. Carrier whitelist: DoH blocked -> falls back to system DNS!
+        DohLookup.debugDohQuery = (_) async =>
+            throw const SocketException('DoH blocked by carrier whitelist');
+        final wlIp = await DohLookup.resolveServerAddress(
+          'wl.vpn.example',
+          systemLookup: (_) async {
+            systemCalled = true;
+            return [InternetAddress('203.0.113.99')];
+          },
+        );
+        expect(wlIp, '203.0.113.99');
+        expect(systemCalled, isTrue);
       },
     );
   });

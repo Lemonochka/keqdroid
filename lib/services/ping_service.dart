@@ -19,6 +19,7 @@ import '../utils/config_gen.dart';
 import '../utils/custom_clash_config.dart';
 import '../utils/custom_xray_config.dart';
 import '../utils/desktop_tun.dart';
+import '../utils/doh_lookup.dart';
 import '../utils/hysteria_uri.dart';
 import '../utils/mihomo_config_gen.dart';
 import '../utils/multi_ping_config.dart';
@@ -1238,29 +1239,10 @@ class PingService {
 
   static Future<Map<String, String>> _resolveServerIps(
     List<ServerItem> servers,
-  ) => _resolveDeduplicatedIps(servers, (s) async {
-    final host = s.address.trim();
-    if (host.isEmpty || host == '0.0.0.0' || host == '::') return null;
-    if (InternetAddress.tryParse(host) != null) {
-      return ConfigGeneratorV2.isUsableResolvedServerIp(host) ? host : null;
-    }
-    try {
-      final addresses = await InternetAddress.lookup(
-        host,
-      ).timeout(const Duration(seconds: 3));
-      for (final item in addresses) {
-        if (ConfigGeneratorV2.isUsableResolvedServerIpv4(item.address)) {
-          return item.address;
-        }
-      }
-      for (final item in addresses) {
-        if (ConfigGeneratorV2.isUsableResolvedServerIp(item.address)) {
-          return item.address;
-        }
-      }
-    } catch (_) {}
-    return null;
-  });
+  ) => _resolveDeduplicatedIps(
+    servers,
+    (s) => DohLookup.resolveServerAddress(s.address),
+  );
 
   // десятки параллельных getaddrinfo на мёртвых доменах забивают пул потоков Dart VM, и живые ловят таймаут
   static Future<Map<String, String>> _resolveDeduplicatedIps(
