@@ -28,6 +28,7 @@ import 'tunnel_backend.dart';
 import 'tunnel_session_request.dart';
 import 'tunnel_state.dart';
 import 'vpn_backend.dart';
+import 'wintun_retry.dart';
 import 'xray_desktop_config.dart';
 
 class MacosTunnelBackend
@@ -187,6 +188,7 @@ class MacosTunnelBackend
     final metricsPort = await freeLoopbackPort();
     final xrayLog = XraySessionLog.raise(request.xrayConfig);
     xrayLogThreshold = xrayLog.threshold;
+    mihomoLogFilter = false;
     final sessionConfig = withXrayDesktopSession(
       xrayLog.config,
       metricsPort: metricsPort,
@@ -269,13 +271,17 @@ class MacosTunnelBackend
 
     await ensureLocalPortsFree(request);
 
+    final mihomoLog = XraySessionLog.raiseMihomo(config);
+    xrayLogThreshold = mihomoLog.threshold;
+    mihomoLogFilter = true;
+
     final configFile = File(p.join(_sessionDir!.path, 'mihomo.yaml'));
-    await configFile.writeAsString(config);
+    await configFile.writeAsString(mihomoLog.config);
 
     if (_viaService && isTun) {
       _mihomoProcess = await MacosTunService.startCore(
         kind: 'mihomo',
-        config: config,
+        config: mihomoLog.config,
         geoDir: await MacosCorePaths.geoAssetDir(),
       );
     } else {
@@ -329,7 +335,7 @@ class MacosTunnelBackend
     }
   }
 
-  Future<void> _pipeProcessOutput(Process process) => Future.wait([
+  Future<void> _pipeProcessOutput(Process process) => coreOutputDone([
     for (final lines in listenCoreOutput(process, _xrayLog))
       lines.asFuture<void>().catchError((Object _) {}),
   ]);
@@ -486,14 +492,17 @@ class MacosTunnelBackend
         request.mode != _activeMode) {
       return false;
     }
+    final mihomoLog = XraySessionLog.raiseMihomo(config);
     if (!await putMihomoConfig(
       port: port,
       secret: api.secret,
-      config: config,
+      config: mihomoLog.config,
     )) {
       return false;
     }
-    await File(p.join(dir.path, 'mihomo.yaml')).writeAsString(config);
+    xrayLogThreshold = mihomoLog.threshold;
+    mihomoLogFilter = true;
+    await File(p.join(dir.path, 'mihomo.yaml')).writeAsString(mihomoLog.config);
     return true;
   }
 
@@ -514,7 +523,7 @@ class MacosTunnelBackend
     }
 
     await stopCoreProcess(_xrayProcess, graceful: true);
-    await stopCoreProcess(_mihomoProcess, graceful: true);
+    await stopCoreProcess(_mihomoProcess, graceful: false);
     _xrayProcess = null;
     _mihomoProcess = null;
     _xrayMetricsPort = null;

@@ -108,6 +108,7 @@ class WindowsTunnelBackend
       _xrayProcess = process;
     }
     xrayLogThreshold = logThreshold;
+    mihomoLogFilter = mihomo;
     _coreOutputDone = _pipeProcessOutput(process);
     watchCoreExit(process, label);
   }
@@ -260,6 +261,7 @@ class WindowsTunnelBackend
     final metricsPort = await freeLoopbackPort();
     final xrayLog = XraySessionLog.raise(request.xrayConfig);
     xrayLogThreshold = xrayLog.threshold;
+    mihomoLogFilter = false;
     final configFile = File('${_sessionDir!.path}/xray.json');
     await configFile.writeAsString(
       withXrayDesktopSession(
@@ -363,15 +365,19 @@ class WindowsTunnelBackend
       await ensureLocalPortsFree(request);
     }
 
+    final mihomoLog = XraySessionLog.raiseMihomo(config);
+    xrayLogThreshold = mihomoLog.threshold;
+    mihomoLogFilter = true;
+
     // ядро ждёт .yaml, а JSON для YAML 1.2 подмножество
     final configFile = File('${_sessionDir!.path}/mihomo.yaml');
-    await configFile.writeAsString(config);
+    await configFile.writeAsString(mihomoLog.config);
 
     if (_viaService && isTun) {
       // ядро службы гаснет вместе с её каналом, job приложения ему не нужен и до SYSTEM не дотянется
       _mihomoProcess = await WindowsTunService.startCore(
         kind: 'mihomo',
-        config: config,
+        config: mihomoLog.config,
         geoDir: await WindowsCorePaths.geoAssetDir(),
         adapterIds: ourWintunInstanceIds(),
       );
@@ -494,16 +500,14 @@ class WindowsTunnelBackend
     );
     // до вызова: наполовину применённый прокси тоже надо снять
     _systemProxyApplied = true;
-    final enabling = _method.invokeMethod<Map<Object?, Object?>>(
-      'setSystemProxy',
-      {
-        'enabled': true,
-        'host': '127.0.0.1',
-        'socksPort': request.socksPort,
-        'httpPort': request.httpPort,
-        'probe': false,
-      },
-    );
+    final enabling = _method
+        .invokeMethod<Map<Object?, Object?>>('setSystemProxy', {
+          'enabled': true,
+          'host': '127.0.0.1',
+          'socksPort': request.socksPort,
+          'httpPort': request.httpPort,
+          'probe': false,
+        });
     _systemProxyEnabling = enabling.then<void>((_) {}, onError: (Object _) {});
     try {
       final proxyResult = await enabling;
@@ -574,15 +578,18 @@ class WindowsTunnelBackend
         request.mode != _activeMode) {
       return false;
     }
+    final mihomoLog = XraySessionLog.raiseMihomo(config);
     if (!await putMihomoConfig(
       port: port,
       secret: api.secret,
-      config: config,
+      config: mihomoLog.config,
     )) {
       return false;
     }
+    xrayLogThreshold = mihomoLog.threshold;
+    mihomoLogFilter = true;
     // сбор диагностики кладёт в отчёт этот файл
-    await File('${dir.path}/mihomo.yaml').writeAsString(config);
+    await File('${dir.path}/mihomo.yaml').writeAsString(mihomoLog.config);
     return true;
   }
 

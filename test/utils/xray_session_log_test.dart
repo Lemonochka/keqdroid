@@ -93,6 +93,22 @@ void main() {
       ]) {
         expect(XraySessionLog.keep(line, 4), isTrue, reason: line);
       }
+      expect(
+        XraySessionLog.keep(
+          'time="2026-09-23T10:00:00Z" level=info msg="[TCP] 1.2.3.4 --> x"',
+          3,
+          mihomo: true,
+        ),
+        isFalse,
+      );
+      expect(
+        XraySessionLog.keep(
+          'time="2026-09-23T10:00:00Z" level=error msg="dial failed"',
+          3,
+          mihomo: true,
+        ),
+        isTrue,
+      );
     });
   });
 }

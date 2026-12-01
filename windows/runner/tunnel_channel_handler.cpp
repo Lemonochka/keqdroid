@@ -1022,6 +1022,41 @@ void KeqdroidClearSystemProxyOnSessionEnd() {
   SetWinHttpProxy(false, L"");
 }
 
+namespace {
+
+// сборка идёт с _HAS_EXCEPTIONS=0: несовпавший std::get роняет процесс через abort
+bool ArgBool(const flutter::EncodableMap* args, const char* key,
+             bool fallback) {
+  if (!args) return fallback;
+  const auto it = args->find(flutter::EncodableValue(key));
+  if (it == args->end()) return fallback;
+  const auto* v = std::get_if<bool>(&it->second);
+  return v ? *v : fallback;
+}
+
+int32_t ArgInt(const flutter::EncodableMap* args, const char* key,
+               int32_t fallback) {
+  if (!args) return fallback;
+  const auto it = args->find(flutter::EncodableValue(key));
+  if (it == args->end()) return fallback;
+  if (const auto* v32 = std::get_if<int32_t>(&it->second)) return *v32;
+  if (const auto* v64 = std::get_if<int64_t>(&it->second)) {
+    return static_cast<int32_t>(*v64);
+  }
+  return fallback;
+}
+
+std::string ArgString(const flutter::EncodableMap* args, const char* key,
+                      const std::string& fallback = std::string()) {
+  if (!args) return fallback;
+  const auto it = args->find(flutter::EncodableValue(key));
+  if (it == args->end()) return fallback;
+  const auto* v = std::get_if<std::string>(&it->second);
+  return v ? *v : fallback;
+}
+
+}  // namespace
+
 void RegisterKeqdroidTunnelChannel(flutter::FlutterEngine* engine) {
   if (engine == nullptr) {
     return;
@@ -1042,26 +1077,18 @@ void RegisterKeqdroidTunnelChannel(flutter::FlutterEngine* engine) {
          std::unique_ptr<flutter::MethodResult<flutter::EncodableValue>> result) {
         if (call.method_name() == "appendProxyDebugLog") {
           const auto* args = std::get_if<flutter::EncodableMap>(call.arguments());
-          if (args) {
-            auto it = args->find(flutter::EncodableValue("message"));
-            if (it != args->end()) {
-              const auto& msg = std::get<std::string>(it->second);
-              ProxyDebugLog("%s", msg.c_str());
-            }
+          if (args && args->count(flutter::EncodableValue("message")) > 0) {
+            const std::string msg = ArgString(args, "message");
+            ProxyDebugLog("%s", msg.c_str());
           }
           result->Success();
           return;
         }
 
         if (call.method_name() == "getProxyDebugLogs") {
-          int max_lines = 400;
           const auto* args = std::get_if<flutter::EncodableMap>(call.arguments());
-          if (args) {
-            auto it = args->find(flutter::EncodableValue("maxLines"));
-            if (it != args->end()) {
-              max_lines = static_cast<int>(std::get<int32_t>(it->second));
-            }
-          }
+          const int max_lines =
+              static_cast<int>(ArgInt(args, "maxLines", 400));
           result->Success(flutter::EncodableValue(
               ProxyDebugGetLogs(static_cast<std::size_t>(max_lines))));
           return;
@@ -1087,35 +1114,12 @@ void RegisterKeqdroidTunnelChannel(flutter::FlutterEngine* engine) {
             result->Error("INVALID_ARGS", "Expected map arguments");
             return;
           }
-          bool enabled = false;
-          auto enabled_it = args->find(flutter::EncodableValue("enabled"));
-          if (enabled_it != args->end()) {
-            enabled = std::get<bool>(enabled_it->second);
-          }
-
-          std::string host = "127.0.0.1";
-          auto host_it = args->find(flutter::EncodableValue("host"));
-          if (host_it != args->end()) {
-            host = std::get<std::string>(host_it->second);
-          }
-
-          int socks_port = 2080;
-          auto port_it = args->find(flutter::EncodableValue("socksPort"));
-          if (port_it != args->end()) {
-            socks_port = static_cast<int>(std::get<int32_t>(port_it->second));
-          }
-
-          int http_port = socks_port;
-          auto http_it = args->find(flutter::EncodableValue("httpPort"));
-          if (http_it != args->end()) {
-            http_port = static_cast<int>(std::get<int32_t>(http_it->second));
-          }
-
-          bool run_probes = false;
-          auto probe_it = args->find(flutter::EncodableValue("probe"));
-          if (probe_it != args->end()) {
-            run_probes = std::get<bool>(probe_it->second);
-          }
+          const bool enabled = ArgBool(args, "enabled", false);
+          const std::string host = ArgString(args, "host", "127.0.0.1");
+          const int socks_port = static_cast<int>(ArgInt(args, "socksPort", 2080));
+          const int http_port =
+              static_cast<int>(ArgInt(args, "httpPort", socks_port));
+          const bool run_probes = ArgBool(args, "probe", false);
 
           std::wstring settings_ui_proxy;
           std::wstring browser_proxy;
@@ -1227,14 +1231,8 @@ void RegisterKeqdroidTunnelChannel(flutter::FlutterEngine* engine) {
         }
 
         if (call.method_name() == "setMinimizeToTray") {
-          bool enabled = true;
           const auto* args = std::get_if<flutter::EncodableMap>(call.arguments());
-          if (args) {
-            auto it = args->find(flutter::EncodableValue("enabled"));
-            if (it != args->end()) {
-              enabled = std::get<bool>(it->second);
-            }
-          }
+          const bool enabled = ArgBool(args, "enabled", true);
           WindowsTraySetMinimizeToTray(enabled);
           result->Success();
           return;
@@ -1407,33 +1405,17 @@ void RegisterKeqdroidTunnelChannel(flutter::FlutterEngine* engine) {
         }
 
         if (call.method_name() == "attachCoreProcess") {
-          int32_t pid = 0;
           const auto* args = std::get_if<flutter::EncodableMap>(call.arguments());
-          if (args) {
-            auto it = args->find(flutter::EncodableValue("pid"));
-            if (it != args->end()) {
-              pid = static_cast<int32_t>(std::get<int32_t>(it->second));
-            }
-          }
+          const int32_t pid = ArgInt(args, "pid", 0);
           KeqdroidAttachCoreProcess(static_cast<DWORD>(pid));
           result->Success();
           return;
         }
 
         if (call.method_name() == "registerSessionCoreProcesses") {
-          int32_t xray_pid = 0;
-          int32_t singbox_pid = 0;
           const auto* args = std::get_if<flutter::EncodableMap>(call.arguments());
-          if (args) {
-            auto xray_it = args->find(flutter::EncodableValue("xrayPid"));
-            if (xray_it != args->end()) {
-              xray_pid = static_cast<int32_t>(std::get<int32_t>(xray_it->second));
-            }
-            auto sing_it = args->find(flutter::EncodableValue("singboxPid"));
-            if (sing_it != args->end()) {
-              singbox_pid = static_cast<int32_t>(std::get<int32_t>(sing_it->second));
-            }
-          }
+          const int32_t xray_pid = ArgInt(args, "xrayPid", 0);
+          const int32_t singbox_pid = ArgInt(args, "singboxPid", 0);
           KeqdroidRegisterSessionCoreProcesses(static_cast<DWORD>(xray_pid),
                                              static_cast<DWORD>(singbox_pid));
           result->Success();
@@ -1477,14 +1459,8 @@ void RegisterKeqdroidTunnelChannel(flutter::FlutterEngine* engine) {
         }
 
         if (call.method_name() == "listProcesses") {
-          bool include_system = false;
           const auto* args = std::get_if<flutter::EncodableMap>(call.arguments());
-          if (args) {
-            auto it = args->find(flutter::EncodableValue("includeSystem"));
-            if (it != args->end()) {
-              include_system = std::get<bool>(it->second);
-            }
-          }
+          const bool include_system = ArgBool(args, "includeSystem", false);
           result->Success(flutter::EncodableValue(ListWindowsApps(include_system)));
           return;
         }
@@ -1495,11 +1471,7 @@ void RegisterKeqdroidTunnelChannel(flutter::FlutterEngine* engine) {
             result->Error("INVALID_ARGS", "Expected map arguments");
             return;
           }
-          std::string path_utf8;
-          auto path_it = args->find(flutter::EncodableValue("path"));
-          if (path_it != args->end()) {
-            path_utf8 = std::get<std::string>(path_it->second);
-          }
+          const std::string path_utf8 = ArgString(args, "path");
           if (path_utf8.empty()) {
             result->Success(flutter::EncodableValue(std::string()));
             return;

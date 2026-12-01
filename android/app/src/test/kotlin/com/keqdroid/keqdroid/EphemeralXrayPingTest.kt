@@ -97,4 +97,12 @@ class EphemeralXrayPingTest {
         assertEquals(0, ping.urlTestMulti(tmp.root.path, tmp.root, "", "{}", emptyList(), "", 1).size)
         assertEquals(0, ping.speedTestBatch(tmp.root.path, tmp.root, "", 1, emptyList(), "", 1).size)
     }
+
+    @Test
+    fun `multi probe gives mihomo extra port startup headroom and allows two-pass probes to finish`() {
+        assertEquals(8_000, ping.multiPortWaitMs(15_000, EphemeralXrayPing.CORE_XRAY))
+        assertEquals(12_000, ping.multiPortWaitMs(15_000, EphemeralXrayPing.CORE_MIHOMO))
+        assertEquals(35_000L, ping.multiBatchWallMs(15_000))
+        assertEquals(20_000L, ping.multiBatchWallMs(5_000))
+    }
 }

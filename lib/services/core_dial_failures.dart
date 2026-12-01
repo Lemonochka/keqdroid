@@ -1,8 +1,13 @@
+import 'package:flutter/foundation.dart' show visibleForTesting;
+
 // двойник is_server_dial_failure из forkexec.c, правила обязаны совпадать
 abstract final class CoreDialFailures {
   static int _count = 0;
 
   static int get count => _count;
+
+  @visibleForTesting
+  static void resetForTesting() => _count = 0;
 
   static void observe(String line) {
     if (isServerDialFailure(line)) _count++;

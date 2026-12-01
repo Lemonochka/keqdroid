@@ -32,6 +32,9 @@ mixin DesktopCoreSession {
   @protected
   int xrayLogThreshold = 0;
 
+  @protected
+  bool mihomoLogFilter = false;
+
   // пока идёт штатный стоп, сторож не должен принять наш kill за смерть ядра
   @protected
   bool stoppingSession = false;
@@ -111,7 +114,9 @@ mixin DesktopCoreSession {
     CoreDialFailures.observe(line);
     XrayRouteDecisions.observe(line);
     connectionLines.add(line);
-    if (!XraySessionLog.keep(line, xrayLogThreshold)) return;
+    if (!XraySessionLog.keep(line, xrayLogThreshold, mihomo: mihomoLogFilter)) {
+      return;
+    }
     buffer.writeln(line);
     if (buffer.length > _maxLogBufferChars) {
       _trimCoreBuffer(buffer);

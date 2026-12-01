@@ -1178,12 +1178,14 @@ class SubscriptionService {
     if (_cachedHwid != null && _cachedHwid!.isNotEmpty) return _cachedHwid!;
 
     String? androidId;
-    try {
-      androidId = (await _platform.invokeMethod<String>(
-        'getAndroidId',
-      ))?.trim().toLowerCase();
-    } on Object {
-      androidId = null;
+    if (Platform.isAndroid) {
+      try {
+        androidId = (await _platform.invokeMethod<String>(
+          'getAndroidId',
+        ))?.trim().toLowerCase();
+      } on Object {
+        androidId = null;
+      }
     }
 
     final fromStorage = (_storage.getHwid() ?? '').trim().toLowerCase();

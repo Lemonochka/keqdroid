@@ -543,11 +543,22 @@ class EphemeralXrayPing {
         );
       }
 
-      return await _downloadProbeViaSocks(
-        downloadUrl: downloadUrl,
-        socksPort: socksPort,
-        timeoutMs: timeoutMs,
-      );
+      final coreLife = Stopwatch()..start();
+      while (true) {
+        final speed = await _downloadProbeViaSocks(
+          downloadUrl: downloadUrl,
+          socksPort: socksPort,
+          timeoutMs: timeoutMs,
+        );
+        if (speed.success ||
+            !retryProbeWhileCoreWakesUp(
+              core: core,
+              sinceCoreStart: coreLife.elapsed,
+            )) {
+          return speed;
+        }
+        await Future<void>.delayed(const Duration(milliseconds: 200));
+      }
     } catch (e) {
       AppLogger.instance.debug('EphemeralXrayPing speed failed: $e');
       return (success: false, kbps: null, error: e.toString());
@@ -615,6 +626,12 @@ class EphemeralXrayPing {
   }
 
   @visibleForTesting
+  static String requestTargetOf(Uri uri) {
+    final base = uri.path.isEmpty ? '/' : uri.path;
+    return uri.hasQuery ? '$base?${uri.query}' : base;
+  }
+
+  @visibleForTesting
   static Future<UrlTestResult> httpProbeViaSocks({
     required String testUrl,
     required int socksPort,
@@ -624,7 +641,7 @@ class EphemeralXrayPing {
     final uri = Uri.parse(_ensureHttps(testUrl));
     final host = uri.host;
     final port = uri.hasPort ? uri.port : 443;
-    final path = uri.path.isEmpty ? '/' : uri.path;
+    final path = requestTargetOf(uri);
     final connectTimeout = Duration(milliseconds: timeoutMs.clamp(1000, 6000));
     final readTimeout = Duration(milliseconds: timeoutMs.clamp(1000, 8000));
 

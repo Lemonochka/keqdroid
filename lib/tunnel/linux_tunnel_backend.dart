@@ -42,6 +42,7 @@ class LinuxTunnelBackend
   DateTime? _rootCoreLaunchedAt;
 
   static LinuxTunnelBackend? activeInstance;
+  static String lastSessionLogs = '';
 
   final _stateCtrl = StreamController<VpnState>.broadcast();
 
@@ -121,6 +122,7 @@ class LinuxTunnelBackend
       label = 'xray';
     }
     xrayLogThreshold = logThreshold;
+    mihomoLogFilter = mihomo;
     listenCoreOutput(process, root ? _rootLog : _xrayLog);
     watchCoreExit(process, label);
   }
@@ -232,6 +234,7 @@ class LinuxTunnelBackend
     final metricsPort = await freeLoopbackPort();
     final xrayLog = XraySessionLog.raise(request.xrayConfig);
     xrayLogThreshold = xrayLog.threshold;
+    mihomoLogFilter = false;
     final configFile = File(p.join(_sessionDir!.path, 'xray.json'));
     await configFile.writeAsString(
       withXrayDesktopSession(
@@ -289,6 +292,7 @@ class LinuxTunnelBackend
     final metricsPort = await freeLoopbackPort();
     final xrayLog = XraySessionLog.raise(request.xrayConfig);
     xrayLogThreshold = xrayLog.threshold;
+    mihomoLogFilter = false;
     _xrayMetricsPort = metricsPort;
     await _runXrayAsRoot(
       withXrayDesktopSession(xrayLog.config, metricsPort: metricsPort),
@@ -310,9 +314,13 @@ class LinuxTunnelBackend
     final isTun = request.mode == ConnectionMode.tun;
     await ensureLocalPortsFree(request);
 
+    final mihomoLog = XraySessionLog.raiseMihomo(config);
+    xrayLogThreshold = mihomoLog.threshold;
+    mihomoLogFilter = true;
+
     // ядро ждёт .yaml, а JSON для YAML 1.2 подмножество
     final configFile = File(p.join(_sessionDir!.path, 'mihomo.yaml'));
-    await configFile.writeAsString(config);
+    await configFile.writeAsString(mihomoLog.config);
 
     if (isTun) {
       _mihomoRunsAsRoot = true;
@@ -329,6 +337,7 @@ class LinuxTunnelBackend
         log: _rootLog,
         onStarted: (p) => _mihomoProcess = p,
       );
+      _startRootLogTail();
 
       final ready = await _waitForTunCore(
         process: _mihomoProcess!,
@@ -1062,21 +1071,28 @@ $run''';
         request.mode != _activeMode) {
       return false;
     }
+    final mihomoLog = XraySessionLog.raiseMihomo(config);
     if (!await putMihomoConfig(
       port: port,
       secret: api.secret,
-      config: config,
+      config: mihomoLog.config,
     )) {
       return false;
     }
+    xrayLogThreshold = mihomoLog.threshold;
+    mihomoLogFilter = true;
     // сбор диагностики кладёт в отчёт этот файл
-    await File(p.join(dir.path, 'mihomo.yaml')).writeAsString(config);
+    await File(p.join(dir.path, 'mihomo.yaml')).writeAsString(mihomoLog.config);
     return true;
   }
 
   @override
   Future<void> stopSessionInner({bool emitStates = true}) async {
     stopStatsLoop();
+    final logs = exportSessionLogs(maxLines: 2000);
+    if (logs.trim().isNotEmpty && logs.trim() != '(no process output)') {
+      lastSessionLogs = logs;
+    }
     if (emitStates) emit(const VpnState(status: VpnStatus.disconnecting));
 
     if (_rootXrayProcess != null ||
