@@ -19,7 +19,14 @@ class DohLookup {
     'https://8.8.8.8/dns-query',
   ];
 
+  static const _proxyGuardEndpoints = [
+    'https://1.1.1.1/dns-query',
+    'https://8.8.8.8/dns-query',
+    'https://9.9.9.9/dns-query',
+  ];
+
   static const _timeout = Duration(milliseconds: 1200);
+  static const _proxyGuardTimeout = Duration(seconds: 4);
   static const _deadCooldown = Duration(seconds: 20);
 
   static DateTime? _dohDeadUntil;
@@ -96,6 +103,7 @@ class DohLookup {
     String host, {
     required int proxyPort,
     required bool Function(InternetAddress) isDisallowed,
+    Iterable<String> extraDohServers = const [],
   }) async {
     if (host.contains('%')) return true;
     var clean =
@@ -110,17 +118,35 @@ class DohLookup {
     final literal = InternetAddress.tryParse(clean);
     if (literal != null) return isDisallowed(literal);
 
-    var resolvedCount = 0;
-    for (final qtype in const [1, 28]) {
-      final wire = encodeQuery(clean, qtype: qtype);
-      if (wire == null) return true;
-      final bytes = await _postWireToFirstReachable(
-        wire,
-        endpoints: _defaultEndpoints,
+    final wireA = encodeQuery(clean, qtype: 1);
+    final wireAAAA = encodeQuery(clean, qtype: 28);
+    if (wireA == null || wireAAAA == null) return true;
+
+    final endpoints = <String>{
+      ..._ipLiteralDohUrls(extraDohServers),
+      ..._proxyGuardEndpoints,
+    }.toList();
+
+    final responses = await Future.wait([
+      _postWireToFirstReachable(
+        wireA,
+        endpoints: endpoints,
         localHttpProxyPort: proxyPort,
         allowNxdomain: true,
-      );
-      if (bytes == null) return true;
+        timeout: _proxyGuardTimeout,
+      ),
+      _postWireToFirstReachable(
+        wireAAAA,
+        endpoints: endpoints,
+        localHttpProxyPort: proxyPort,
+        allowNxdomain: true,
+        timeout: _proxyGuardTimeout,
+      ),
+    ]);
+
+    var resolvedCount = 0;
+    for (final bytes in responses) {
+      if (bytes == null) continue;
       final addrs = decodeAddresses(bytes);
       if (addrs.any(isDisallowed)) return true;
       resolvedCount += addrs.length;
@@ -392,6 +418,7 @@ class DohLookup {
     required List<String> endpoints,
     required int? localHttpProxyPort,
     bool allowNxdomain = false,
+    Duration timeout = _timeout,
     void Function()? onAllTransportFailed,
   }) async {
     var transportFailed = 0;
@@ -401,6 +428,7 @@ class DohLookup {
         wire,
         localHttpProxyPort: localHttpProxyPort,
         allowAuthRetry: true,
+        timeout: timeout,
       );
       if (respBytes == null) {
         transportFailed++;
@@ -421,28 +449,29 @@ class DohLookup {
     Uint8List wire, {
     required int? localHttpProxyPort,
     required bool allowAuthRetry,
+    Duration timeout = _timeout,
   }) async {
-    final client = HttpClient()..connectionTimeout = _timeout;
+    final client = HttpClient()..connectionTimeout = timeout;
     if (localHttpProxyPort != null) {
       configureHttpClientForLocalVpnProxy(client, () => localHttpProxyPort);
     } else {
       client.findProxy = (_) => 'DIRECT';
     }
     try {
-      final req = await client.postUrl(Uri.parse(endpoint)).timeout(_timeout);
+      final req = await client.postUrl(Uri.parse(endpoint)).timeout(timeout);
       req.headers
         ..set(HttpHeaders.contentTypeHeader, 'application/dns-message')
         ..set(HttpHeaders.acceptHeader, 'application/dns-message');
       req.contentLength = wire.length;
       req.add(wire);
-      final resp = await req.close().timeout(_timeout);
+      final resp = await req.close().timeout(timeout);
       final mime = resp.headers.contentType?.mimeType.toLowerCase() ?? '';
       if (resp.statusCode != 200 || mime != 'application/dns-message') {
-        await resp.drain<void>().timeout(_timeout).catchError((_) {});
+        await resp.drain<void>().timeout(timeout).catchError((_) {});
         return null;
       }
       final builder = BytesBuilder(copy: false);
-      await for (final chunk in resp.timeout(_timeout)) {
+      await for (final chunk in resp.timeout(timeout)) {
         builder.add(chunk);
         if (builder.length > 65535) return null;
       }
@@ -463,6 +492,7 @@ class DohLookup {
           wire,
           localHttpProxyPort: localHttpProxyPort,
           allowAuthRetry: false,
+          timeout: timeout,
         );
       }
       return null;

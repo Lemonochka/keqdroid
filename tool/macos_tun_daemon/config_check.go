@@ -114,6 +114,8 @@ func (sc *scanner) object(depth int, top bool) bool {
 		sc.skipSpace()
 		if top && sc.policy.xrayLog && name == "log" {
 			ok = sc.logValue(depth + 1)
+		} else if top && sc.policy.xrayLog && name == "metrics" {
+			ok = sc.metricsValue(depth + 1)
 		} else {
 			ok = sc.value(depth + 1)
 		}
@@ -160,6 +162,55 @@ func (sc *scanner) logValue(depth int) bool {
 			} else {
 				val, _, ok := sc.readString()
 				if !ok || (val != "" && asciiLower(val) != "none") {
+					return false
+				}
+			}
+		} else if !sc.value(depth + 1) {
+			return false
+		}
+		sc.skipSpace()
+		if sc.consume(',') {
+			sc.skipSpace()
+			continue
+		}
+		return sc.consume('}')
+	}
+}
+
+func (sc *scanner) metricsValue(depth int) bool {
+	if sc.peek() == 'n' {
+		return sc.literal("null")
+	}
+	if sc.peek() != '{' {
+		return false
+	}
+	sc.i++
+	sc.skipSpace()
+	if sc.consume('}') {
+		return true
+	}
+	for {
+		key, ascii, ok := sc.readString()
+		if !ok || !ascii {
+			return false
+		}
+		name := asciiLower(key)
+		if _, denied := sc.policy.deniedAnywhere[name]; denied {
+			return false
+		}
+		sc.skipSpace()
+		if !sc.consume(':') {
+			return false
+		}
+		sc.skipSpace()
+		if name == "listen" {
+			if sc.peek() == 'n' {
+				if !sc.literal("null") {
+					return false
+				}
+			} else {
+				val, _, ok := sc.readString()
+				if !ok || (val != "" && !strings.HasPrefix(val, "127.0.0.1:") && !strings.HasPrefix(val, "[::1]:")) {
 					return false
 				}
 			}

@@ -858,11 +858,12 @@ class KeqdisVpnService : VpnService() {
         }
         val cm = getSystemService(ConnectivityManager::class.java)
         val best = pickUnderlyingNetwork(cm)
-        val previous = lastPrimaryUnderlying
         lastPrimaryUnderlying = best ?: network
         applyHuaweiUnderlying(best ?: network)
+        val newRank = transportRankOf(runCatching { cm?.getNetworkCapabilities(network) }.getOrNull())
+        val maxOtherRank = maxOtherInternetRank(cm, network)
         val elapsed = System.currentTimeMillis() - startedAt
-        if (!shouldHandoverPrimaryNetwork(previous, best, hadOther, elapsed, HANDOVER_DEBOUNCE_MS)) return
+        if (!shouldHandoverOnNetworkUp(newRank, maxOtherRank, hadOther, elapsed, HANDOVER_DEBOUNCE_MS)) return
 
         NativeLog.i("KEQDIS", "handover: network $network came up next to a live one (primary=$best)")
         handoverJob?.cancel()
@@ -1227,6 +1228,27 @@ class KeqdisVpnService : VpnService() {
             caps.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_NOT_VPN) &&
             !caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_VPN)
 
+    private fun transportRankOf(caps: android.net.NetworkCapabilities?): Int = when {
+        caps == null -> TRANSPORT_RANK_OTHER
+        caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_ETHERNET) -> TRANSPORT_RANK_ETHERNET
+        caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_WIFI) -> TRANSPORT_RANK_WIFI
+        else -> TRANSPORT_RANK_OTHER
+    }
+
+    private fun maxOtherInternetRank(cm: ConnectivityManager?, exclude: Network): Int {
+        if (cm == null) return 0
+        var best = 0
+        @Suppress("DEPRECATION")
+        for (net in cm.allNetworks) {
+            if (net == exclude) continue
+            val caps = runCatching { cm.getNetworkCapabilities(net) }.getOrNull() ?: continue
+            if (!isPhysicalInternet(caps)) continue
+            val rank = transportRankOf(caps)
+            if (rank > best) best = rank
+        }
+        return best
+    }
+
     private fun pickUnderlyingNetwork(cm: ConnectivityManager?): Network? {
         if (cm == null) return null
         @Suppress("DEPRECATION")
@@ -1239,17 +1261,13 @@ class KeqdisVpnService : VpnService() {
             val isVpn = caps?.hasTransport(android.net.NetworkCapabilities.TRANSPORT_VPN) == true ||
                 (caps != null && !caps.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_NOT_VPN)) ||
                 (caps != null && !caps.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_NOT_RESTRICTED))
-            val isWifiOrEthernet = caps != null && (
-                caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_ETHERNET) ||
-                    caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_WIFI)
-                )
             UnderlyingCandidate(
                 network = net,
                 isVpn = isVpn,
                 hasInternet = caps != null && isPhysicalInternet(caps),
                 hasDefaultRoute = lp?.routes?.any { it.isDefaultRoute } == true,
                 hasAddress = lp?.linkAddresses?.isNotEmpty() == true,
-                isWifiOrEthernet = isWifiOrEthernet,
+                transportRank = transportRankOf(caps),
             )
         }
         return pickPhysicalUnderlying(active, candidates)

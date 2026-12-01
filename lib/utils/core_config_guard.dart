@@ -186,9 +186,29 @@ class CoreConfigGuard {
     if (stripXrayDeniedKeys(json, asciiKeysOnly: true)) {
       changed = true;
     }
-    for (final entry in json.entries) {
+    for (final entry in json.entries.toList()) {
+      final keyLower = entry.key.toLowerCase();
+      if (keyLower == 'metrics') {
+        final metrics = entry.value;
+        if (metrics is! Map) {
+          json.remove(entry.key);
+          changed = true;
+          continue;
+        }
+        for (final mKey in metrics.keys.toList()) {
+          if ('$mKey'.toLowerCase() != 'listen') continue;
+          final listen = metrics[mKey];
+          if (listen != null &&
+              (listen is! String || !_isLoopbackListen(listen))) {
+            json.remove(entry.key);
+            changed = true;
+            break;
+          }
+        }
+        continue;
+      }
       final log = entry.value;
-      if (entry.key.toLowerCase() != 'log' || log is! Map) continue;
+      if (keyLower != 'log' || log is! Map) continue;
       for (final key in log.keys.toList()) {
         final name = '$key'.toLowerCase();
         if (name != 'access' && name != 'error') continue;
@@ -220,6 +240,11 @@ class CoreConfigGuard {
       );
     }
   }
+
+  static bool _isLoopbackListen(String listen) =>
+      listen.isEmpty ||
+      listen.startsWith('127.0.0.1:') ||
+      listen.startsWith('[::1]:');
 
   static bool _checkJson(
     String raw, {
@@ -267,6 +292,25 @@ class CoreConfigGuard {
                 }
               } else if (!checkNode(logEntry.value, depth + 1, top: false)) {
                 return false;
+              }
+            }
+          } else if (top && xrayLog && lower == 'metrics') {
+            final mVal = entry.value;
+            if (mVal != null) {
+              if (mVal is! Map) return false;
+              for (final mEntry in mVal.entries) {
+                final mKey = '${mEntry.key}';
+                if (!isAsciiJsonKey(mKey)) return false;
+                final mLower = mKey.toLowerCase();
+                if (deniedAnywhere.contains(mLower)) return false;
+                if (mLower == 'listen') {
+                  final v = mEntry.value;
+                  if (v != null && (v is! String || !_isLoopbackListen(v))) {
+                    return false;
+                  }
+                } else if (!checkNode(mEntry.value, depth + 1, top: false)) {
+                  return false;
+                }
               }
             }
           } else if (!checkNode(entry.value, depth + 1, top: false)) {

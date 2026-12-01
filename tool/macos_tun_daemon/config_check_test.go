@@ -10,6 +10,7 @@ func TestXrayConfigIsSafe(t *testing.T) {
 		"routing": {"domainStrategy": "AsIs", "rules": []},
 		"dns": {"servers": ["1.1.1.1"]},
 		"fakedns": [{"ipPool": "198.18.0.0/15", "poolSize": 65535}],
+		"metrics": {"listen": "127.0.0.1:19090"},
 		"policy": {"levels": {"1": {"connIdle": 60}}}
 	}`
 	if !XrayConfigIsSafe(valid) {
@@ -25,6 +26,7 @@ func TestXrayConfigIsSafe(t *testing.T) {
 	}{
 		{"log access file", `{"log": {"access": "/tmp/a.log"}}`},
 		{"log error file", `{"log": {"Error": "/etc/shadow"}}`},
+		{"metrics non-loopback", `{"metrics": {"listen": "0.0.0.0:11111"}}`},
 		{"top-level env", `{"env": {"XRAY_LOCATION_ASSET": "/etc"}}`},
 		{"top-level api", `{"api": {"tag": "api"}}`},
 		{"top-level geodata", `{"geodata": {"file": "/tmp/x"}}`},

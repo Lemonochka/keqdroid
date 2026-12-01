@@ -88,24 +88,57 @@ func TestUserCanAccessMode(t *testing.T) {
 	}
 }
 
-func TestDirTraversableByUser(t *testing.T) {
+func TestOpenVerifiedUserFile(t *testing.T) {
 	tmp := t.TempDir()
 	uid := uint32(os.Getuid())
 
-	if !dirTraversableByUser(tmp, uid) {
-		t.Fatalf("expected temp dir %s to be traversable by current user", tmp)
-	}
-	if dirTraversableByUser("relative/path", uid) {
-		t.Fatal("relative path must not be treated as traversable")
-	}
-
-	locked := filepath.Join(tmp, "locked")
-	if err := os.Mkdir(locked, 0o000); err != nil {
+	validPath := filepath.Join(tmp, "cfg.json")
+	if err := os.WriteFile(validPath, []byte(`{"ok":true}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = os.Chmod(locked, 0o700) })
+	f, missing := openVerifiedUserFile(validPath, uid)
+	if f == nil || missing {
+		t.Fatalf("expected valid user file to open, got f=%v missing=%v", f, missing)
+	}
+	_ = f.Close()
 
-	if dirTraversableByUser(locked, uid) {
-		t.Fatal("0000 directory must not be traversable")
+	if lf, missing := openVerifiedUserFile("relative/path.json", uid); lf != nil || missing {
+		if lf != nil {
+			_ = lf.Close()
+		}
+		t.Fatal("relative path must be rejected")
+	}
+
+	linkPath := filepath.Join(tmp, "link.json")
+	if err := os.Symlink(validPath, linkPath); err != nil {
+		t.Fatal(err)
+	}
+	if lf, missing := openVerifiedUserFile(linkPath, uid); lf != nil || missing {
+		if lf != nil {
+			_ = lf.Close()
+		}
+		t.Fatal("leaf symlink must be rejected by O_NOFOLLOW")
+	}
+
+	if uid != 0 {
+		locked := filepath.Join(tmp, "locked")
+		if err := os.Mkdir(locked, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		inside := filepath.Join(locked, "inside.json")
+		if err := os.WriteFile(inside, []byte("{}"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chmod(locked, 0o000); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.Chmod(locked, 0o700) })
+
+		if lf, missing := openVerifiedUserFile(inside, uid); lf != nil || missing {
+			if lf != nil {
+				_ = lf.Close()
+			}
+			t.Fatal("file inside 0000 directory must not be accessible")
+		}
 	}
 }

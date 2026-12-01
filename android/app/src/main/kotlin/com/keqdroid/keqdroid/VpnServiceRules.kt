@@ -59,28 +59,32 @@ internal fun needsExplicitUnderlying(manufacturer: String): Boolean {
     return upper == "HUAWEI" || upper == "HONOR"
 }
 
+internal const val TRANSPORT_RANK_ETHERNET = 3
+internal const val TRANSPORT_RANK_WIFI = 2
+internal const val TRANSPORT_RANK_OTHER = 1
+
 internal data class UnderlyingCandidate<K>(
     val network: K,
     val isVpn: Boolean,
     val hasInternet: Boolean,
     val hasDefaultRoute: Boolean,
     val hasAddress: Boolean,
-    val isWifiOrEthernet: Boolean = false,
+    val transportRank: Int = TRANSPORT_RANK_OTHER,
 )
 
 internal fun filterIncludeApps(ownPackage: String, include: List<String>): List<String> =
     include.filter { it.isNotBlank() && it != ownPackage }
 
-internal fun <K> shouldHandoverPrimaryNetwork(
-    previousPrimary: K?,
-    nextPrimary: K?,
+internal fun shouldHandoverOnNetworkUp(
+    newRank: Int,
+    maxOtherInternetRank: Int,
     hadOtherLive: Boolean,
     elapsedSinceWatchStartMs: Long,
     debounceMs: Long,
 ): Boolean =
     hadOtherLive &&
         elapsedSinceWatchStartMs >= debounceMs &&
-        (nextPrimary == null || nextPrimary != previousPrimary)
+        newRank >= maxOtherInternetRank
 
 // при переподключении activeNetwork часто указывает на наш же tun0; при белых списках берём живой маршрут без INTERNET
 internal fun <K> pickPhysicalUnderlying(
@@ -94,10 +98,8 @@ internal fun <K> pickPhysicalUnderlying(
             return net
         }
     }
-    return candidates.firstOrNull { !it.isVpn && it.hasInternet && it.isWifiOrEthernet }?.network
-        ?: candidates.firstOrNull { !it.isVpn && it.hasInternet }?.network
-        ?: candidates.firstOrNull { !it.isVpn && it.hasDefaultRoute && it.hasAddress && it.isWifiOrEthernet }?.network
-        ?: candidates.firstOrNull { !it.isVpn && it.hasDefaultRoute && it.hasAddress }?.network
+    return candidates.filter { !it.isVpn && it.hasInternet }.maxByOrNull { it.transportRank }?.network
+        ?: candidates.filter { !it.isVpn && it.hasDefaultRoute && it.hasAddress }.maxByOrNull { it.transportRank }?.network
 }
 
 internal class MemoryWatch {

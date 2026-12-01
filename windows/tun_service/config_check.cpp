@@ -72,7 +72,9 @@ class Scanner {
       SkipSpace();
       const bool ok = top && policy_.xray_log && name == "log"
                           ? LogValue(depth + 1)
-                          : Value(depth + 1);
+                          : top && policy_.xray_log && name == "metrics"
+                                ? MetricsValue(depth + 1)
+                                : Value(depth + 1);
       if (!ok) return false;
       SkipSpace();
       if (Consume(',')) {
@@ -106,6 +108,46 @@ class Scanner {
           bool value_ascii = true;
           if (!String(&value, &value_ascii)) return false;
           if (!value.empty() && Lower(value) != "none") return false;
+        }
+      } else if (!Value(depth + 1)) {
+        return false;
+      }
+      SkipSpace();
+      if (Consume(',')) {
+        SkipSpace();
+        continue;
+      }
+      return Consume('}');
+    }
+  }
+
+  // pprof в metrics слушает без пароля: в elevated-сессии разрешаем только loopback
+  bool MetricsValue(int depth) {
+    if (Peek() == 'n') return Literal("null");
+    if (Peek() != '{') return false;
+    ++i_;
+    SkipSpace();
+    if (Consume('}')) return true;
+    while (true) {
+      std::string key;
+      bool ascii = true;
+      if (!String(&key, &ascii) || !ascii) return false;
+      const std::string name = Lower(key);
+      if (Listed(policy_.denied_anywhere, name)) return false;
+      SkipSpace();
+      if (!Consume(':')) return false;
+      SkipSpace();
+      if (name == "listen") {
+        if (Peek() == 'n') {
+          if (!Literal("null")) return false;
+        } else {
+          std::string value;
+          bool value_ascii = true;
+          if (!String(&value, &value_ascii)) return false;
+          if (!value.empty() && value.rfind("127.0.0.1:", 0) != 0 &&
+              value.rfind("[::1]:", 0) != 0) {
+            return false;
+          }
         }
       } else if (!Value(depth + 1)) {
         return false;

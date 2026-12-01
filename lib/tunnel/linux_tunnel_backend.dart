@@ -539,7 +539,7 @@ wait "$sb"
 
   static const _polkitRuleContent =
       '''// keqdroid: passwordless authorization for TUN mode.
-// Removing this file restores the password prompt on every TUN connect.
+// Turn passwordless TUN off in Settings -> Advanced -> Permissions to remove this rule and policy.
 polkit.addRule(function(action, subject) {
     if ((action.id == "com.keqdroid.tun" ||
          (action.id == "org.freedesktop.policykit.exec" &&

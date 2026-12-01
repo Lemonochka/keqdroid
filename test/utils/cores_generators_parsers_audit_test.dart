@@ -38,6 +38,18 @@ void main() {
         });
         expect(CoreConfigGuard.xrayConfigIsSafe(cfg), isFalse, reason: '$field');
       }
+      expect(
+        CoreConfigGuard.xrayConfigIsSafe(
+          '{"inbounds":[],"outbounds":[],"metrics":{"listen":"127.0.0.1:19090"}}',
+        ),
+        isTrue,
+      );
+      expect(
+        CoreConfigGuard.xrayConfigIsSafe(
+          '{"inbounds":[],"outbounds":[],"metrics":{"listen":"0.0.0.0:19090"}}',
+        ),
+        isFalse,
+      );
     });
 
     test('strips masterKeyLog and certificateFile inside vless xhttp extra', () {
@@ -179,6 +191,29 @@ void main() {
       expect(dl['alpn'], isEmpty);
       expect(dl['ech-opts'], const {'enable': false});
       expect(dl['headers'], isEmpty);
+
+      final plainDlExtra = jsonEncode({
+        'downloadSettings': {
+          'address': '198.51.100.21',
+          'port': 80,
+          'network': 'xhttp',
+          'security': 'none',
+        },
+      });
+      final plainDlLink =
+          'vless://$_uuid@198.51.100.10:443?type=xhttp&security=tls&sni=up.example.com'
+          '&alpn=h3&ech=AABBCC%3D%3D&extra=${Uri.encodeComponent(plainDlExtra)}';
+      final plainCfg =
+          jsonDecode(
+            MihomoConfigGen.generate(plainDlLink, const AppSettings(), socksPort: 10808),
+          )
+              as Map<String, dynamic>;
+      final plainDl =
+          (((plainCfg['proxies'] as List).first as Map)['xhttp-opts'] as Map)['download-settings']
+              as Map<String, dynamic>;
+      expect(plainDl['tls'], isFalse);
+      expect(plainDl['alpn'], const ['http/1.1']);
+      expect(plainDl['ech-opts'], const {'enable': false});
     });
 
     test('bracketed IPv6 in VMess JSON and Clash node is unbracketed cleanly', () {

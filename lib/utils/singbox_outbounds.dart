@@ -309,7 +309,7 @@ class SingboxOutbounds {
     if (password.isEmpty || server.isEmpty || port <= 0) return null;
     return _uri(
       'anytls',
-      Uri.encodeComponent(password),
+      userInfoForUri(password).replaceAll(':', '%3A'),
       server,
       port,
       _str(o['tag']),

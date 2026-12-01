@@ -31,16 +31,21 @@ import java.util.concurrent.Executors
 class CardMedia(private val context: Context, messenger: BinaryMessenger) :
     MethodChannel.MethodCallHandler {
 
+    private val channel = MethodChannel(messenger, CHANNEL)
     private val worker = Executors.newSingleThreadExecutor()
     private val main = Handler(Looper.getMainLooper())
     private val encoders = HashMap<Int, FrameEncoder>()
     private var nextId = 1
+    @Volatile private var closed = false
 
     init {
-        MethodChannel(messenger, CHANNEL).setMethodCallHandler(this)
+        channel.setMethodCallHandler(this)
     }
 
     fun close() {
+        if (closed) return
+        closed = true
+        channel.setMethodCallHandler(null)
         val open = ArrayList(encoders.values)
         encoders.clear()
         worker.execute {
@@ -50,6 +55,7 @@ class CardMedia(private val context: Context, messenger: BinaryMessenger) :
     }
 
     override fun onMethodCall(call: MethodCall, result: MethodChannel.Result) {
+        if (closed) return result.error("media", "closed", null)
         when (call.method) {
             "start" -> {
                 val path = call.argument<String>("path")!!
@@ -59,7 +65,13 @@ class CardMedia(private val context: Context, messenger: BinaryMessenger) :
                 val id = nextId++
                 background(result) {
                     val encoder = FrameEncoder(path, width, height, fps)
-                    main.post { encoders[id] = encoder }
+                    main.post {
+                        if (closed) {
+                            worker.runCatching { encoder.release() }
+                        } else {
+                            encoders[id] = encoder
+                        }
+                    }
                     id
                 }
             }

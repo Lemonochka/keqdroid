@@ -384,7 +384,7 @@ abstract final class SubscriptionBodyParser {
     List<Map<String, dynamic>> groups = const [],
     required bool standalone,
   }) {
-    final uri = _proxyMapToUri(node);
+    final uri = _proxyMapToUri(node, encodeAnytlsColon: !standalone);
     if (uri != null) {
       if (_isMetadataConfig(uri)) return null;
       return _linkKeepsNode(node, uri)
@@ -549,7 +549,7 @@ abstract final class SubscriptionBodyParser {
           map[k.toString()] = v;
         });
 
-        final uri = _proxyMapToUri(map);
+        final uri = _proxyMapToUri(map, encodeAnytlsColon: true);
         if (uri != null && !_isMetadataConfig(uri)) {
           found.add(uri);
         }
@@ -793,9 +793,12 @@ abstract final class SubscriptionBodyParser {
   }
 
   // битый узел (server: 82164024@ca.tronsg.com в публичном списке) ронял Uri, а с ним и всю подписку
-  static String? _proxyMapToUri(Map<String, dynamic> raw) {
+  static String? _proxyMapToUri(
+    Map<String, dynamic> raw, {
+    bool encodeAnytlsColon = false,
+  }) {
     try {
-      return _proxyMapToUriOrThrow(raw);
+      return _proxyMapToUriOrThrow(raw, encodeAnytlsColon: encodeAnytlsColon);
     } on FormatException {
       return null;
     } on ArgumentError {
@@ -803,7 +806,10 @@ abstract final class SubscriptionBodyParser {
     }
   }
 
-  static String? _proxyMapToUriOrThrow(Map<String, dynamic> raw) {
+  static String? _proxyMapToUriOrThrow(
+    Map<String, dynamic> raw, {
+    bool encodeAnytlsColon = false,
+  }) {
     final map = _flattenClashProxy(raw);
 
     String pick(List<String> keys) {
@@ -976,7 +982,9 @@ abstract final class SubscriptionBodyParser {
       };
       return Uri(
         scheme: 'anytls',
-        userInfo: Uri.encodeComponent(password),
+        userInfo: encodeAnytlsColon
+            ? userInfoForUri(password).replaceAll(':', '%3A')
+            : userInfoForUri(password),
         host: host,
         port: port,
         queryParameters: query.isEmpty ? null : query,

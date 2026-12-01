@@ -246,6 +246,11 @@ Java_com_keqdroid_keqdroid_NativeHelper_nativeStartCore(
     childEnv[envOut] = NULL;
 
     int pipefd[2] = {-1, -1};
+    struct rlimit rlNofile;
+    int maxFd = 4096;
+    if (getrlimit(RLIMIT_NOFILE, &rlNofile) == 0 && rlNofile.rlim_cur > 0) {
+        maxFd = rlNofile.rlim_cur > 65536 ? 65536 : (int)rlNofile.rlim_cur;
+    }
     if (pipe(pipefd) != 0) {
         __android_log_print(ANDROID_LOG_ERROR, TAG, "startCore: output pipe failed errno=%d", errno);
         free(childEnv);
@@ -311,12 +316,7 @@ Java_com_keqdroid_keqdroid_NativeHelper_nativeStartCore(
                 if (fdFlags >= 0) fcntl(tunFd, F_SETFD, fdFlags & ~FD_CLOEXEC);
             }
 
-            struct rlimit rl;
-            int max = 4096;
-            if (getrlimit(RLIMIT_NOFILE, &rl) == 0 && rl.rlim_cur > 0) {
-                max = rl.rlim_cur > 65536 ? 65536 : (int)rl.rlim_cur;
-            }
-            for (int i = 3; i < max; i++) {
+            for (int i = 3; i < maxFd; i++) {
                 if (i != tunFd) close(i);
             }
 

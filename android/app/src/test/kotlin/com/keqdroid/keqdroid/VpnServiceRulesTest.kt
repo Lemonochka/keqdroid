@@ -264,14 +264,19 @@ class VpnServiceRulesTest {
     }
 
     @Test
-    fun `when activeNetwork is tun0, Wi-Fi or Ethernet beats an older cellular link in allNetworks order`() {
+    fun `when activeNetwork is tun0, Ethernet beats Wi-Fi and Wi-Fi beats older cellular in allNetworks order`() {
         val candidates = listOf(
             UnderlyingCandidate("tun0", isVpn = true, hasInternet = true, hasDefaultRoute = true, hasAddress = true),
-            UnderlyingCandidate("lte0", isVpn = false, hasInternet = true, hasDefaultRoute = true, hasAddress = true, isWifiOrEthernet = false),
-            UnderlyingCandidate("wifi0", isVpn = false, hasInternet = true, hasDefaultRoute = true, hasAddress = true, isWifiOrEthernet = true),
+            UnderlyingCandidate("lte0", isVpn = false, hasInternet = true, hasDefaultRoute = true, hasAddress = true, transportRank = TRANSPORT_RANK_OTHER),
+            UnderlyingCandidate("wifi0", isVpn = false, hasInternet = true, hasDefaultRoute = true, hasAddress = true, transportRank = TRANSPORT_RANK_WIFI),
         )
         assertEquals("wifi0", pickPhysicalUnderlying(active = "tun0", candidates = candidates))
         assertEquals("lte0", pickPhysicalUnderlying(active = "lte0", candidates = candidates))
+
+        val withEth = candidates + UnderlyingCandidate(
+            "eth0", isVpn = false, hasInternet = true, hasDefaultRoute = true, hasAddress = true, transportRank = TRANSPORT_RANK_ETHERNET,
+        )
+        assertEquals("eth0", pickPhysicalUnderlying(active = "tun0", candidates = withEth))
     }
 
     @Test
@@ -290,29 +295,38 @@ class VpnServiceRulesTest {
     }
 
     @Test
-    fun `background cellular flap while Wi-Fi remains primary does not trigger handover restart`() {
+    fun `background cellular flap while Wi-Fi remains live does not trigger handover, while LTE to Wi-Fi and Wi-Fi to Ethernet do`() {
         assertFalse(
-            shouldHandoverPrimaryNetwork(
-                previousPrimary = "wifi0",
-                nextPrimary = "wifi0",
+            shouldHandoverOnNetworkUp(
+                newRank = TRANSPORT_RANK_OTHER,
+                maxOtherInternetRank = TRANSPORT_RANK_WIFI,
                 hadOtherLive = true,
                 elapsedSinceWatchStartMs = 5_000L,
                 debounceMs = 1_500L,
             ),
         )
         assertTrue(
-            shouldHandoverPrimaryNetwork(
-                previousPrimary = "lte0",
-                nextPrimary = "wifi0",
+            shouldHandoverOnNetworkUp(
+                newRank = TRANSPORT_RANK_WIFI,
+                maxOtherInternetRank = TRANSPORT_RANK_OTHER,
+                hadOtherLive = true,
+                elapsedSinceWatchStartMs = 5_000L,
+                debounceMs = 1_500L,
+            ),
+        )
+        assertTrue(
+            shouldHandoverOnNetworkUp(
+                newRank = TRANSPORT_RANK_ETHERNET,
+                maxOtherInternetRank = TRANSPORT_RANK_WIFI,
                 hadOtherLive = true,
                 elapsedSinceWatchStartMs = 5_000L,
                 debounceMs = 1_500L,
             ),
         )
         assertFalse(
-            shouldHandoverPrimaryNetwork(
-                previousPrimary = "lte0",
-                nextPrimary = "wifi0",
+            shouldHandoverOnNetworkUp(
+                newRank = TRANSPORT_RANK_WIFI,
+                maxOtherInternetRank = TRANSPORT_RANK_OTHER,
                 hadOtherLive = true,
                 elapsedSinceWatchStartMs = 500L,
                 debounceMs = 1_500L,

@@ -1273,6 +1273,10 @@ class MihomoConfigGen {
       } else if (uplinkHasEch) {
         out['ech-opts'] = const {'enable': false};
       }
+    } else {
+      // без TLS xray идёт по HTTP/1.1, а mihomo без явного alpn унаследует h3 основного или включит h2c
+      out['alpn'] = const ['http/1.1'];
+      if (uplinkHasEch) out['ech-opts'] = const {'enable': false};
     }
     final headers = _headers(shape['headers']);
     if (headers != null) {

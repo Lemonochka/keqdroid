@@ -174,12 +174,14 @@ class ClientPipe {
   void Close() {
     std::unique_lock<std::mutex> lock(close_mutex_);
     closing_ = true;
-    if (handle_ != INVALID_HANDLE_VALUE) {
-      HANDLE h = handle_;
+    HANDLE h = handle_;
+    handle_ = INVALID_HANDLE_VALUE;
+    if (h != INVALID_HANDLE_VALUE) {
       ::SetEvent(cancel_event_);
       ::CancelIoEx(h, nullptr);
-      io_cv_.wait(lock, [this] { return active_io_ == 0; });
-      handle_ = INVALID_HANDLE_VALUE;
+    }
+    io_cv_.wait(lock, [this] { return active_io_ == 0; });
+    if (h != INVALID_HANDLE_VALUE) {
       ::CloseHandle(h);
     }
   }
