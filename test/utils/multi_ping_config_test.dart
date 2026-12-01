@@ -758,22 +758,26 @@ rules:
     );
 
     test(
-      'живые xray.exe и mihomo.exe принимают пачки готовых конфигов без ошибок',
+      'живые бинарники xray и mihomo принимают пачки готовых конфигов без ошибок на Windows и Linux',
       () async {
-        final xrayExe = File('assets/bin/windows/xray.exe');
-        final mihomoExe = File('assets/bin/windows/mihomo.exe');
-        if (!Platform.isWindows ||
-            !xrayExe.existsSync() ||
-            !mihomoExe.existsSync()) {
-          return;
-        }
+        final binDir = Platform.isWindows
+            ? 'assets/bin/windows'
+            : (Platform.isLinux ? 'assets/bin/linux' : null);
+        if (binDir == null) return;
+        final xrayExe = File(
+          '$binDir/${Platform.isWindows ? 'xray.exe' : 'xray'}',
+        );
+        final mihomoExe = File(
+          '$binDir/${Platform.isWindows ? 'mihomo.exe' : 'mihomo'}',
+        );
+        if (!xrayExe.existsSync() || !mihomoExe.existsSync()) return;
 
         final dir = Directory.systemTemp.createTempSync('multi_ping_live');
         addTearDown(() {
           if (dir.existsSync()) dir.deleteSync(recursive: true);
         });
         for (final dat in ['geoip.dat', 'geosite.dat']) {
-          final src = File('assets/bin/windows/$dat');
+          final src = File('$binDir/$dat');
           if (src.existsSync()) {
             src.copySync('${dir.path}${Platform.pathSeparator}$dat');
           }

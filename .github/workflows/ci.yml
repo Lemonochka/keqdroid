@@ -17,6 +17,10 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
+      - name: Install Linux desktop headers
+        run: |
+          sudo apt-get update -y
+          sudo apt-get install -y clang cmake ninja-build pkg-config libgtk-3-dev liblzma-dev libayatana-appindicator3-dev
       - uses: subosito/flutter-action@v2
         with:
           flutter-version: ${{ env.FLUTTER_VERSION }}
@@ -24,6 +28,21 @@ jobs:
       - run: flutter pub get
       - run: flutter analyze
       - run: flutter test
+      - run: flutter build linux --debug
+
+  windows-checks:
+    runs-on: windows-2025
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+          channel: stable
+          cache: true
+      - run: flutter pub get
+      - run: flutter test test/platform test/services/windows_tun_service_test.dart test/services/windows_cert_trust_test.dart test/widgets/desktop_screens_overflow_de_test.dart test/widgets/desktop_screens_overflow_fa_test.dart test/utils/live_core_goldens_test.dart test/utils/multi_ping_config_test.dart
+      - run: flutter build windows --debug
 
   # JVM tests of the Android native part (android/app/src/test), no device needed
   android-unit:
