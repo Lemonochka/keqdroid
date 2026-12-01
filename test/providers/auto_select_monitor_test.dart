@@ -906,6 +906,106 @@ void main() {
       expect(rig.active, 'own1');
     });
 
+    test('прямой трафик и новые отказы дозвона при белых списках не срывают '
+        'паузу между неудачными замерами в ежесекундный шторм', () async {
+      final rig = await _rig();
+
+      await rig.stall();
+      expect(rig.backend.measured, unorderedEquals(['own1', 'own2', 'own3']));
+      rig.backend.measured.clear();
+
+      // точка отсчёта счётчика отказов и входящий прямой трафик мимо прокси
+      CoreDialFailures.observe('failed to find an available destination');
+      await rig.second(received: 1000);
+      // на следующей секунде прямой трафик и отказ дозвона идут одновременно
+      for (var i = 0; i < 5; i++) {
+        CoreDialFailures.observe('failed to find an available destination');
+        await rig.second(received: 1000);
+      }
+      expect(rig.backend.measured, isEmpty, reason: 'пауза 15 с не сорвана');
+
+      _wait(const Duration(seconds: 15));
+      CoreDialFailures.observe('failed to find an available destination');
+      await rig.second(received: 1000);
+      expect(rig.backend.measured, isNotEmpty, reason: 'второй раунд по сроку');
+      rig.backend.measured.clear();
+
+      // даже если прямой трафик прошёл раньше отказа, пауза растёт до 30 с
+      await rig.second(received: 1000);
+      await rig.second(received: 1000);
+      _wait(const Duration(seconds: 15));
+      CoreDialFailures.observe('failed to find an available destination');
+      await rig.second(received: 0);
+      expect(rig.backend.measured, isEmpty, reason: 'пауза выросла до 30 с');
+
+      _wait(const Duration(seconds: 15));
+      CoreDialFailures.observe('failed to find an available destination');
+      await rig.second(received: 0);
+      expect(
+        rig.backend.measured,
+        isNotEmpty,
+        reason: 'третий раунд через 30 с',
+      );
+    });
+
+    test('прямой трафик и тишина без отказов дозвона проверяют оживление '
+        'один раз, а дальше держат паузы 30 и 60 с; настоящее оживление и '
+        'ручная смена сервера в мёртвой зоне паузу снимают', () async {
+      final rig = await _rig();
+
+      await rig.stall();
+      expect(rig.backend.measured, unorderedEquals(['own1', 'own2', 'own3']));
+      rig.backend.measured.clear();
+
+      // Первый входящий пакет в мёртвой зоне даёт один шанс проверить оживление
+      await rig.second(received: 0);
+      await rig.second(received: 1000);
+      await rig.stall();
+      expect(rig.backend.measured, unorderedEquals(['own1', 'own2', 'own3']));
+      rig.backend.measured.clear();
+
+      // Серверы не ответили: прямой трафик больше не срывает паузу 30 с на тишине
+      for (var cycle = 0; cycle < 3; cycle++) {
+        await rig.second(received: 0);
+        await rig.second(received: 1000);
+        await rig.stall();
+      }
+      expect(rig.backend.measured, isEmpty, reason: 'пауза 30 с не сорвана');
+
+      // Через 30 с раунд оживляет сервер: когда он потом падает по отказу дозвона, старой паузы уже нет
+      _wait(const Duration(seconds: 30));
+      rig.backend.latency['own1'] = 80;
+      await rig.stall();
+      expect(rig.backend.measured, contains('own1'));
+      rig.backend.measured.clear();
+
+      _wait(const Duration(seconds: 20));
+      rig.backend.latency.clear();
+      CoreDialFailures.observe('failed to find an available destination');
+      await rig.second(received: 1000);
+      CoreDialFailures.observe('failed to find an available destination');
+      await rig.second(received: 0);
+      expect(
+        rig.backend.measured,
+        isNotEmpty,
+        reason: 'после живой работы проверка по отказу идёт сразу',
+      );
+      rig.backend.measured.clear();
+
+      // Ручная смена сервера на лету (как PUT /configs у mihomo) сбрасывает паузу мёртвой зоны
+      rig.backend.latency['own3'] = 60;
+      await rig.container
+          .read(serversProvider.notifier)
+          .setActive(rig.server('own2'));
+      await rig.stall();
+      expect(
+        rig.backend.measured,
+        isNotEmpty,
+        reason: 'новый сервер, выбранный вручную, не ждёт старую паузу',
+      );
+      expect(rig.active, 'own3');
+    });
+
     test('свои молчат, соседняя подписка отвечает: свои отказы пишутся, '
         'переезд к соседу на втором раунде, дом остаётся своим', () async {
       final rig = await _rig(neighbours: true);

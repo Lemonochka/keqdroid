@@ -35,6 +35,14 @@ class _AutoSelectMonitor {
   ({int down, int up})? _counters;
   final _switches = <DateTime>[];
   DateTime? _quietUntil;
+  DateTime? _dialQuietUntil;
+  DateTime? _ignoreRxUntil;
+  DateTime? _wokeTrafficAt;
+  bool _dialFailedInQuiet = false;
+  bool _trafficWakeFailed = false;
+  bool _sawRxWhileDead = false;
+  int _savedDeadRounds = 0;
+  String? _lastTargetServerId;
   bool _busy = false;
 
   Timer? _recheckTimer;
@@ -73,8 +81,39 @@ class _AutoSelectMonitor {
     _probeTimer?.cancel();
     _probeTimer = null;
     _lastHealthCheck = null;
+    _quietUntil = null;
+    _dialQuietUntil = null;
+    _ignoreRxUntil = null;
+    _wokeTrafficAt = null;
+    _dialFailedInQuiet = false;
+    _trafficWakeFailed = false;
+    _sawRxWhileDead = false;
+    _savedDeadRounds = 0;
+    _lastTargetServerId = null;
+    _deadRounds = 0;
+    _networkMark = null;
     _checkedBackups.clear();
     _stopForegroundTimers();
+  }
+
+  void _syncTargetServer(String? id) {
+    if (id == _lastTargetServerId) return;
+    if (_lastTargetServerId != null && id != null) {
+      _seenFailures = null;
+      _silence = const SilenceStreak();
+      _counters = null;
+      _quietUntil = null;
+      _dialQuietUntil = null;
+      _ignoreRxUntil = null;
+      _wokeTrafficAt = null;
+      _dialFailedInQuiet = false;
+      _trafficWakeFailed = false;
+      _sawRxWhileDead = false;
+      _savedDeadRounds = 0;
+      _deadRounds = 0;
+      _networkMark = null;
+    }
+    _lastTargetServerId = id;
   }
 
   void _stopForegroundTimers() {
@@ -82,6 +121,7 @@ class _AutoSelectMonitor {
       _seenFailures = null;
       _silence = const SilenceStreak();
       _counters = null;
+      _dialFailedInQuiet = false;
     }
     _listenTimer?.cancel();
     _listenTimer = null;
@@ -225,14 +265,20 @@ class _AutoSelectMonitor {
   void _rest(int? networkMark) {
     _deadRounds++;
     _networkMark = networkMark;
-    _quietUntil = _now().add(
+    final until = _now().add(
       AutoSelectWatchdog.quietAfterRound(deadRounds: _deadRounds),
     );
+    _quietUntil = until;
+    _dialQuietUntil = until;
+    _dialFailedInQuiet = false;
   }
 
   // паузу мёртвой зоны кончает и новая сеть, а не только таймер
-  Future<bool> _quiet() async {
-    final until = _quietUntil;
+  Future<bool> _quiet() => _stillQuiet(_quietUntil);
+
+  Future<bool> _dialQuiet() => _stillQuiet(_dialQuietUntil);
+
+  Future<bool> _stillQuiet(DateTime? until) async {
     if (until == null || !_now().isBefore(until)) return false;
     final mark = _networkMark;
     if (_deadRounds == 0 || mark == null) return true;
@@ -242,6 +288,12 @@ class _AutoSelectMonitor {
       'Auto select: the network changed, checking right away',
     );
     _quietUntil = null;
+    _dialQuietUntil = null;
+    _wokeTrafficAt = null;
+    _dialFailedInQuiet = false;
+    _trafficWakeFailed = false;
+    _sawRxWhileDead = false;
+    _savedDeadRounds = 0;
     _deadRounds = 0;
     _networkMark = null;
     return false;
@@ -337,12 +389,28 @@ class _AutoSelectMonitor {
     if (!_foreground) return;
     final target = await _target();
     if (target == null) {
+      _syncTargetServer(null);
       _seenFailures = null;
       _silence = const SilenceStreak();
       _counters = null;
       _outage = const SubscriptionOutage();
       _deadRounds = 0;
+      _savedDeadRounds = 0;
+      _dialQuietUntil = null;
+      _ignoreRxUntil = null;
+      _wokeTrafficAt = null;
+      _dialFailedInQuiet = false;
+      _trafficWakeFailed = false;
+      _sawRxWhileDead = false;
       return;
+    }
+    _syncTargetServer(target.server.id);
+    if (_wokeTrafficAt != null &&
+        !_now().isBefore(
+          _wokeTrafficAt!.add(AutoSelectWatchdog.quietAfterCheck),
+        )) {
+      _wokeTrafficAt = null;
+      _savedDeadRounds = 0;
     }
     final quietUntil = _quietUntil;
     final deadZone = _deadRounds > 0;
@@ -351,17 +419,6 @@ class _AutoSelectMonitor {
     }
 
     final second = await _second();
-    // трафик пошёл сам: из мёртвой зоны вышли, и следующую тишину проверяем сразу, а не через две минуты
-    if (deadZone && (second?.received ?? 0) > 0) {
-      _deadRounds = 0;
-      _networkMark = null;
-      _quietUntil = null;
-    }
-    if (await _quiet()) return;
-    if (second != null) {
-      _silence = _silence.next(sent: second.sent, received: second.received);
-    }
-
     final failures = Platform.isAndroid
         ? await VpnNativeBridge.dialFailures()
         : CoreDialFailures.count;
@@ -372,13 +429,37 @@ class _AutoSelectMonitor {
       // первое чтение только точка отсчёта: счётчик копится с запуска процесса
       if (previous != null) newFailures = failures - previous;
     }
+    final rxReady = _ignoreRxUntil == null || !_now().isBefore(_ignoreRxUntil!);
+    final gotRx = rxReady && (second?.received ?? 0) > 0;
+    if (deadZone && gotRx) _sawRxWhileDead = true;
+    if (newFailures > 0) {
+      _dialFailedInQuiet = true;
+    } else if (deadZone &&
+        !_dialFailedInQuiet &&
+        !_trafficWakeFailed &&
+        gotRx) {
+      // один шанс проверить оживление: при белых списках прямой трафик идёт и на мёртвом прокси
+      _savedDeadRounds = _deadRounds;
+      _wokeTrafficAt = _now();
+      _deadRounds = 0;
+      _networkMark = null;
+      _quietUntil = null;
+      _dialQuietUntil = null;
+    }
+    if (second != null) {
+      _silence = _silence.next(sent: second.sent, received: second.received);
+    }
 
-    final stalled = AutoSelectWatchdog.trafficStalled(
-      _silence.silent,
-      desktop: !Platform.isAndroid,
-    );
-    if (!stalled &&
-        !AutoSelectWatchdog.dialFailuresSuggestDeadServer(newFailures)) {
+    final stalled =
+        !(await _quiet()) &&
+        AutoSelectWatchdog.trafficStalled(
+          _silence.silent,
+          desktop: !Platform.isAndroid,
+        );
+    final failed =
+        AutoSelectWatchdog.dialFailuresSuggestDeadServer(newFailures) &&
+        !(await _dialQuiet());
+    if (!stalled && !failed) {
       return;
     }
     if (await _offline()) return;
@@ -400,11 +481,16 @@ class _AutoSelectMonitor {
 
   Future<({int sent, int received})?> _second() async {
     final engine = ref.read(vpnEngineProvider);
+    final ({int down, int up})? counters;
     if (Platform.isAndroid) {
       final now = await engine.getCurrentState();
-      return (sent: now.uploadSpeed ?? 0, received: now.downloadSpeed ?? 0);
+      if (now.totalDownload == null && now.totalUpload == null) {
+        return (sent: now.uploadSpeed ?? 0, received: now.downloadSpeed ?? 0);
+      }
+      counters = (down: now.totalDownload ?? 0, up: now.totalUpload ?? 0);
+    } else {
+      counters = await engine.sessionTrafficCounters();
     }
-    final counters = await engine.sessionTrafficCounters();
     final previous = _counters;
     _counters = counters;
     if (counters == null || previous == null) return null;
@@ -419,7 +505,11 @@ class _AutoSelectMonitor {
 
   Future<void> _probe(int generation) async {
     final target = await _target();
-    if (target == null) return;
+    if (target == null) {
+      _syncTargetServer(null);
+      return;
+    }
+    _syncTargetServer(target.server.id);
     final received = _vpnState?.totalDownload ?? 0;
     final sent = _vpnState?.totalUpload ?? 0;
     // меньше прошлого бывает только у новой сессии, раньше такой сброс будил судью зря
@@ -452,7 +542,13 @@ class _AutoSelectMonitor {
       if (!await _stillCurrent(target, generation)) return;
       final answered = current.results[target.server.id]?.success;
       if (answered != false) {
-        if (answered == true) _checkedBackups.clear();
+        if (answered == true) {
+          _checkedBackups.clear();
+          _deadRounds = 0;
+          _savedDeadRounds = 0;
+          _wokeTrafficAt = null;
+          _trafficWakeFailed = false;
+        }
         return;
       }
     }
@@ -570,6 +666,7 @@ class _AutoSelectMonitor {
       );
       switched = true;
       _switches.add(now);
+      _lastTargetServerId = next.id;
       await ref.read(serversProvider.notifier).setActive(next);
       if (_selectionUnchanged(target, generation, next.id)) {
         await _reconnect();
@@ -585,11 +682,32 @@ class _AutoSelectMonitor {
       _seenFailures = null;
       _silence = const SilenceStreak();
       _counters = null;
+      _ignoreRxUntil = Platform.isAndroid
+          ? _now().add(const Duration(seconds: 2))
+          : null;
       if (switched) _outage = const SubscriptionOutage();
       if (dead) {
+        if (_wokeTrafficAt != null &&
+            _now().isBefore(
+              _wokeTrafficAt!.add(AutoSelectWatchdog.quietAfterCheck),
+            )) {
+          _deadRounds = _savedDeadRounds;
+          _trafficWakeFailed = true;
+        } else if (_sawRxWhileDead) {
+          _trafficWakeFailed = true;
+        }
+        _sawRxWhileDead = false;
+        _wokeTrafficAt = null;
+        _savedDeadRounds = 0;
         _rest((await VpnNativeBridge.physicalNetworks())?.changes);
       } else {
         _deadRounds = 0;
+        _savedDeadRounds = 0;
+        _dialQuietUntil = null;
+        _wokeTrafficAt = null;
+        _dialFailedInQuiet = false;
+        _trafficWakeFailed = false;
+        _sawRxWhileDead = false;
         // подписка под подозрением, а сеть жива: второй раунд нужен скоро, пользователь сидит без связи
         final soon = switched || _outage.suspects(target.subId);
         _quietUntil = _now().add(
@@ -813,6 +931,7 @@ class _AutoSelectMonitor {
       'in a row — returning from ${target.server.displayName}',
     );
     _switches.add(now);
+    _lastTargetServerId = back.id;
     try {
       await ref.read(serversProvider.notifier).setActive(back);
       if (_selectionUnchanged(target, generation, back.id)) {

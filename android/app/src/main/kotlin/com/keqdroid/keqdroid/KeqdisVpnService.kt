@@ -205,8 +205,9 @@ class KeqdisVpnService : VpnService() {
     @Volatile private var activeSocksPort:   Int                  = 2080
 
     @Volatile private var networkCallback: ConnectivityManager.NetworkCallback? = null
-    // список, а не одна сеть: весь вопрос в том, жива ли рядом с новой старая
-    private val liveNetworks = LinkedHashSet<Network>()
+    @Volatile private var routeCallback: ConnectivityManager.NetworkCallback? = null
+    private val networkWatchLock = Any()
+    private val physicalWatch = PhysicalNetworkWatch<Network>()
     @Volatile private var watchStartedAt = 0L
     @Volatile private var handoverJob: Job? = null
 
@@ -703,52 +704,106 @@ class KeqdisVpnService : VpnService() {
     // а netlink с Android 14 закрыт. registerDefaultNetworkCallback в VPN-приложении отдаёт наш же туннель,
     // поэтому NOT_VPN и порядок событий
 
-    private fun startNetworkWatch() {
-        if (networkCallback != null) return
-        val cm = getSystemService(ConnectivityManager::class.java) ?: return
-        val cb = object : ConnectivityManager.NetworkCallback() {
-            override fun onAvailable(network: Network) = onPhysicalNetworkUp(network)
-            override fun onLost(network: Network) = onPhysicalNetworkDown(network)
+    private fun syncPhysicalGlobals() {
+        physicalNetworks = physicalWatch.count
+        networkChanges = physicalWatch.changes
+    }
+
+    private fun onPhysicalRoute(
+        cb: ConnectivityManager.NetworkCallback,
+        network: Network,
+        caps: android.net.NetworkCapabilities?,
+        lp: android.net.LinkProperties,
+    ) {
+        val fallback = synchronized(networkWatchLock) {
+            if (routeCallback !== cb) return
+            val isVpn = caps?.hasTransport(android.net.NetworkCapabilities.TRANSPORT_VPN) == true
+            val hasDefault = lp.routes.any { it.isDefaultRoute }
+            val hasAddress = lp.linkAddresses.isNotEmpty()
+            physicalWatch.onRouteChanged(network, isVpn, hasDefault, hasAddress)
+            syncPhysicalGlobals()
+            physicalWatch.fallbackUnderlying
         }
-        val request = android.net.NetworkRequest.Builder()
-            .addCapability(android.net.NetworkCapabilities.NET_CAPABILITY_INTERNET)
-            .addCapability(android.net.NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
-            .build()
-        watchStartedAt = System.currentTimeMillis()
-        runCatching { cm.registerNetworkCallback(request, cb) }
-            .onSuccess { networkCallback = cb }
-            .onFailure { NativeLog.w("KEQDIS", "network watch: register failed: ${it.message}") }
+        fallback?.let { applyHuaweiUnderlying(it) }
+    }
+
+    private fun startNetworkWatch() {
+        val cm = getSystemService(ConnectivityManager::class.java) ?: return
+        synchronized(networkWatchLock) {
+            if (networkCallback != null || routeCallback != null) return
+            physicalWatch.reset()
+            syncPhysicalGlobals()
+            val cb = object : ConnectivityManager.NetworkCallback() {
+                override fun onAvailable(network: Network) = onPhysicalNetworkUp(this, network)
+                override fun onLost(network: Network) = onPhysicalNetworkDown(this, network)
+            }
+            val request = android.net.NetworkRequest.Builder()
+                .addCapability(android.net.NetworkCapabilities.NET_CAPABILITY_INTERNET)
+                .addCapability(android.net.NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
+                .build()
+            watchStartedAt = System.currentTimeMillis()
+            runCatching { cm.registerNetworkCallback(request, cb) }
+                .onSuccess { networkCallback = cb }
+                .onFailure { NativeLog.w("KEQDIS", "network watch: register failed: ${it.message}") }
+
+            val routeCb = object : ConnectivityManager.NetworkCallback() {
+                override fun onCapabilitiesChanged(network: Network, caps: android.net.NetworkCapabilities) {
+                    val lp = cm.getLinkProperties(network) ?: return
+                    onPhysicalRoute(this, network, caps, lp)
+                }
+
+                override fun onLinkPropertiesChanged(network: Network, lp: android.net.LinkProperties) {
+                    onPhysicalRoute(this, network, cm.getNetworkCapabilities(network), lp)
+                }
+
+                override fun onLost(network: Network) {
+                    synchronized(networkWatchLock) {
+                        if (routeCallback !== this) return
+                        physicalWatch.onNetworkLost(network)
+                        syncPhysicalGlobals()
+                    }
+                }
+            }
+            val routeRequest = android.net.NetworkRequest.Builder()
+                .addCapability(android.net.NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
+                .build()
+            runCatching { cm.registerNetworkCallback(routeRequest, routeCb) }
+                .onSuccess { routeCallback = routeCb }
+                .onFailure { NativeLog.w("KEQDIS", "route watch: register failed: ${it.message}") }
+        }
     }
 
     // отложенный сброс тут не отменяем: сюда приходят и из самого сброса, отмена прервала бы текущую корутину
     private fun stopNetworkWatch() {
-        networkCallback?.let { cb ->
-            runCatching {
-                getSystemService(ConnectivityManager::class.java)?.unregisterNetworkCallback(cb)
+        val cm = getSystemService(ConnectivityManager::class.java)
+        synchronized(networkWatchLock) {
+            networkCallback?.let { cb ->
+                runCatching { cm?.unregisterNetworkCallback(cb) }
             }
+            networkCallback = null
+            routeCallback?.let { cb ->
+                runCatching { cm?.unregisterNetworkCallback(cb) }
+            }
+            routeCallback = null
+            physicalWatch.reset()
+            syncPhysicalGlobals()
+            watchStartedAt = 0L
         }
-        networkCallback = null
-        synchronized(liveNetworks) {
-            liveNetworks.clear()
-            physicalNetworks = -1
-        }
-        watchStartedAt = 0L
         stopHyperOsUnderlyingWatch()
     }
 
     // переезд только когда рядом уже была живая сеть: старая никуда не делась, и её соединения рвать нам
-    private fun onPhysicalNetworkUp(network: Network) {
-        val hadOther = synchronized(liveNetworks) {
-            val other = liveNetworks.any { it != network }
-            liveNetworks.add(network)
-            physicalNetworks = liveNetworks.size
-            networkChanges++
-            other
+    private fun onPhysicalNetworkUp(cb: ConnectivityManager.NetworkCallback, network: Network) {
+        val (hadOther, startedAt) = synchronized(networkWatchLock) {
+            if (networkCallback !== cb) return
+            val other = physicalWatch.onInternetAvailable(network)
+            syncPhysicalGlobals()
+            other to watchStartedAt
         }
         applyHuaweiUnderlying(network)
         if (!hadOther) return
         // регистрация приносит все живые сети пачкой, и на старте они выглядят как переезд
-        if (System.currentTimeMillis() - watchStartedAt < HANDOVER_DEBOUNCE_MS) return
+        if (System.currentTimeMillis() - startedAt < HANDOVER_DEBOUNCE_MS) return
 
         NativeLog.i("KEQDIS", "handover: network $network came up next to a live one")
         handoverJob?.cancel()
@@ -759,12 +814,12 @@ class KeqdisVpnService : VpnService() {
     }
 
     // сокеты ушли вместе с сетью; забываем её, иначе её возвращение не сочтётся переездом
-    private fun onPhysicalNetworkDown(network: Network) {
-        val remaining = synchronized(liveNetworks) {
-            liveNetworks.remove(network)
-            physicalNetworks = liveNetworks.size
-            networkChanges++
-            liveNetworks.lastOrNull()
+    private fun onPhysicalNetworkDown(cb: ConnectivityManager.NetworkCallback, network: Network) {
+        val remaining = synchronized(networkWatchLock) {
+            if (networkCallback !== cb) return
+            val next = physicalWatch.onInternetLost(network)
+            syncPhysicalGlobals()
+            next
         }
         remaining?.let { applyHuaweiUnderlying(it) }
     }

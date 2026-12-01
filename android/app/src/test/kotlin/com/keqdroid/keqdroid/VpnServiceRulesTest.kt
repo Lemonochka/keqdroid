@@ -170,4 +170,48 @@ class VpnServiceRulesTest {
         assertNull(resumeNote(Intent.ACTION_PACKAGE_REPLACED))
         assertNull(resumeNote(null))
     }
+
+    @Test
+    fun `a carrier whitelist that drops INTERNET keeps the physical link visible until the route goes away`() {
+        val watch = PhysicalNetworkWatch<String>()
+        assertEquals(-1, watch.count)
+
+        assertFalse(watch.onInternetAvailable("lte"))
+        watch.onRouteChanged("lte", isVpn = false, hasDefaultRoute = true, hasAddress = true)
+        assertEquals(1, watch.count)
+
+        assertEquals("lte", watch.onInternetLost("lte"))
+        assertEquals("lte", watch.fallbackUnderlying)
+        assertEquals(1, watch.count)
+
+        watch.onNetworkLost("lte")
+        assertNull(watch.fallbackUnderlying)
+        assertEquals(0, watch.count)
+    }
+
+    @Test
+    fun `coming out of a dead zone onto a whitelisted link wakes Auto while IMS and VPN links are ignored`() {
+        val watch = PhysicalNetworkWatch<String>()
+        watch.onInternetAvailable("lte")
+        watch.onInternetLost("lte")
+        watch.onNetworkLost("lte")
+        assertEquals(0, watch.count)
+        val deadMark = watch.changes
+
+        watch.onRouteChanged("ims", isVpn = false, hasDefaultRoute = false, hasAddress = true)
+        watch.onRouteChanged("tun0", isVpn = true, hasDefaultRoute = true, hasAddress = true)
+        assertEquals(0, watch.count)
+        assertEquals(deadMark, watch.changes)
+        assertFalse(watch.onInternetAvailable("wifi0"))
+        watch.onInternetLost("wifi0")
+        watch.onNetworkLost("wifi0")
+
+        watch.onRouteChanged("lte2", isVpn = false, hasDefaultRoute = true, hasAddress = true)
+        assertEquals(1, watch.count)
+        assertTrue(watch.changes > deadMark)
+
+        // поднявшийся рядом с белым списком LTE Wi-Fi обязан запустить переключение сети
+        assertTrue(watch.onInternetAvailable("wifi"))
+        assertEquals("lte2", watch.onInternetLost("wifi"))
+    }
 }

@@ -124,3 +124,78 @@ internal fun notificationBody(
     }
     return if (parts.isEmpty()) connected else parts.joinToString("  ·  ")
 }
+
+// при белых списках прошивка снимает INTERNET с живой сотовой сети, смотрим и маршрут по умолчанию
+internal class PhysicalNetworkWatch<K> {
+    private val internet = LinkedHashSet<K>()
+    private val routed = LinkedHashSet<K>()
+    private val current = LinkedHashSet<K>()
+    private var seenRealLink = false
+
+    var count: Int = -1
+        private set
+
+    var changes: Int = 0
+        private set
+
+    val fallbackUnderlying: K?
+        @Synchronized get() = internet.lastOrNull() ?: routed.lastOrNull()
+
+    @Synchronized
+    fun reset() {
+        internet.clear()
+        routed.clear()
+        current.clear()
+        seenRealLink = false
+        count = -1
+    }
+
+    @Synchronized
+    fun onInternetAvailable(network: K): Boolean {
+        val hadOther = current.any { it != network }
+        internet.add(network)
+        sync()
+        return hadOther
+    }
+
+    @Synchronized
+    fun onInternetLost(network: K): K? {
+        internet.remove(network)
+        sync()
+        return internet.lastOrNull() ?: routed.lastOrNull()
+    }
+
+    @Synchronized
+    fun onRouteChanged(
+        network: K,
+        isVpn: Boolean,
+        hasDefaultRoute: Boolean,
+        hasAddress: Boolean,
+    ) {
+        if (!isVpn && hasDefaultRoute && hasAddress) {
+            routed.add(network)
+        } else {
+            routed.remove(network)
+        }
+        sync()
+    }
+
+    @Synchronized
+    fun onNetworkLost(network: K) {
+        internet.remove(network)
+        routed.remove(network)
+        sync()
+    }
+
+    private fun sync() {
+        val live = LinkedHashSet<K>(internet.size + routed.size)
+        live.addAll(internet)
+        live.addAll(routed)
+        if (live.isNotEmpty()) seenRealLink = true
+        if (!seenRealLink || live == current) return
+        current.clear()
+        current.addAll(live)
+        count = current.size
+        changes++
+    }
+}
