@@ -674,7 +674,10 @@ class _AutoSelectMonitor {
                 toId: nextId,
               ),
       );
-      if (!_selectionUnchanged(target, generation, server.id)) return;
+      if (!_selectionUnchanged(target, generation, server.id)) {
+        await AutoSelectHomeStore.save(previous);
+        return;
+      }
       final next = _eligibleServer(ref.read(serversProvider), nextId);
       if (next == null) {
         await AutoSelectHomeStore.save(previous);
@@ -939,8 +942,12 @@ class _AutoSelectMonitor {
       await AutoSelectHomeStore.save(home);
       return;
     }
-    await AutoSelectHomeStore.save(null);
     if (!_selectionUnchanged(target, generation, target.server.id)) return;
+    await AutoSelectHomeStore.save(null);
+    if (!_selectionUnchanged(target, generation, target.server.id)) {
+      await AutoSelectHomeStore.save(home);
+      return;
+    }
     final back = _eligibleServer(ref.read(serversProvider), home.homeId);
     if (back == null) {
       await AutoSelectHomeStore.save(home.afterCheck(homeAnswered: false));

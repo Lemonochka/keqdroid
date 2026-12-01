@@ -164,6 +164,7 @@ class LiquidWaveSim {
   }
 
   double levelAt(double fraction) {
+    if (!fraction.isFinite) fraction = 0.0;
     final n = _history.length;
     final lag = (fraction - splashAt).abs() / _fillTravel * _historyRate;
     final whole = lag.floor();
@@ -506,6 +507,7 @@ class _LiquidPainter extends CustomPainter {
 
   @override
   void paint(Canvas canvas, Size size) {
+    if (size.width <= 0 || size.height <= 0) return;
     final sim = state.sim;
     final w = size.width;
     final h = size.height - state.widget.overhang;

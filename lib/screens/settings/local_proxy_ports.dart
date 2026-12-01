@@ -56,9 +56,8 @@ class _LocalPortsSectionState extends ConsumerState<_LocalPortsSection> {
     bool valid(int? p) => p != null && p > 0 && p < 65536;
     if (!valid(socks) || !valid(http) || socks == http) return;
     if (socks == settings.localPort && http == settings.httpPort) return;
-    unawaited(
-      notifier.save(settings.copyWith(localPort: socks, httpPort: http)),
-    );
+    final next = settings.copyWith(localPort: socks, httpPort: http);
+    unawaited(Future<void>(() => notifier.save(next)));
   }
 
   // из ref.listen: в build присваивать текст смонтированному TextField нельзя

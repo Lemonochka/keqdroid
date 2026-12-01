@@ -4,6 +4,7 @@ import 'dart:typed_data';
 
 import 'package:crypto/crypto.dart';
 import 'package:ffi/ffi.dart';
+import 'package:flutter/foundation.dart' show visibleForTesting;
 
 import '../core/app_logger.dart';
 
@@ -17,14 +18,29 @@ class WindowsSystemTrust extends HttpOverrides {
             windowsTrustsCertificate(cert.der, host);
 }
 
-final _verdicts = <String, bool>{};
+const _verdictTtl = Duration(hours: 6);
+const _maxCachedVerdicts = 256;
+final _trustedUntil = <String, DateTime>{};
+
+@visibleForTesting
+bool Function(Uint8List der, String host)? debugVerifyWindowsCert;
 
 bool windowsTrustsCertificate(Uint8List der, String host) {
   final key = '$host ${sha256.convert(der)}';
-  final known = _verdicts[key];
-  if (known != null) return known;
-  final trusted = _verify(der, host);
-  _verdicts[key] = trusted;
+  final now = DateTime.now();
+  final until = _trustedUntil[key];
+  if (until != null) {
+    if (now.isBefore(until)) return true;
+    _trustedUntil.remove(key);
+  }
+  final trusted = (debugVerifyWindowsCert ?? _verify)(der, host);
+  // отказ не кэшируем: при старте до подъёма сети Windows не докачает промежуточный УЦ по AIA
+  if (trusted) {
+    if (_trustedUntil.length >= _maxCachedVerdicts) {
+      _trustedUntil.remove(_trustedUntil.keys.first);
+    }
+    _trustedUntil[key] = now.add(_verdictTtl);
+  }
   AppLogger.instance.info(
     trusted
         ? 'TLS $host: Dart could not verify the chain, Windows trusts it'

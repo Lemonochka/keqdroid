@@ -16,7 +16,9 @@ class _DesktopSettingsScreenState
   @override
   void initState() {
     super.initState();
-    unawaited(_syncWithSystem());
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) unawaited(_syncWithSystem());
+    });
   }
 
   Future<void> _save(AppSettings next) async {

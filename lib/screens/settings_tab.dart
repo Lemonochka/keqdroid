@@ -672,6 +672,7 @@ class _UpdateVersionInfoState extends ConsumerState<_UpdateVersionInfo> {
 
       if (info != null) {
         await showUpdateDialog(context, info);
+        if (!mounted) return;
         ref.invalidate(updateInfoProvider);
       } else if (mounted) {
         AppSnack.of(context).showSnackBar(

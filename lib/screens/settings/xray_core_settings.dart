@@ -1549,76 +1549,65 @@ class _DnsServersField extends StatefulWidget {
 
 class _DnsServersFieldState extends State<_DnsServersField> {
   late final TextEditingController _ctrl;
-  late final FocusNode _focus;
-  late String _savedValue;
+  FocusNode? _focus;
 
   @override
   void initState() {
     super.initState();
     _ctrl = TextEditingController(text: widget.initialValue);
-    _savedValue = widget.initialValue;
-    _focus = FocusNode()..addListener(_onFocusChange);
-  }
-
-  void _onFocusChange() {
-    if (!_focus.hasFocus) _flush();
-  }
-
-  void _flush() {
-    final text = _ctrl.text;
-    if (text == _savedValue) return;
-    _savedValue = text;
-    widget.onSave(text);
   }
 
   @override
   void didUpdateWidget(covariant _DnsServersField oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (widget.initialValue != oldWidget.initialValue &&
-        !_focus.hasFocus &&
+        !(_focus?.hasFocus ?? false) &&
         widget.initialValue != _ctrl.text) {
       _ctrl.text = widget.initialValue;
-      _savedValue = widget.initialValue;
     }
   }
 
   @override
   void dispose() {
-    _flush();
-    _focus.removeListener(_onFocusChange);
-    _focus.dispose();
     _ctrl.dispose();
     super.dispose();
   }
 
   @override
   Widget build(BuildContext context) {
-    return TvTextField(
-      builder: (ctx, canRequestFocus) => TextField(
-        controller: _ctrl,
-        focusNode: _focus,
-        canRequestFocus: canRequestFocus,
-        textDirection: technicalInputDirection,
-        maxLines: 4,
-        style: Theme.of(
-          ctx,
-        ).textTheme.bodyMedium?.copyWith(color: AppTheme.text(ctx)),
-        decoration: InputDecoration(
-          labelText: widget.label,
-          hintText: widget.hintText,
-          alignLabelWithHint: true,
-          filled: true,
-          fillColor: AppTheme.bg(ctx).withValues(alpha: 0.55),
-          border: OutlineInputBorder(
-            borderRadius: BorderRadius.circular(ExpressiveShape.medium),
-            borderSide: BorderSide(color: AppTheme.divider(ctx)),
+    return CommitOnBlur(
+      controller: _ctrl,
+      onCommit: widget.onSave,
+      builder: (focus, _) {
+        _focus = focus;
+        return TvTextField(
+          builder: (ctx, canRequestFocus) => TextField(
+            controller: _ctrl,
+            focusNode: focus,
+            canRequestFocus: canRequestFocus,
+            textDirection: technicalInputDirection,
+            maxLines: 4,
+            style: Theme.of(
+              ctx,
+            ).textTheme.bodyMedium?.copyWith(color: AppTheme.text(ctx)),
+            decoration: InputDecoration(
+              labelText: widget.label,
+              hintText: widget.hintText,
+              alignLabelWithHint: true,
+              filled: true,
+              fillColor: AppTheme.bg(ctx).withValues(alpha: 0.55),
+              border: OutlineInputBorder(
+                borderRadius: BorderRadius.circular(ExpressiveShape.medium),
+                borderSide: BorderSide(color: AppTheme.divider(ctx)),
+              ),
+              enabledBorder: OutlineInputBorder(
+                borderRadius: BorderRadius.circular(ExpressiveShape.medium),
+                borderSide: BorderSide(color: AppTheme.divider(ctx)),
+              ),
+            ),
           ),
-          enabledBorder: OutlineInputBorder(
-            borderRadius: BorderRadius.circular(ExpressiveShape.medium),
-            borderSide: BorderSide(color: AppTheme.divider(ctx)),
-          ),
-        ),
-      ),
+        );
+      },
     );
   }
 }

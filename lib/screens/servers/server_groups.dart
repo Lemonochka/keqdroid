@@ -1080,6 +1080,7 @@ class _AutoRowMorphState extends State<_AutoRowMorph>
     final to = _buttonRect(_done, self);
     if (from == null || to == null) return null;
     final width = self.size.width;
+    if (width <= 0) return null;
     final ltr = _ltr;
     double start(Rect r) => ltr ? r.left : width - r.right;
     double end(Rect r) => ltr ? r.right : width - r.left;

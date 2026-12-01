@@ -33,6 +33,7 @@ class VpnStateNotifier extends AsyncNotifier<VpnState> {
   int _pinsRunId = 0;
   // стоп от отмены или отключения: доделываясь поверх нового старта, он выключал прокси и терял новое ядро
   Future<void>? _stopping;
+  Future<void>? _switching;
   // сессия, которую поднял этот connect: смена сервера на mihomo берёт из неё порты, логин и пароль и API
   _LiveSession? _live;
   Completer<void>? _disconnectWaiter;
@@ -519,9 +520,12 @@ class VpnStateNotifier extends AsyncNotifier<VpnState> {
       return;
     }
     final intent = ++_intent;
-    if (previous != null || _stopping != null) {
+    if (previous != null || _stopping != null || _switching != null) {
       // отменённая попытка ещё не вернулась и после своего старта подняла бы прежний сервер поверх нового
       await previous?.catchError((Object _) {});
+      for (var sw = _switching; sw != null; sw = _switching) {
+        await sw;
+      }
       for (var stop = _stopping; stop != null; stop = _stopping) {
         await stop;
       }
@@ -614,13 +618,14 @@ class VpnStateNotifier extends AsyncNotifier<VpnState> {
       } else {
         state = const AsyncData(VpnState(status: VpnStatus.connecting));
       }
-      final built = (await _buildSession(
+      final built = await _buildSession(
         server,
         engine,
         autostartTunFallback: autostartTunFallback,
-      ))!;
+        expectedIntent: _intent,
+      );
       // отменили, пока собирался конфиг: запущенное ядро вернуло бы экран в подключение
-      if (_cancelRequested) {
+      if (built == null || _cancelRequested) {
         state = const AsyncData(VpnState(status: VpnStatus.disconnected));
         return;
       }
@@ -750,6 +755,7 @@ class VpnStateNotifier extends AsyncNotifier<VpnState> {
     VpnEngine engine, {
     _LiveSession? reuse,
     bool autostartTunFallback = false,
+    int? expectedIntent,
   }) async {
     final storage = ref.read(storageProvider);
     final profile = profileForServer(
@@ -884,9 +890,11 @@ class VpnStateNotifier extends AsyncNotifier<VpnState> {
     // настроенный порт может держать сосед, а на Windows диапазоны изымают Hyper-V и WSL,
     // поэтому подбираем рабочий и настройки не переписываем
     LocalPortPlan? portPlan;
+    if (expectedIntent != null && _intent != expectedIntent) return null;
     if (Platform.isWindows || Platform.isLinux || Platform.isMacOS) {
       // на ходу порты держит работающее ядро, и подбор принял бы их за чужие
       final plan = reuse?.ports ?? await LocalPortResolver.resolve(settings);
+      if (expectedIntent != null && _intent != expectedIntent) return null;
       if (reuse == null) {
         for (final change in plan.changes) {
           AppLogger.instance.warn(change.describe());
@@ -901,6 +909,7 @@ class VpnStateNotifier extends AsyncNotifier<VpnState> {
     }
 
     final creds = reuse?.creds ?? await engine.fetchSocksCredentials();
+    if (expectedIntent != null && _intent != expectedIntent) return null;
     // в режиме прокси логин и пароль вписывают руками в чужое приложение, а сессионные устаревали бы при каждом переподключении
     if (Platform.isAndroid &&
         connectionMode == ConnectionMode.proxy &&
@@ -954,6 +963,7 @@ class VpnStateNotifier extends AsyncNotifier<VpnState> {
     );
 
     final mihomoApi = MihomoApiSession();
+    if (expectedIntent != null && _intent != expectedIntent) return null;
     if (mihomoPicked) {
       // external-controller ядро на ходу не перечитывает, поэтому API прежний
       if (reuse == null) await mihomoApi.renew();
@@ -1286,7 +1296,19 @@ class VpnStateNotifier extends AsyncNotifier<VpnState> {
     _serverSwitchInProgress = true;
     ref.read(vpnServerSwitchInProgressProvider.notifier).set(true);
     try {
-      if (status != VpnStatus.connected || !await _switchInPlace()) {
+      final bool switchedInPlace;
+      if (status == VpnStatus.connected) {
+        final inPlace = _switchInPlace(switchIntent);
+        _switching = inPlace.then<void>((_) {}, onError: (Object _) {});
+        try {
+          switchedInPlace = await inPlace;
+        } finally {
+          _switching = null;
+        }
+      } else {
+        switchedInPlace = false;
+      }
+      if (!switchedInPlace) {
         if (_intent != switchIntent) return;
         state = const AsyncData(VpnState(status: VpnStatus.disconnecting));
         await _stopWatched();
@@ -1303,7 +1325,7 @@ class VpnStateNotifier extends AsyncNotifier<VpnState> {
 
   // туннель не снимается, и на время смены трафику некуда уйти мимо него; всё, что задаёт сам туннель
   // и входы, обязано совпасть с работающей сессией, иначе стоп и старт
-  Future<bool> _switchInPlace() async {
+  Future<bool> _switchInPlace(int switchIntent) async {
     final live = _live;
     final server = ref.read(serversProvider).activeServer;
     if (live == null ||
@@ -1313,7 +1335,13 @@ class VpnStateNotifier extends AsyncNotifier<VpnState> {
     }
     final engine = ref.read(vpnEngineProvider);
     try {
-      final built = await _buildSession(server, engine, reuse: live);
+      final built = await _buildSession(
+        server,
+        engine,
+        reuse: live,
+        expectedIntent: switchIntent,
+      );
+      if (_intent != switchIntent || !identical(_live, live)) return false;
       if (built == null || !sameTunnelShell(live.request, built.request)) {
         AppLogger.instance.info(
           'Server switch: the tunnel changes too, reconnecting',
@@ -1321,6 +1349,7 @@ class VpnStateNotifier extends AsyncNotifier<VpnState> {
         return false;
       }
       if (!await engine.reloadMihomoConfig(built.request)) return false;
+      if (_intent != switchIntent || !identical(_live, live)) return false;
       _live = built;
       unawaited(_applyTemplatePins());
       AppLogger.instance.info('Server switched in place, the tunnel stayed up');
