@@ -18,10 +18,46 @@ abstract final class ProxyLink {
 
   static String decodeFragment(String fragment) {
     if (fragment.isEmpty) return '';
+    String decoded;
     try {
-      return Uri.decodeComponent(fragment);
+      decoded = Uri.decodeComponent(fragment);
     } catch (_) {
-      return fragment.replaceAll(RegExp(r'%[0-9A-Fa-f]{2}'), '');
+      decoded = fragment.replaceAll(RegExp(r'%[0-9A-Fa-f]{2}'), '');
+    }
+    final descAt = decoded.toLowerCase().indexOf('?serverdescription=');
+    return descAt >= 0 ? decoded.substring(0, descAt).trimRight() : decoded;
+  }
+
+  // старая форма ss://base64(method:password@host:port)#tag без @ снаружи
+  static String tryNormalizeShadowsocks(String config) {
+    final trimmed = config.trim();
+    if (!trimmed.toLowerCase().startsWith('ss://')) return trimmed;
+    final rest = trimmed.substring('ss://'.length);
+    final hashIdx = rest.indexOf('#');
+    final fragment = hashIdx >= 0 ? rest.substring(hashIdx) : '';
+    final beforeHash = hashIdx >= 0 ? rest.substring(0, hashIdx) : rest;
+    final queryIdx = beforeHash.indexOf('?');
+    final query = queryIdx >= 0 ? beforeHash.substring(queryIdx) : '';
+    final body = (queryIdx >= 0 ? beforeHash.substring(0, queryIdx) : beforeHash)
+        .replaceAll('/', '')
+        .trim();
+    if (body.isEmpty || body.contains('@')) return trimmed;
+    try {
+      final padded = base64.normalize(
+        body.replaceAll('-', '+').replaceAll('_', '/'),
+      );
+      final decoded = utf8.decode(base64.decode(padded)).trim();
+      final at = decoded.lastIndexOf('@');
+      final colon = at > 0 ? decoded.indexOf(':') : -1;
+      if (at <= 0 || colon <= 0 || colon >= at) return trimmed;
+      final creds = base64Url
+          .encode(utf8.encode(decoded.substring(0, at)))
+          .replaceAll('=', '');
+      final hostPort = decoded.substring(at + 1).trim();
+      if (hostPort.isEmpty || !hostPort.contains(':')) return trimmed;
+      return 'ss://$creds@$hostPort$query$fragment';
+    } catch (_) {
+      return trimmed;
     }
   }
 
@@ -124,7 +160,7 @@ abstract final class ProxyLink {
   }
 
   static ({Uri uri, String host, int port})? parseStandardUri(String config) {
-    final trimmed = config.trim();
+    final trimmed = tryNormalizeShadowsocks(config.trim());
     final isHy = isHysteriaScheme(trimmed);
     final normalized = isHy
         ? HysteriaLinkParams.splitPorts(trimmed).$1
@@ -132,7 +168,12 @@ abstract final class ProxyLink {
     try {
       final uri = Uri.parse(normalized);
       final host = uri.host.trim();
-      final port = isHy ? HysteriaLinkParams.port(trimmed) : uri.port;
+      final scheme = uri.scheme.toLowerCase();
+      final port = isHy
+          ? HysteriaLinkParams.port(trimmed)
+          : (!uri.hasPort && (scheme == 'tuic' || scheme == 'anytls'))
+          ? 443
+          : uri.port;
       return (uri: uri, host: host, port: port);
     } catch (_) {
       return null;

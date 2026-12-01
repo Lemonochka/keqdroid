@@ -3,6 +3,8 @@ import 'raw_share_uri.dart';
 class HysteriaLinkParams {
   final String obfsType;
   final String obfsPassword;
+  final int? obfsMinPacketSize;
+  final int? obfsMaxPacketSize;
   final String sni;
   final String alpn;
   final String pinSha256;
@@ -14,6 +16,8 @@ class HysteriaLinkParams {
   const HysteriaLinkParams({
     this.obfsType = '',
     this.obfsPassword = '',
+    this.obfsMinPacketSize,
+    this.obfsMaxPacketSize,
     this.sni = '',
     this.alpn = '',
     this.pinSha256 = '',
@@ -73,10 +77,11 @@ class HysteriaLinkParams {
       userInfo = authority.substring(0, at + 1);
       authority = authority.substring(at + 1);
     }
-    if (authority.contains(']')) return (line, '');
-
+    final closeBracket = authority.indexOf(']');
     final colon = authority.lastIndexOf(':');
-    if (colon < 0) return (line, '');
+    if (colon < 0 || (closeBracket >= 0 && colon < closeBracket)) {
+      return (line, '');
+    }
     final host = authority.substring(0, colon);
     final ports = authority.substring(colon + 1);
     if (!ports.contains(',') && !ports.contains('-')) return (line, '');
@@ -89,6 +94,9 @@ class HysteriaLinkParams {
 
   bool get hasSalamanderObfs =>
       obfsType.toLowerCase() == 'salamander' && obfsPassword.isNotEmpty;
+
+  bool get hasGeckoObfs =>
+      obfsType.toLowerCase() == 'gecko' && obfsPassword.isNotEmpty;
 
   static HysteriaLinkParams fromConfig(String config) {
     try {
@@ -119,6 +127,20 @@ class HysteriaLinkParams {
       return HysteriaLinkParams(
         obfsType: q('obfs'),
         obfsPassword: q('obfs-password', ['obfs_password', 'obfspassword']),
+        obfsMinPacketSize: int.tryParse(
+          q('obfs-min-packet-size', [
+            'obfs_min_packet_size',
+            'minPacketSize',
+            'min_packet_size',
+          ]),
+        ),
+        obfsMaxPacketSize: int.tryParse(
+          q('obfs-max-packet-size', [
+            'obfs_max_packet_size',
+            'maxPacketSize',
+            'max_packet_size',
+          ]),
+        ),
         sni: q('sni', ['host', 'peer']),
         alpn: q('alpn'),
         pinSha256: raw('pinSHA256').isNotEmpty
@@ -137,15 +159,33 @@ class HysteriaLinkParams {
   }
 
   Map<String, dynamic>? buildFinalmask() {
-    if (!hasSalamanderObfs) return null;
-    return {
-      'udp': [
-        {
-          'type': 'salamander',
-          'settings': {'password': obfsPassword},
-        },
-      ],
-    };
+    if (hasSalamanderObfs) {
+      return {
+        'udp': [
+          {
+            'type': 'salamander',
+            'settings': {'password': obfsPassword},
+          },
+        ],
+      };
+    }
+    if (hasGeckoObfs) {
+      // в xray маска gecko включается полем packetSize внутри salamander (transport_finalmask.go)
+      final minSize = obfsMinPacketSize ?? 512;
+      final maxSize = obfsMaxPacketSize ?? 1200;
+      return {
+        'udp': [
+          {
+            'type': 'salamander',
+            'settings': {
+              'password': obfsPassword,
+              'packetSize': '$minSize-$maxSize',
+            },
+          },
+        ],
+      };
+    }
+    return null;
   }
 
   static String? formatBandwidth(String raw) {

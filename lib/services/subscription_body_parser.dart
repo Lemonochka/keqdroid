@@ -9,6 +9,7 @@ import '../utils/custom_xray_config.dart';
 import '../utils/hysteria_uri.dart';
 import '../utils/mieru_uri.dart';
 import '../utils/mihomo_config_gen.dart';
+import '../utils/proxy_link.dart';
 import '../utils/raw_share_uri.dart';
 import '../utils/singbox_outbounds.dart';
 import '../utils/socks_uri.dart';
@@ -1525,7 +1526,7 @@ abstract final class SubscriptionBodyParser {
       final uri = Uri.parse(parsableUri(raw));
       final fragment = uri.fragment.trim();
       if (fragment.isEmpty) return null;
-      return Uri.decodeComponent(fragment).trim();
+      return ProxyLink.decodeFragment(fragment).trim();
     } on Object {
       return null;
     }

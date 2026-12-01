@@ -70,28 +70,49 @@ class SubscriptionProfileHeaders {
       !remindExpiry;
 
   static final _bodyLine = RegExp(
-    r'^#\s*(new-url|new-domain|fallback-url|notification-subs-expire)\s*:?\s*(\S+)\s*$',
+    r'^#\s*(profile-title|profile_title|announce|profile-announce|support-url|profile-support-url|profile-web-page-url|profile-webpage-url|profile-update-interval|update-interval|new-url|new-domain|fallback-url|notification-subs-expire)\s*:?\s*(.+?)\s*$',
     caseSensitive: false,
     multiLine: true,
   );
 
-  // Happ пишет их и в тело строкой #new-url ..., так шлют подписки без своих заголовков; тело сильнее заголовка
+  // Happ и панели без доступа к HTTP-заголовкам пишут метаданные строками #key: ... прямо в тело
   SubscriptionProfileHeaders withBody(String body) {
     final found = <String, String>{};
     final decoded = SubscriptionBodyParser.tryDecodeBase64Flexible(body.trim());
     for (final text in [body, ?decoded]) {
       for (final m in _bodyLine.allMatches(text)) {
-        found.putIfAbsent(m.group(1)!.toLowerCase(), () => m.group(2)!);
+        final key = m.group(1)!.toLowerCase().replaceAll('_', '-');
+        final val = m.group(2)!.trim();
+        if (val.isNotEmpty) found.putIfAbsent(key, () => val);
       }
     }
     if (found.isEmpty) return this;
     final remind = found['notification-subs-expire'];
+    final bodyInterval = int.tryParse(
+      found['profile-update-interval'] ?? found['update-interval'] ?? '',
+    );
     return SubscriptionProfileHeaders(
-      title: title,
-      announce: announce,
-      supportUrl: supportUrl,
-      webPageUrl: webPageUrl,
-      updateIntervalHours: updateIntervalHours,
+      title:
+          SubscriptionService._decodeHeaderText(found['profile-title']) ??
+          title,
+      announce:
+          SubscriptionService._decodeHeaderText(
+            found['announce'] ?? found['profile-announce'],
+          ) ??
+          announce,
+      supportUrl:
+          SubscriptionService._sanitizeUrl(
+            found['support-url'] ?? found['profile-support-url'],
+          ) ??
+          supportUrl,
+      webPageUrl:
+          SubscriptionService._sanitizeUrl(
+            found['profile-web-page-url'] ?? found['profile-webpage-url'],
+          ) ??
+          webPageUrl,
+      updateIntervalHours: (bodyInterval != null && bodyInterval > 0)
+          ? bodyInterval
+          : updateIntervalHours,
       newUrl: SubscriptionService._sanitizeUrl(found['new-url']) ?? newUrl,
       newDomain: found['new-domain'] ?? newDomain,
       fallbackUrl:

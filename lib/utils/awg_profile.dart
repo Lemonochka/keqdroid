@@ -90,18 +90,31 @@ class AwgProfile {
       final eq = line.indexOf('=');
       if (eq < 0) continue;
       final key = line.substring(0, eq).trim();
-      final value = line.substring(eq + 1).trim();
+      final value = _stripInlineComment(line.substring(eq + 1));
       if (key.isEmpty) continue;
 
       if (section == 'interface') {
         final lower = key.toLowerCase();
         if (_uapiNames.containsKey(lower)) {
           awgParams[lower] = value;
+        } else if (lower == 'address' || lower == 'dns') {
+          final prev = interfaceKv[lower];
+          interfaceKv[lower] = prev == null || prev.isEmpty
+              ? value
+              : '$prev, $value';
         } else {
           interfaceKv[lower] = value;
         }
       } else if (section == 'peer' && currentPeer != null) {
-        currentPeer[key.toLowerCase()] = value;
+        final lower = key.toLowerCase();
+        if (lower == 'allowedips') {
+          final prev = currentPeer[lower];
+          currentPeer[lower] = prev == null || prev.isEmpty
+              ? value
+              : '$prev, $value';
+        } else {
+          currentPeer[lower] = value;
+        }
       }
     }
 
@@ -141,6 +154,7 @@ class AwgProfile {
         endpoint: endpoint,
         allowedIps: _splitCsv(p['allowedips']),
         persistentKeepalive: _keepalive(p['persistentkeepalive']),
+        reserved: parseReserved(p['reserved'] ?? interfaceKv['reserved']),
       );
     }).toList();
 
@@ -256,6 +270,41 @@ class AwgProfile {
     return base.replaceFirst(RegExp(r'\.conf$', caseSensitive: false), '');
   }
 
+  static String _stripInlineComment(String raw) {
+    final hash = raw.indexOf('#');
+    final cut = hash >= 0 ? raw.substring(0, hash) : raw;
+    return cut.trim();
+  }
+
+  static List<int>? parseReserved(Object? raw) {
+    if (raw == null) return null;
+    if (raw is List) {
+      final ints = [for (final item in raw) int.tryParse('$item')];
+      if (ints.length == 3 && ints.every((b) => b != null && b >= 0 && b <= 255)) {
+        return [ints[0]!, ints[1]!, ints[2]!];
+      }
+      return null;
+    }
+    final text = raw.toString().trim().replaceAll('[', '').replaceAll(']', '');
+    if (text.isEmpty) return null;
+    if (text.contains(',')) {
+      final parts = text.split(',').map((e) => int.tryParse(e.trim())).toList();
+      if (parts.length == 3 &&
+          parts.every((b) => b != null && b >= 0 && b <= 255)) {
+        return [parts[0]!, parts[1]!, parts[2]!];
+      }
+      return null;
+    }
+    try {
+      final padded = base64.normalize(
+        text.replaceAll('-', '+').replaceAll('_', '/'),
+      );
+      final bytes = base64.decode(padded);
+      if (bytes.length == 3) return [bytes[0], bytes[1], bytes[2]];
+    } catch (_) {}
+    return null;
+  }
+
   static List<String> _splitCsv(String? value) {
     if (value == null) return const [];
     return value
@@ -319,6 +368,7 @@ class AwgPeer {
   final List<String> allowedIps;
 
   final String? persistentKeepalive;
+  final List<int>? reserved;
 
   const AwgPeer({
     required this.publicKey,
@@ -326,5 +376,6 @@ class AwgPeer {
     required this.endpoint,
     required this.allowedIps,
     required this.persistentKeepalive,
+    this.reserved,
   });
 }

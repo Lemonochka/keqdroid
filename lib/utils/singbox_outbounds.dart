@@ -1,5 +1,6 @@
 import 'dart:convert';
 
+import 'awg_profile.dart';
 import 'raw_share_uri.dart';
 import 'ssr_uri.dart';
 import 'vmess_json_link.dart';
@@ -249,6 +250,7 @@ class SingboxOutbounds {
     return _uri('hysteria2', password, server, port, _str(o['tag']), {
       if (security['sni'] != null) 'sni': security['sni']!,
       if (security['alpn'] != null) 'alpn': security['alpn']!,
+      if (security['ech'] != null) 'ech': security['ech']!,
       if (obfsType.isNotEmpty) 'obfs': obfsType,
       if (obfsType.isNotEmpty) 'obfs-password': _str(obfs?['password']),
       if (up > 0) 'up': '$up',
@@ -273,6 +275,7 @@ class SingboxOutbounds {
     return _uri('tuic', userInfo, server, port, _str(o['tag']), {
       if (security['sni'] != null) 'sni': security['sni']!,
       if (security['alpn'] != null) 'alpn': security['alpn']!,
+      if (security['ech'] != null) 'ech': security['ech']!,
       if (congestion.isNotEmpty) 'congestion_control': congestion,
       if (relay.isNotEmpty) 'udp_relay_mode': relay,
       if (disableSni) 'disable_sni': '1',
@@ -514,8 +517,9 @@ class SingboxOutbounds {
           'allowed-ips': _list(p['allowed_ips']).isEmpty
               ? const ['0.0.0.0/0', '::/0']
               : _list(p['allowed_ips']),
-          if ((p['reserved'] ?? o['reserved']) != null)
-            'reserved': p['reserved'] ?? o['reserved'],
+          if (AwgProfile.parseReserved(p['reserved'] ?? o['reserved'])
+              case final List<int> res)
+            'reserved': res,
         },
     ];
     final first = peers.firstOrNull;

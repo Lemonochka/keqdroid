@@ -34,6 +34,8 @@ void main() {
         'ss://MjAyMi1ibGFrZTMtYWVzLTEyOC1nY206QUFBQUFBQUFBQUFBQUFBQUFBQUFBQT09@[2001:db8::1]:8388#SS2022',
     'hysteria2-hopping-pinned':
         'hysteria2://hyPass@hy.example.com:20000-20050,443?sni=hy.example.com&obfs=salamander&obfs-password=obfs1&pinSHA256=sha256/AbCdEf+GhIjKlMnOpQrStUvWxYz0123456789+AbCdE=#Hy2',
+    'hysteria2-ipv6-gecko':
+        'hy2://hyPass@[2001:db8::1]:20000-20050?sni=hy.example.com&obfs=gecko&obfs-password=gpass&obfs-min-packet-size=64&obfs-max-packet-size=1200#Gecko',
   };
 
   test(

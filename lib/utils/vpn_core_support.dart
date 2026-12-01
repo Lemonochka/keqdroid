@@ -103,8 +103,11 @@ Set<VpnBackend> backendsForLink(String link) {
     return const {VpnBackend.mihomo};
   }
 
-  // finalmask (fm, так отдаёт 3X-UI) у mihomo нет, сервер получил бы пакеты не той формы
-  if ((scheme == 'vless' || scheme == 'trojan') && param('fm').isNotEmpty) {
+  // finalmask (fm) и постквантовая подпись REALITY (pqv) у mihomo отсутствуют
+  if (param('fm').isNotEmpty) {
+    return const {VpnBackend.xray};
+  }
+  if ((scheme == 'vless' || scheme == 'trojan') && param('pqv').isNotEmpty) {
     return const {VpnBackend.xray};
   }
 

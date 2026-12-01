@@ -904,7 +904,8 @@ class MihomoConfigGen {
 
   static String _param(Uri uri, String key, [String def = '']) {
     final all = uri.queryParametersAll[key];
-    return (all != null && all.isNotEmpty) ? all.first : def;
+    if (all == null || all.isEmpty) return def;
+    return all.first.isNotEmpty ? all.first : def;
   }
 
   // + не трогаем: панели его не кодируют, а queryParameters делает из него пробел
@@ -1291,7 +1292,7 @@ class MihomoConfigGen {
     String type,
     Map<String, dynamic> protocolFields,
   ) {
-    final uuid = uri.userInfo;
+    final uuid = _decodedUserInfo(uri);
     if (uuid.isEmpty) {
       throw ArgumentError('${type.toUpperCase()} requires UUID in userInfo');
     }
@@ -1488,9 +1489,10 @@ class MihomoConfigGen {
       ? const ['http/1.1']
       : alpn;
 
-  static Map<String, dynamic> _shadowsocks(String link) {
+  static Map<String, dynamic> _shadowsocks(String rawLink) {
     // sip002 и старая форма: ss://base64(method:pass)@host:port и
     // ss://base64(method:pass@host:port).
+    final link = ProxyLink.tryNormalizeShadowsocks(rawLink);
     final withoutScheme = link.substring('ss://'.length).trim();
     final hashIdx = withoutScheme.indexOf('#');
     final beforeHash = hashIdx >= 0
@@ -1529,9 +1531,15 @@ class MihomoConfigGen {
     if (colon < 0) throw ArgumentError('Shadowsocks requires host:port');
 
     final query = queryIdx >= 0 ? beforeHash.substring(queryIdx + 1) : '';
-    final params = query.isEmpty
-        ? const <String, String>{}
-        : Uri.splitQueryString(query);
+    final params = <String, String>{};
+    for (final pair in query.split('&')) {
+      if (pair.isEmpty) continue;
+      final eq = pair.indexOf('=');
+      if (eq < 0) continue;
+      params[_unescaped(pair.substring(0, eq))] = _unescaped(
+        pair.substring(eq + 1),
+      );
+    }
     final plugin = _ssPlugin(params['plugin'] ?? '');
 
     return <String, dynamic>{
@@ -1558,17 +1566,29 @@ class MihomoConfigGen {
       params['uot'] == '1' ||
       params['uot']?.toLowerCase() == 'true';
 
-  // разбор как в converter.go ядра: ; заменяются на &. формат в ссылке есть только у obfs и v2ray-plugin
+  // разбор без замены + на пробел: в path и host у плагина бывает +, а флаг tls стоит отдельным полем
   static Map<String, dynamic>? _ssPlugin(String raw) {
     final value = raw.trim();
     if (!value.contains(';')) return null;
-    final Map<String, String> opts;
-    try {
-      opts = Uri.splitQueryString('pluginName=${value.replaceAll(';', '&')}');
-    } catch (_) {
-      return null;
+    final opts = <String, String>{};
+    var tlsFlag = false;
+    final tokens = value.split(';');
+    final name = _unescaped(tokens.first.trim());
+    for (final token in tokens.skip(1)) {
+      final t = token.trim();
+      if (t.isEmpty) continue;
+      final eq = t.indexOf('=');
+      if (eq < 0) {
+        if (_unescaped(t).trim().toLowerCase() == 'tls') tlsFlag = true;
+        continue;
+      }
+      final k = _unescaped(t.substring(0, eq)).trim();
+      final v = _unescaped(t.substring(eq + 1)).trim();
+      opts[k] = v;
+      if (k.toLowerCase() == 'tls') {
+        tlsFlag = v.toLowerCase() == 'true' || v == '1';
+      }
     }
-    final name = opts['pluginName'] ?? '';
     String pick(String key, [String alias = '']) {
       final direct = opts[key]?.trim() ?? '';
       if (direct.isNotEmpty || alias.isEmpty) return direct;
@@ -1588,7 +1608,7 @@ class MihomoConfigGen {
           'mode': pick('mode', 'obfs'),
           'host': pick('host', 'obfs-host'),
           'path': pick('path'),
-          'tls': value.contains('tls'),
+          'tls': tlsFlag,
         },
       };
     }
@@ -1619,6 +1639,10 @@ class MihomoConfigGen {
       if (sni.isNotEmpty) 'sni': sni,
       if (obfs.isNotEmpty) 'obfs': obfs,
       if (obfs.isNotEmpty) 'obfs-password': obfsPassword,
+      if (obfs.toLowerCase() == 'gecko' && params.obfsMinPacketSize != null)
+        'obfs-min-packet-size': params.obfsMinPacketSize,
+      if (obfs.toLowerCase() == 'gecko' && params.obfsMaxPacketSize != null)
+        'obfs-max-packet-size': params.obfsMaxPacketSize,
     };
     if (params.up.isNotEmpty) out['up'] = params.up;
     if (params.down.isNotEmpty) out['down'] = params.down;
@@ -1643,6 +1667,14 @@ class MihomoConfigGen {
 
   // версии различаются формой userInfo, как в converter.go: uuid:password пятая, один токен четвёртая
 
+  static bool _isTruthyParam(Uri uri, List<String> keys) {
+    for (final k in keys) {
+      final v = _param(uri, k).trim().toLowerCase();
+      if (v == '1' || v == 'true') return true;
+    }
+    return false;
+  }
+
   static Map<String, dynamic> _tuic(String link) {
     final uri = _parse(link);
     final userInfo = uri.userInfo;
@@ -1653,7 +1685,7 @@ class MihomoConfigGen {
       'name': proxyName,
       'type': 'tuic',
       'server': uri.host,
-      'port': uri.port,
+      'port': uri.hasPort ? uri.port : 443,
       'udp': true,
       if (split > 0) ...{
         'uuid': Uri.decodeComponent(userInfo.substring(0, split)),
@@ -1662,15 +1694,41 @@ class MihomoConfigGen {
         'token': Uri.decodeComponent(userInfo),
     };
 
-    final sni = _param(uri, 'sni');
+    final sni = _param(uri, 'sni', _param(uri, 'peer'));
     if (sni.isNotEmpty) out['sni'] = sni;
     final alpn = _alpn(_param(uri, 'alpn'));
     if (alpn != null) out['alpn'] = alpn;
-    final congestion = _param(uri, 'congestion_control');
+    final congestion = _param(
+      uri,
+      'congestion_control',
+      _param(uri, 'congestion-controller'),
+    );
     if (congestion.isNotEmpty) out['congestion-controller'] = congestion;
-    final relay = _param(uri, 'udp_relay_mode');
+    final relay = _param(
+      uri,
+      'udp_relay_mode',
+      _param(uri, 'udp-relay-mode'),
+    );
     if (relay.isNotEmpty) out['udp-relay-mode'] = relay;
-    if (_param(uri, 'disable_sni') == '1') out['disable-sni'] = true;
+    if (_isTruthyParam(uri, const ['disable_sni', 'disable-sni'])) {
+      out['disable-sni'] = true;
+    }
+    if (_isTruthyParam(uri, const [
+      'reduce_rtt',
+      'reduce-rtt',
+      'zero_rtt_handshake',
+    ])) {
+      out['reduce-rtt'] = true;
+    }
+    if (_isTruthyParam(uri, const ['fast_open', 'fast-open'])) {
+      out['fast-open'] = true;
+    }
+    if (_isTruthyParam(uri, const ['udp_over_stream', 'udp-over-stream'])) {
+      out['udp-over-stream'] = true;
+    }
+    final ech = _echOpts(_rawParam(uri, 'ech'));
+    if (ech != null) out['ech-opts'] = ech;
+    _applyCertPinning(out, uri);
     return out;
   }
 
@@ -1684,13 +1742,13 @@ class MihomoConfigGen {
       split > 0 ? userInfo.substring(split + 1) : userInfo,
     );
 
-    final sni = _param(uri, 'sni');
+    final sni = _param(uri, 'sni', _param(uri, 'peer'));
     final fp = _param(uri, 'fp');
     final out = <String, dynamic>{
       'name': proxyName,
       'type': 'anytls',
       'server': uri.host,
-      'port': uri.port,
+      'port': uri.hasPort ? uri.port : 443,
       'password': password,
       'udp': true,
       if (sni.isNotEmpty) 'sni': sni,
@@ -1699,6 +1757,7 @@ class MihomoConfigGen {
     };
     final alpn = _alpn(_param(uri, 'alpn'));
     if (alpn != null) out['alpn'] = alpn;
+    _applyCertPinning(out, uri);
     // hpkp хранит пин сертификата, у ядра поле называется fingerprint
     final hpkpPins = _csv(_rawParam(uri, 'hpkp'));
     if (hpkpPins.length == 1) {
@@ -1779,6 +1838,7 @@ class MihomoConfigGen {
       'allowed-ips': peer.allowedIps.isEmpty
           ? const ['0.0.0.0/0', '::/0']
           : peer.allowedIps,
+      if (peer.reserved != null) 'reserved': peer.reserved,
     };
   }
 

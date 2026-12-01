@@ -99,6 +99,47 @@ void main() {
       expect(await AutoSelectFollowStore.take(), isNull);
     });
 
+    test('у выбранного вручную сервера сменился IP при том же имени: адрес обновлён без разрыва сессии', () async {
+      final picked = _server('a', '198.51.100.10', 'Germany', ping: 80);
+      final storage = await _seed(
+        subs: [_sub('a', auto: false)],
+        servers: [picked, _server('a', '198.51.100.20', 'Finland', ping: 90)],
+        activeId: picked.id,
+      );
+
+      await _update(storage, _sub('a', auto: false), [
+        _vless('198.51.100.11', 'Germany'),
+        _vless('198.51.100.20', 'Finland'),
+      ]);
+
+      expect(storage.getActiveServerId(), picked.id);
+      expect((await _active(storage))?.address, '198.51.100.11');
+      expect(await AutoSelectFollowStore.take(), isNull);
+    });
+
+    test('автовыбор гостит в соседней подписке и у её узла сменился IP: туннель узнаёт об обновлении', () async {
+      final home = _server('a', '198.51.100.10', 'Home');
+      final away = _server('b', '203.0.113.10', 'Away');
+      final storage = await _seed(
+        subs: [_sub('a', auto: true), _sub('b', auto: false)],
+        servers: [home, away],
+        activeId: away.id,
+        home: AutoSelectHome(
+          subscriptionId: 'a',
+          homeId: home.id,
+          pickedId: away.id,
+        ),
+      );
+
+      await _update(storage, _sub('b', auto: false), [
+        _vless('203.0.113.11', 'Away'),
+      ]);
+
+      expect(storage.getActiveServerId(), away.id);
+      expect((await _active(storage))?.address, '203.0.113.11');
+      expect(await AutoSelectFollowStore.take(), away.id);
+    });
+
     test('выбран сервер другой подписки: обновление его не трогает', () async {
       final elsewhere = _server('b', '203.0.113.5', 'Other');
       final storage = await _seed(

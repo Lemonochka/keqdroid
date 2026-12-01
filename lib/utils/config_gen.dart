@@ -435,7 +435,8 @@ class ConfigGeneratorV2 {
   }
 
   static ({Map<String, dynamic> outbound, String address, int port})
-  _buildLinkOutbound(String trimmed, AppSettings settings) {
+  _buildLinkOutbound(String rawTrimmed, AppSettings settings) {
+    final trimmed = ProxyLink.tryNormalizeShadowsocks(rawTrimmed);
     final bool isVmess = trimmed.toLowerCase().startsWith('vmess://');
     final lowerTrimmed = trimmed.toLowerCase();
     final bool isHysteria =
@@ -509,10 +510,12 @@ class ConfigGeneratorV2 {
       }
       // base64 в запросе: queryParameters превращает + в пробел, а панели + не кодируют. fm тоже json с base64
       if (key == 'ech' || key == 'pcs' || key == 'fm' || key == 'pinSHA256') {
-        return _rawQueryParam(uri, key, def);
+        final raw = _rawQueryParam(uri, key, '');
+        return raw.isNotEmpty ? raw : def;
       }
       final val = uri.queryParametersAll[key];
-      return (val != null && val.isNotEmpty) ? val.first : def;
+      if (val == null || val.isEmpty) return def;
+      return val.first.isNotEmpty ? val.first : def;
     }
 
     final networkType = getParam('type', isHysteria ? 'hysteria' : 'tcp');
@@ -1905,7 +1908,7 @@ class ConfigGeneratorV2 {
     int port,
     Map<String, dynamic> streamSettings,
   ) {
-    final uuid = uri.userInfo;
+    final uuid = _decodedUserInfo(uri);
     if (uuid.isEmpty) {
       throw ArgumentError('VLESS requires UUID in userInfo');
     }
@@ -2097,6 +2100,7 @@ class ConfigGeneratorV2 {
     }
 
     final email = getParam('email');
+    final finalmask = _finalmaskFromLink(getParam('fm'));
 
     // uot и UoTVersion у shadowsocks в xray 26 нет, ядро их выбрасывало. UDP внутри TCP умеет только mihomo
     return {
@@ -2110,7 +2114,10 @@ class ConfigGeneratorV2 {
         if (email.isNotEmpty) 'email': email,
         'level': 0,
       },
-      'streamSettings': {'network': 'tcp'},
+      'streamSettings': <String, dynamic>{
+        'network': 'tcp',
+        'finalmask': ?finalmask,
+      },
     };
   }
 
@@ -2192,7 +2199,8 @@ class ConfigGeneratorV2 {
       echConfigList: getParam('ech'),
       pinnedPeerCertSha256: hyParams.pinSha256.isNotEmpty
           ? hyParams.pinSha256
-          : getParam('pinSHA256'),
+          : getParam('pinSHA256', getParam('pcs')),
+      verifyPeerCertByName: getParam('vcn'),
     );
 
     streamSettings['hysteriaSettings'] = <String, dynamic>{
@@ -2211,7 +2219,10 @@ class ConfigGeneratorV2 {
     if (up != null) quicParams['brutalUp'] = up;
     if (down != null) quicParams['brutalDown'] = down;
 
-    final finalmask = hyParams.buildFinalmask() ?? <String, dynamic>{};
+    final finalmask =
+        _finalmaskFromLink(getParam('fm')) ??
+        hyParams.buildFinalmask() ??
+        <String, dynamic>{};
     final mport = getParam('mport', hyParams.mport);
     if (mport.isNotEmpty) {
       finalmask['udp'] = [

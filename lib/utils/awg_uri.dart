@@ -91,9 +91,10 @@ abstract final class AwgUri {
       throw ArgumentError('wg:// link: local_address is required');
     }
 
-    final dns = _list(_first(q, const ['dns', 'dnsservers']));
+    final dns = _csvList(_first(q, const ['dns', 'dnsservers']));
     final mtu = _first(q, const ['mtu']);
     final presharedKey = _first(q, const ['presharedkey', 'psk']);
+    final reserved = _first(q, const ['reserved']);
     // AllowedIPs в ссылках обычно нет, а с пустым списком туннель не пропускает ничего
     final allowedIps = _list(_first(q, const ['allowedips', 'allowedip']));
     // без keepalive WG за NAT замолкает через минуту тишины, 25 пишет в .conf сама Amnezia
@@ -124,6 +125,9 @@ abstract final class AwgUri {
       ..writeln('PublicKey = $publicKey');
     if (presharedKey != null && presharedKey.isNotEmpty) {
       conf.writeln('PresharedKey = $presharedKey');
+    }
+    if (reserved != null && reserved.isNotEmpty) {
+      conf.writeln('Reserved = $reserved');
     }
     conf
       ..writeln(
@@ -189,6 +193,15 @@ abstract final class AwgUri {
       if (value != null && value.isNotEmpty) return value;
     }
     return null;
+  }
+
+  static List<String> _csvList(String? raw) {
+    if (raw == null || raw.isEmpty) return const [];
+    return raw
+        .split(',')
+        .map((e) => e.trim())
+        .where((e) => e.isNotEmpty)
+        .toList();
   }
 
   static List<String> _list(String? raw) {
