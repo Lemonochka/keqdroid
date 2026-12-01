@@ -97,6 +97,7 @@ class MihomoConfigGen {
     List<RouteAppRules> appRoutes = const [],
     OwnerGuard ownerGuard = OwnerGuard.off,
     GeoAssetIndex? geoIndex,
+    bool systemDirectFallback = false,
   }) => const JsonEncoder.withIndent('  ').convert(
     build(
       input,
@@ -117,6 +118,7 @@ class MihomoConfigGen {
       appRoutes: appRoutes,
       ownerGuard: ownerGuard,
       geoIndex: geoIndex,
+      systemDirectFallback: systemDirectFallback,
     ),
   );
 
@@ -140,6 +142,7 @@ class MihomoConfigGen {
     List<RouteAppRules> appRoutes = const [],
     OwnerGuard ownerGuard = OwnerGuard.off,
     GeoAssetIndex? geoIndex,
+    bool systemDirectFallback = false,
   }) {
     // сплит по процессам только на десктопном TUN: на Android его исполняет VpnService
     final processRules = tun != null && !tun.fromFileDescriptor;
@@ -195,6 +198,7 @@ class MihomoConfigGen {
         routeServers: routeServers,
         appRoutes: appRules,
         ownerGuard: guard,
+        systemDirectFallback: systemDirectFallback,
       );
     }
 
@@ -243,6 +247,7 @@ class MihomoConfigGen {
         settings,
         fakeIp: fakeIp,
         tunIpv6: tun?.passesIpv6 ?? false,
+        systemDirectFallback: systemDirectFallback,
       ),
       if (tun != null) 'tun': buildTun(tun),
       if (settings.lanSharing) 'listeners': buildLanListeners(settings),
@@ -328,6 +333,7 @@ class MihomoConfigGen {
     List<RouteServerOutbound> routeServers = const [],
     List<RouteAppRules> appRoutes = const [],
     OwnerGuard ownerGuard = OwnerGuard.off,
+    bool systemDirectFallback = false,
   }) {
     final authorProviders = clash.map['rule-providers'];
     final authorSubRules = clash.map['sub-rules'];
@@ -348,6 +354,7 @@ class MihomoConfigGen {
         settings,
         fakeIp: fakeIp,
         tunIpv6: tun?.passesIpv6 ?? false,
+        systemDirectFallback: systemDirectFallback,
       ),
       ownDns: settings.ignoreProviderDns,
       // правила по процессам раньше авторских: так пользователь решает за свою машину
@@ -667,6 +674,7 @@ class MihomoConfigGen {
     AppSettings settings, {
     bool fakeIp = false,
     bool tunIpv6 = false,
+    bool systemDirectFallback = false,
   }) {
     final core = settings.xrayCore;
     final servers = dnsServers(core);
@@ -683,6 +691,14 @@ class MihomoConfigGen {
               s != 'system' &&
               !s.startsWith('dhcp://'),
         );
+    final directServers = [
+      ...servers,
+      ...directPlainFallback(servers),
+      if (systemDirectFallback &&
+          !core.dnsUseCustom &&
+          !servers.contains('system'))
+        'system',
+    ];
 
     return <String, dynamic>{
       'enable': true,
@@ -699,7 +715,7 @@ class MihomoConfigGen {
       'proxy-server-nameserver': servers,
       'nameserver': servers,
       if (viaTunnel) ...{
-        'direct-nameserver': [...servers, ...directPlainFallback(servers)],
+        'direct-nameserver': directServers,
         // иначе домен со своим резолвером напрямую не открылся бы
         if (policy.isNotEmpty) 'direct-nameserver-follow-policy': true,
       },
@@ -2105,7 +2121,8 @@ class MihomoConfigGen {
   // до рукопожатия, и браузер сразу идёт на IPv4; правило ниже ловит остальное, UDP
   static const closeTunIpv6Key = 'keqdroid-tun-close-ipv6';
 
-  static const closedTunIpv6Rule = 'AND,((IN-TYPE,TUN),(IP-CIDR6,::/0)),REJECT';
+  static const closedTunIpv6Rule =
+      'AND,((IN-TYPE,TUN),(IP-CIDR6,::/0,no-resolve)),REJECT';
 
   static const visionQuicRejectRule =
       'AND,((NETWORK,udp),(DST-PORT,443)),REJECT';
@@ -2346,7 +2363,7 @@ class MihomoConfigGen {
         : rule.endsWith(',$target')
         ? rule.substring(0, rule.length - ',$target'.length)
         : rule;
-    return 'AND,(($condition),(NETWORK,udp),(DST-PORT,443)),REJECT';
+    return 'AND,((NETWORK,udp),(DST-PORT,443),($condition)),REJECT';
   }
 
   static Map<String, dynamic> buildAppRouteProviders(

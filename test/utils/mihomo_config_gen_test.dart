@@ -1068,6 +1068,17 @@ void main() {
           '1.1.1.1',
           '8.8.8.8',
         ]);
+
+        final withSystem = MihomoConfigGen.buildDns(
+          const AppSettings(),
+          systemDirectFallback: true,
+        );
+        expect(withSystem['direct-nameserver'], [
+          ...withSystem['nameserver'] as List,
+          '1.1.1.1',
+          '8.8.8.8',
+          'system',
+        ]);
       });
 
       // Заблокированный у провайдера DoH держал прямое соединение до таймаута
@@ -1535,7 +1546,9 @@ void main() {
       expect(dns['fake-ip-range'], '198.18.0.1/16');
       // Локальные зоны и проверки связности идут мимо подмены, иначе система
       // показывает нет интернета поверх работающего туннеля.
-      expect(dns['fake-ip-filter'], contains('*.lan'));
+      expect(dns['fake-ip-filter'], contains('+.lan'));
+      expect(dns['fake-ip-filter'], contains('+.ntp.org'));
+      expect(dns['fake-ip-filter'], contains('+.mtalk.google.com'));
       expect(dns['fake-ip-filter'], contains('connectivitycheck.gstatic.com'));
     });
 

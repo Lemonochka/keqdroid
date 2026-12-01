@@ -2,6 +2,7 @@ import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:keqdroid/models/app_settings.dart';
+import 'package:keqdroid/models/tun_settings.dart';
 import 'package:keqdroid/tunnel/app_routing_mode.dart';
 import 'package:keqdroid/utils/config_gen.dart';
 import 'package:keqdroid/utils/custom_clash_config.dart';
@@ -104,6 +105,14 @@ void main() {
       await checkXray(
         'chain-session',
         ConfigGeneratorV2.generateConfig(chain, settings),
+      );
+      await checkXray(
+        'fakeip-tun-session',
+        ConfigGeneratorV2.generateConfig(
+          sampleLinks['vless-reality-tcp']!,
+          settings.copyWith(fakeIp: true),
+          nativeTunInbound: true,
+        ),
       );
     },
   );
@@ -208,6 +217,23 @@ rules:
           settings,
           socksPort: 23818,
           resolvedServerIp: '198.51.100.25',
+        ),
+      );
+      await checkMihomo(
+        'fakeip-tun-v6close-session',
+        MihomoConfigGen.generate(
+          sampleLinks['vless-reality-tcp']!,
+          settings.copyWith(fakeIp: true),
+          socksPort: 22828,
+          httpPort: 22829,
+          resolvedServerIp: '198.51.100.25',
+          systemDirectFallback: true,
+          tun: const MihomoTunOptions(
+            device: 'tun-keqdis',
+            stack: TunSettings.stackGvisor,
+            mtu: 9000,
+            ipv6: TunSettings.ipv6Close,
+          ),
         ),
       );
     },

@@ -1060,11 +1060,21 @@ class MainActivity : FlutterFragmentActivity() {
         mainScope.launch {
             val payload = withContext(Dispatchers.IO) {
                 runCatching {
+                    val physicalDns = if (core == EphemeralXrayPing.CORE_MIHOMO) {
+                        KeqdisVpnService.collectPhysicalDnsServers(this@MainActivity)
+                    } else {
+                        emptyList()
+                    }
                     val items = rawItems.mapNotNull { map ->
                         val id = map["id"] as? String ?: return@mapNotNull null
                         val config = map["xrayConfig"] as? String ?: return@mapNotNull null
                         if (config.isBlank()) return@mapNotNull null
-                        EphemeralXrayPing.BatchItem(id, config)
+                        val prepared = if (core == EphemeralXrayPing.CORE_MIHOMO) {
+                            mihomoConfigWithPhysicalDns(config, physicalDns)
+                        } else {
+                            config
+                        }
+                        EphemeralXrayPing.BatchItem(id, prepared)
                     }
                     EphemeralXrayPing.urlTestBatch(
                         nativeLibraryDir = applicationInfo.nativeLibraryDir,
@@ -1133,11 +1143,19 @@ class MainActivity : FlutterFragmentActivity() {
                         if (port <= 0) return@mapNotNull null
                         EphemeralXrayPing.MultiProbe(id, port)
                     }
+                    val preparedConfig = if (core == EphemeralXrayPing.CORE_MIHOMO) {
+                        mihomoConfigWithPhysicalDns(
+                            config,
+                            KeqdisVpnService.collectPhysicalDnsServers(this@MainActivity),
+                        )
+                    } else {
+                        config
+                    }
                     EphemeralXrayPing.urlTestMulti(
                         nativeLibraryDir = applicationInfo.nativeLibraryDir,
                         filesDir = filesDir,
                         assetDir = filesDir.absolutePath,
-                        configJson = config,
+                        configJson = preparedConfig,
                         probes = probes,
                         testUrl = testUrl,
                         timeoutMs = timeoutMs,
@@ -1209,11 +1227,21 @@ class MainActivity : FlutterFragmentActivity() {
         mainScope.launch {
             val payload = withContext(Dispatchers.IO) {
                 runCatching {
+                    val physicalDns = if (core == EphemeralXrayPing.CORE_MIHOMO) {
+                        KeqdisVpnService.collectPhysicalDnsServers(this@MainActivity)
+                    } else {
+                        emptyList()
+                    }
                     val items = rawItems.mapNotNull { map ->
                         val id = map["id"] as? String ?: return@mapNotNull null
                         val config = map["xrayConfig"] as? String ?: return@mapNotNull null
                         if (config.isBlank()) return@mapNotNull null
-                        EphemeralXrayPing.BatchItem(id, config)
+                        val prepared = if (core == EphemeralXrayPing.CORE_MIHOMO) {
+                            mihomoConfigWithPhysicalDns(config, physicalDns)
+                        } else {
+                            config
+                        }
+                        EphemeralXrayPing.BatchItem(id, prepared)
                     }
                     EphemeralXrayPing.speedTestBatch(
                         nativeLibraryDir = applicationInfo.nativeLibraryDir,

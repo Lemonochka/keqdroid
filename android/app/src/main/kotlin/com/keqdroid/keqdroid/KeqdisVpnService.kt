@@ -91,6 +91,25 @@ class KeqdisVpnService : VpnService() {
         // держать в паре с _androidTunDns в Dart
         const val TUN_DNS_ADDRESS = "172.19.0.2"
 
+        internal fun collectPhysicalDnsServers(context: Context): List<String> = runCatching {
+            val cm = context.getSystemService(ConnectivityManager::class.java) ?: return@runCatching emptyList()
+            val ordered = LinkedHashSet<Network>()
+            cm.activeNetwork?.let { ordered.add(it) }
+            @Suppress("DEPRECATION")
+            cm.allNetworks.forEach { ordered.add(it) }
+            val out = LinkedHashSet<String>()
+            for (net in ordered) {
+                val caps = cm.getNetworkCapabilities(net) ?: continue
+                if (!caps.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_INTERNET)) continue
+                if (caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_VPN)) continue
+                val lp = cm.getLinkProperties(net) ?: continue
+                for (dns in lp.dnsServers) {
+                    usablePhysicalDnsServer(dns.hostAddress)?.let { out.add(it) }
+                }
+            }
+            out.toList()
+        }.getOrDefault(emptyList())
+
         const val BROADCAST_ACTION_DISCONNECT = "com.keqdis.vpn.NOTIF_DISCONNECT"
 
         const val BROADCAST_VPN_STATUS_CHANGED = "com.keqdis.vpn.STATUS_CHANGED"
@@ -831,6 +850,7 @@ class KeqdisVpnService : VpnService() {
         if (status != VpnRunStatus.RUNNING) return
 
         if (lastCoreKind == CORE_KIND_MIHOMO) {
+            flushMihomoDnsCache()
             if (closeMihomoConnections()) {
                 NativeLog.i("KEQDIS", "handover: mihomo connections closed via API")
             } else {
@@ -841,6 +861,21 @@ class KeqdisVpnService : VpnService() {
         }
 
         restartCoreAfterHandover()
+    }
+
+    private suspend fun flushMihomoDnsCache(): Boolean = withContext(Dispatchers.IO) {
+        val creds = mihomoApiCredentials() ?: return@withContext false
+        val (port, secret) = creds
+        runCatching {
+            val conn = (URL("http://127.0.0.1:$port/cache/dns/flush").openConnection() as HttpURLConnection)
+                .apply {
+                    requestMethod = "POST"
+                    setRequestProperty("Authorization", "Bearer $secret")
+                    connectTimeout = 1500
+                    readTimeout = 1500
+                }
+            try { conn.responseCode in 200..299 } finally { conn.disconnect() }
+        }.getOrDefault(false)
     }
 
     private suspend fun closeMihomoConnections(): Boolean = withContext(Dispatchers.IO) {
@@ -871,8 +906,9 @@ class KeqdisVpnService : VpnService() {
             NativeLog.w("KEQDIS", "mihomo reload: ${it.message}")
             return@withLock false
         }
-        val raised = mihomoSessionLogLevel(text)
-        if (!withContext(Dispatchers.IO) { putMihomoConfig(port, secret, raised?.config ?: text) }) return@withLock false
+        val withDns = mihomoConfigWithPhysicalDns(text, collectPhysicalDnsServers(this))
+        val raised = mihomoSessionLogLevel(withDns)
+        if (!withContext(Dispatchers.IO) { putMihomoConfig(port, secret, raised?.config ?: withDns) }) return@withLock false
         NativeHelper.setCoreLogLevel(raised?.floor ?: 0)
         // ядро, поднятое заново после смерти или смены сети, и плитка читают конфиг из этого файла
         runCatching { File(path).writeText(text) }
@@ -1285,14 +1321,16 @@ class KeqdisVpnService : VpnService() {
     private fun raiseMihomoLogLevel(config: String): String {
         return try {
             val source = File(config)
-            val raised = mihomoSessionLogLevel(source.readText())
-            if (raised == null) {
+            val original = source.readText()
+            val withDns = mihomoConfigWithPhysicalDns(original, collectPhysicalDnsServers(this))
+            val raised = mihomoSessionLogLevel(withDns)
+            if (raised == null && withDns == original) {
                 NativeHelper.setCoreLogLevel(0)
                 return config
             }
             val run = File(source.parentFile, "mihomo_session_run.yaml")
-            run.writeText(raised.config)
-            NativeHelper.setCoreLogLevel(raised.floor)
+            run.writeText(raised?.config ?: withDns)
+            NativeHelper.setCoreLogLevel(raised?.floor ?: 0)
             run.absolutePath
         } catch (e: Exception) {
             NativeLog.w("KEQDIS", "session log level left as is: ${e.message}")

@@ -140,3 +140,104 @@ internal fun mihomoApiOf(controller: String, secret: String): Pair<Int, String>?
     val port = controller.substringAfterLast(':', "").toIntOrNull() ?: 0
     return if (port <= 0 || secret.isEmpty()) null else port to secret
 }
+
+private val IP_LITERAL_CHARS = Regex("^[0-9a-fA-F:.]+$")
+
+// отсекаем петлю, адрес нашего TUN и пулы Fake IP, чтобы ядро не зациклило резолв на себя
+internal fun usablePhysicalDnsServer(raw: String?): String? {
+    val trimmed = raw?.trim()?.removePrefix("[")?.removeSuffix("]") ?: return null
+    if (trimmed.isEmpty() || '%' in trimmed || !IP_LITERAL_CHARS.matches(trimmed)) return null
+    if (trimmed == "0.0.0.0" || trimmed == "::") return null
+    val addr = runCatching { java.net.InetAddress.getByName(trimmed) }.getOrNull() ?: return null
+    if (addr.isAnyLocalAddress || addr.isLoopbackAddress || addr.isLinkLocalAddress || addr.isMulticastAddress) {
+        return null
+    }
+    val b = addr.address
+    if (b.size == 4) {
+        val b0 = b[0].toInt() and 0xff
+        val b1 = b[1].toInt() and 0xff
+        val b2 = b[2].toInt() and 0xff
+        val b3 = b[3].toInt() and 0xff
+        if (b0 == 0 || b0 == 127 || b0 >= 224) return null
+        if (b0 == 169 && b1 == 254) return null
+        if (b0 == 172 && b1 == 19 && b2 == 0 && b3 in 0..3) return null
+        if (b0 == 198 && (b1 == 18 || b1 == 19)) return null
+        return "$b0.$b1.$b2.$b3"
+    }
+    if (b.size == 16) {
+        val b0 = b[0].toInt() and 0xff
+        val b1 = b[1].toInt() and 0xff
+        val b2 = b[2].toInt() and 0xff
+        val b3 = b[3].toInt() and 0xff
+        val b4 = b[4].toInt() and 0xff
+        val b5 = b[5].toInt() and 0xff
+        val v4Mapped = (0 until 10).all { b[it].toInt() == 0 } &&
+            (b[10].toInt() and 0xff) == 0xff &&
+            (b[11].toInt() and 0xff) == 0xff
+        if (v4Mapped) {
+            val v4 = "${b[12].toInt() and 0xff}.${b[13].toInt() and 0xff}." +
+                "${b[14].toInt() and 0xff}.${b[15].toInt() and 0xff}"
+            return usablePhysicalDnsServer(v4)
+        }
+        if (b0 == 0x20 && b1 == 0x01 && b2 == 0x00 && b3 == 0x02 && b4 == 0x00 && b5 == 0x00) return null
+        if (b0 == 0xfc && b1 == 0x00 && (b2 and 0xc0) == 0) return null
+        return "[${trimmed.lowercase()}]"
+    }
+    return null
+}
+
+// на Android у mihomo нет /etc/resolv.conf, и system уезжает на 114.114.114.114; подставляем живые DNS сети под туннелем
+internal fun mihomoConfigWithPhysicalDns(text: String, physicalDns: List<String>): String {
+    val trimmed = text.trimStart()
+    if (!trimmed.startsWith("{")) return text
+    val root = runCatching { JSONObject(text) }.getOrNull() ?: return text
+    val dns = root.optJSONObject("dns") ?: return text
+    val usable = physicalDns.mapNotNull(::usablePhysicalDnsServer).distinct()
+    var changed = false
+
+    fun rewriteList(arr: org.json.JSONArray, directSuffix: Boolean, appendAll: Boolean): org.json.JSONArray {
+        val current = (0 until arr.length()).map { arr.optString(it) }.filter { it.isNotEmpty() }
+        val hasNonSystem = current.any { it != "system" }
+        val out = LinkedHashSet<String>()
+        for (entry in current) {
+            if (entry == "system") {
+                if (usable.isNotEmpty()) {
+                    for (ip in usable) out.add(if (directSuffix) "$ip#DIRECT" else ip)
+                    changed = true
+                } else if (hasNonSystem) {
+                    changed = true
+                } else {
+                    out.add(entry)
+                }
+            } else {
+                out.add(entry)
+            }
+        }
+        if (appendAll) {
+            for (ip in usable) {
+                val v = if (directSuffix) "$ip#DIRECT" else ip
+                if (out.add(v)) changed = true
+            }
+        }
+        return org.json.JSONArray(out.toList())
+    }
+
+    dns.optJSONArray("nameserver")?.let { dns.put("nameserver", rewriteList(it, directSuffix = true, appendAll = false)) }
+    dns.optJSONArray("proxy-server-nameserver")?.let {
+        dns.put("proxy-server-nameserver", rewriteList(it, directSuffix = false, appendAll = false))
+    }
+    dns.optJSONArray("direct-nameserver")?.let {
+        dns.put("direct-nameserver", rewriteList(it, directSuffix = false, appendAll = true))
+    }
+    dns.optJSONObject("nameserver-policy")?.let { policy ->
+        val keys = policy.keys().asSequence().toList()
+        for (key in keys) {
+            policy.optJSONArray(key)?.let {
+                policy.put(key, rewriteList(it, directSuffix = true, appendAll = false))
+            }
+        }
+    }
+    if (!changed) return text
+    root.put("dns", dns)
+    return yamlSafeJson(root.toString())
+}

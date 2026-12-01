@@ -298,7 +298,7 @@ void main() {
       final rules = (cfg['rules'] as List).cast<String>();
       expect(rules, contains('AND,((NETWORK,udp),(DST-PORT,443)),REJECT'));
       final placedQuicAt = rules.indexOf(
-        'AND,((DOMAIN-SUFFIX,youtube.com),(NETWORK,udp),(DST-PORT,443)),REJECT',
+        'AND,((NETWORK,udp),(DST-PORT,443),(DOMAIN-SUFFIX,youtube.com)),REJECT',
       );
       final placedRuleAt = rules.indexOf(
         'DOMAIN-SUFFIX,youtube.com,${MihomoConfigGen.proxyName}',

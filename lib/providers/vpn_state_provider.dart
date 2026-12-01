@@ -1070,6 +1070,7 @@ class VpnStateNotifier extends AsyncNotifier<VpnState> {
             appRoutes: appRoutes,
             ownerGuard: ownerGuard,
             geoIndex: clashGeoIndex,
+            systemDirectFallback: true,
           )
         : null;
 

@@ -1137,17 +1137,41 @@ class ConfigGeneratorV2 {
   }
 
   // fakedns первым в общем переборе: всё, что разложено по domains, по-прежнему получает настоящий адрес;
-  // исключениям своя запись с skipFallback, иначе она отвечала бы раньше подмены
+  // finalQuery не пускает промах или таймаут на прямых доменах и исключениях в пул подменных IP
   static Map<String, dynamic> _withFakeDns(Map<String, dynamic> dns) {
     final servers = [...((dns['servers'] as List?) ?? const [])];
     bool inFallback(Object? s) =>
         s is String || (s is Map && s['skipFallback'] != true);
     final at = servers.indexWhere(inFallback);
+    final head = servers.take(at < 0 ? servers.length : at).toList();
+    String? domainsKey(Object? s) {
+      if (s is! Map) return null;
+      final domains = s['domains'];
+      return domains is List && domains.isNotEmpty ? jsonEncode(domains) : null;
+    }
+
+    final sealedHead = [
+      for (var i = 0; i < head.length; i++)
+        () {
+          final item = head[i];
+          final key = domainsKey(item);
+          if (item is! Map ||
+              key == null ||
+              item.containsKey('finalQuery') ||
+              head.skip(i + 1).any((later) => domainsKey(later) == key)) {
+            return item;
+          }
+          return <String, dynamic>{
+            ...item.cast<String, dynamic>(),
+            'finalQuery': true,
+          };
+        }(),
+    ];
     final general = at < 0 ? null : servers[at];
     return {
       ...dns,
       'servers': [
-        ...servers.take(at < 0 ? servers.length : at),
+        ...sealedHead,
         if (general != null)
           {
             ...(general is Map
@@ -1155,6 +1179,7 @@ class ConfigGeneratorV2 {
                 : {'address': general}),
             'domains': fakeIpFilterAsRules(),
             'skipFallback': true,
+            'finalQuery': true,
           },
         {'address': 'fakedns'},
         if (at >= 0) ...servers.skip(at),

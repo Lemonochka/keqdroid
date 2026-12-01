@@ -134,4 +134,39 @@ class CoreConfigJsonTest {
         assertNull(tunIpv6Of("""{"tun":{"enable":true,"inet6-address":[]}}""", mihomo = true))
         assertNull(tunIpv6Of("""{"inbounds":[{"protocol":"tun","settings":{"gateway":["172.19.0.1/30"]}}]}""", mihomo = false))
     }
+
+    @Test
+    fun `mihomoConfigWithPhysicalDns replaces Android broken system token and appends direct fallback`() {
+        val raw = """
+            {
+              "dns": {
+                "enable": true,
+                "nameserver": ["system", "https://1.1.1.1/dns-query"],
+                "direct-nameserver": ["https://1.1.1.1/dns-query", "1.1.1.1", "system"],
+                "nameserver-policy": {
+                  "+.corp.example": ["system"]
+                }
+              }
+            }
+        """.trimIndent()
+        val out = mihomoConfigWithPhysicalDns(raw, listOf("83.149.24.2", "[2a02:6b8::feed:0ff]"))
+        assertFalse(out, out.contains("\\/"))
+        val updated = JSONObject(out).getJSONObject("dns")
+
+        val ns = updated.getJSONArray("nameserver")
+        assertEquals(
+            listOf("83.149.24.2#DIRECT", "[2a02:6b8::feed:0ff]#DIRECT", "https://1.1.1.1/dns-query"),
+            (0 until ns.length()).map { ns.getString(it) },
+        )
+        val direct = updated.getJSONArray("direct-nameserver")
+        assertEquals(
+            listOf("https://1.1.1.1/dns-query", "1.1.1.1", "83.149.24.2", "[2a02:6b8::feed:0ff]"),
+            (0 until direct.length()).map { direct.getString(it) },
+        )
+        val policy = updated.getJSONObject("nameserver-policy").getJSONArray("+.corp.example")
+        assertEquals(
+            listOf("83.149.24.2#DIRECT", "[2a02:6b8::feed:0ff]#DIRECT"),
+            (0 until policy.length()).map { policy.getString(it) },
+        )
+    }
 }

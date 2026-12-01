@@ -158,4 +158,19 @@ class CoreConfigTextTest {
         assertNull(mihomoApiOf("127.0.0.1:0", "s3cret"))
         assertNull(mihomoApiOf("127.0.0.1:http", "s3cret"))
     }
+
+    @Test
+    fun `usablePhysicalDnsServer keeps real carrier IPs and drops fake or local ones`() {
+        assertEquals("83.149.24.2", usablePhysicalDnsServer("83.149.24.2"))
+        assertEquals("192.168.1.1", usablePhysicalDnsServer("192.168.1.1"))
+        assertEquals("[2a02:6b8::feed:0ff]", usablePhysicalDnsServer("2a02:6b8::feed:0ff"))
+        assertNull(usablePhysicalDnsServer("127.0.0.1"))
+        assertNull(usablePhysicalDnsServer("172.19.0.2"))
+        assertNull(usablePhysicalDnsServer("198.18.0.1"))
+        assertNull(usablePhysicalDnsServer("198.19.12.34"))
+        assertNull(usablePhysicalDnsServer("2001:2::1"))
+        assertNull(usablePhysicalDnsServer("fc00::1"))
+        assertNull(usablePhysicalDnsServer("fe80::1%wlan0"))
+        assertNull(usablePhysicalDnsServer("::ffff:198.18.0.1"))
+    }
 }

@@ -72,6 +72,17 @@ void main() {
     final exclusions = servers[fakeAt - 1] as Map;
     expect(exclusions['domains'], fakeIpFilterAsRules());
     expect(
+      exclusions['finalQuery'],
+      isTrue,
+      reason: 'таймаут DoH на исключении не должен проваливаться в fakedns',
+    );
+    final directLocal = servers.firstWhere((s) => _address(s) == 'localhost') as Map;
+    expect(
+      directLocal['finalQuery'],
+      isTrue,
+      reason: 'NODATA/NXDOMAIN на прямом домене не должен выдавать подменный IP',
+    );
+    expect(
       servers.skip(fakeAt + 1),
       isNotEmpty,
       reason: 'резолверы после подмены нужны собственным запросам ядра',

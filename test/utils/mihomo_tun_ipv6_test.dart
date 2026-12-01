@@ -74,6 +74,10 @@ void main() {
       final rules = _rules(config);
       expect(rules.last, startsWith('MATCH,'));
       expect(rules[rules.length - 2], MihomoConfigGen.closedTunIpv6Rule);
+      expect(
+        MihomoConfigGen.closedTunIpv6Rule,
+        'AND,((IN-TYPE,TUN),(IP-CIDR6,::/0,no-resolve)),REJECT',
+      );
     });
 
     test('ключ и правило доезжают и до готового конфига Clash', () {

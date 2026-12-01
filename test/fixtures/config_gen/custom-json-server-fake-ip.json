@@ -6,7 +6,8 @@
         "domains": [
           "domain:ru"
         ],
-        "skipFallback": true
+        "skipFallback": true,
+        "finalQuery": true
       },
       {
         "address": "tcp://1.1.1.1:53",
@@ -15,15 +16,34 @@
           "domain:local",
           "domain:localdomain",
           "domain:home.arpa",
+          "domain:arpa",
+          "domain:invalid",
           "full:localhost",
+          "full:router.asus.com",
+          "domain:plex.direct",
           "full:connectivitycheck.gstatic.com",
+          "full:connectivitycheck.android.com",
           "domain:msftconnecttest.com",
           "domain:msftncsi.com",
           "full:captive.apple.com",
+          "full:detectportal.firefox.com",
+          "full:nmcheck.gnome.org",
+          "full:connect.rom.miui.com",
+          "full:connectivitycheck.platform.hicloud.com",
           "regexp:^time\\.[^.]+\\.com$",
-          "domain:ntp.org"
+          "domain:ntp.org",
+          "domain:mtalk.google.com",
+          "regexp:^(?:.+\\.)?stun\\.[^.]+\\.[^.]+$",
+          "regexp:^(?:.+\\.)?stun\\.[^.]+\\.[^.]+\\.[^.]+$",
+          "full:stun.l.google.com",
+          "full:lens.l.google.com",
+          "full:turn.cloudflare.com",
+          "domain:srv.nintendo.net",
+          "domain:stun.playstation.net",
+          "domain:xboxlive.com"
         ],
-        "skipFallback": true
+        "skipFallback": true,
+        "finalQuery": true
       },
       {
         "address": "fakedns"

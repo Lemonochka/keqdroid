@@ -8,19 +8,37 @@ const kFakeIpRange = '198.18.0.0/16';
 // dns.FakeIPv6Pool ядра (RFC 5180), не попадает в fc00::/7 из direct-private
 const kFakeIpv6Range = '2001:2::/48';
 
-// проверки связности ОС: получив немой адрес, система рисует нет интернета поверх рабочего туннеля
+// проверки связности ОС, STUN и FCM: получив немой адрес, система рисует нет интернета, а пуши виснут без снифера на 5228
 const kFakeIpFilter = <String>[
-  '*.lan',
-  '*.local',
-  '*.localdomain',
-  '*.home.arpa',
+  '+.lan',
+  '+.local',
+  '+.localdomain',
+  '+.home.arpa',
+  '+.arpa',
+  '+.invalid',
   'localhost',
+  'router.asus.com',
+  '+.plex.direct',
   'connectivitycheck.gstatic.com',
-  '*.msftconnecttest.com',
-  '*.msftncsi.com',
+  'connectivitycheck.android.com',
+  '+.msftconnecttest.com',
+  '+.msftncsi.com',
   'captive.apple.com',
+  'detectportal.firefox.com',
+  'nmcheck.gnome.org',
+  'connect.rom.miui.com',
+  'connectivitycheck.platform.hicloud.com',
   'time.*.com',
-  '*.ntp.org',
+  '+.ntp.org',
+  '+.mtalk.google.com',
+  '+.stun.*.*',
+  '+.stun.*.*.*',
+  'stun.l.google.com',
+  'lens.l.google.com',
+  'turn.cloudflare.com',
+  '+.srv.nintendo.net',
+  '+.stun.playstation.net',
+  '+.xboxlive.com',
 ];
 
 List<String> fakeIpFilterAsRules() => [
@@ -28,14 +46,21 @@ List<String> fakeIpFilterAsRules() => [
 ];
 
 String _asRule(String pattern) {
-  if (!pattern.contains('*')) return 'full:$pattern';
-  final rest = pattern.substring(2);
-  if (pattern.startsWith('*.') && !rest.contains('*')) return 'domain:$rest';
+  if (!pattern.contains('*') && !pattern.startsWith('+.')) {
+    return 'full:$pattern';
+  }
+  if ((pattern.startsWith('*.') || pattern.startsWith('+.')) &&
+      !pattern.substring(2).contains('*')) {
+    return 'domain:${pattern.substring(2)}';
+  }
+  final deepPrefix = pattern.startsWith('+.');
+  final body = deepPrefix ? pattern.substring(2) : pattern;
   final labels = [
-    for (final label in pattern.split('.'))
+    for (final label in body.split('.'))
       label == '*' ? '[^.]+' : RegExp.escape(label),
   ];
-  return 'regexp:^${labels.join(r'\.')}\$';
+  final prefix = deepPrefix ? r'^(?:.+\.)?' : '^';
+  return 'regexp:$prefix${labels.join(r'\.')}\$';
 }
 
 bool _usableIpv4Bytes(List<int> b) {
