@@ -2,6 +2,8 @@ import 'dart:convert';
 
 import 'package:flutter/foundation.dart' show visibleForTesting;
 
+import '../utils/awg_profile.dart';
+import '../utils/awg_uri.dart';
 import '../utils/custom_clash_config.dart';
 import '../utils/custom_xray_config.dart';
 import '../utils/hysteria_uri.dart';
@@ -1317,7 +1319,7 @@ abstract final class SubscriptionBodyParser {
     // пробел внутри ссылки допустим (имя сервера во fragment), режем по переводам строк.
     // lookbehind по символам схемы: иначе wss://host из html матчился как ss://host
     final matches = RegExp(
-      r'''(?<![A-Za-z0-9+.\-])(?:vless|vmess|trojan|ss|ssr|hysteria2?|hy2|tuic|anytls|mierus|socks5h|socks5|socks)://(?:(?!(?:vless|vmess|trojan|ssr|ss|hysteria2?|hy2|tuic|anytls|mierus|socks5h|socks5|socks)://)[^\r\n<>"'])+''',
+      r'''(?<![A-Za-z0-9+.\-])(?:vless|vmess|trojan|ss|ssr|hysteria2?|hy2|tuic|anytls|mierus|socks5h|socks5|socks|wireguard|wg|awg)://(?:(?!(?:vless|vmess|trojan|ssr|ss|hysteria2?|hy2|tuic|anytls|mierus|socks5h|socks5|socks|wireguard|wg|awg)://)[^\r\n<>"'])+''',
       caseSensitive: false,
     ).allMatches(text);
     final links = <String>[];
@@ -1328,6 +1330,14 @@ abstract final class SubscriptionBodyParser {
           .replaceAll('&amp;', '&')
           .replaceAll('&#38;', '&')
           .replaceAll('\\/', '/');
+      if (AwgUri.looksLikeUri(normalized)) {
+        try {
+          final conf = AwgUri.toConf(normalized);
+          AwgProfile.parse(conf);
+          links.add(conf);
+        } catch (_) {}
+        continue;
+      }
       if (_isValidConfig(normalized)) {
         links.addAll(MieruLink.expand(normalized));
       }

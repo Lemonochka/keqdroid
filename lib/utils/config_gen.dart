@@ -503,7 +503,7 @@ class ConfigGeneratorV2 {
         if (value != null) return value.toString();
       }
       // base64 в запросе: queryParameters превращает + в пробел, а панели + не кодируют. fm тоже json с base64
-      if (key == 'ech' || key == 'pcs' || key == 'fm') {
+      if (key == 'ech' || key == 'pcs' || key == 'fm' || key == 'pinSHA256') {
         return _rawQueryParam(uri, key, def);
       }
       final val = uri.queryParametersAll[key];
@@ -2132,7 +2132,9 @@ class ConfigGeneratorV2 {
       fingerprint: getParam('fp', ''),
       alpnQuery: alpnForTls,
       echConfigList: getParam('ech'),
-      pinnedPeerCertSha256: getParam('pinSHA256', hyParams.pinSha256),
+      pinnedPeerCertSha256: hyParams.pinSha256.isNotEmpty
+          ? hyParams.pinSha256
+          : getParam('pinSHA256'),
     );
 
     streamSettings['hysteriaSettings'] = <String, dynamic>{

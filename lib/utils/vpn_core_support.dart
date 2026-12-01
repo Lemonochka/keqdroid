@@ -1,4 +1,3 @@
-import 'dart:convert';
 import 'dart:io';
 
 import '../tunnel/vpn_backend.dart';
@@ -7,6 +6,7 @@ import 'custom_clash_config.dart';
 import 'custom_xray_config.dart';
 import 'hysteria_uri.dart';
 import 'proxy_chain.dart';
+import 'proxy_link.dart';
 
 enum ServerFormat { link, xrayJson, clashYaml, chain, amneziaWg, unknown }
 
@@ -85,7 +85,7 @@ Set<VpnBackend> backendsForLink(String link) {
 
   if (scheme == 'vmess') return _vmessBackends(trimmed);
 
-  final uri = Uri.tryParse(trimmed);
+  final uri = ProxyLink.parseStandardUri(trimmed)?.uri;
   if (uri == null) return _bothCores;
   String param(String key) =>
       (uri.queryParameters[key] ?? '').trim().toLowerCase();
@@ -112,13 +112,8 @@ Set<VpnBackend> backendsForLink(String link) {
 }
 
 Set<VpnBackend> _vmessBackends(String link) {
-  try {
-    var payload = link.substring('vmess://'.length).trim();
-    payload = payload.replaceAll('-', '+').replaceAll('_', '/');
-    final decoded = jsonDecode(
-      utf8.decode(base64.decode(base64.normalize(payload))),
-    );
-    if (decoded is! Map) return _bothCores;
+  final decoded = ProxyLink.tryDecodeVmessJson(link);
+  if (decoded != null) {
     if ((decoded['fm']?.toString() ?? '').trim().isNotEmpty) {
       return const {VpnBackend.xray};
     }
@@ -128,9 +123,15 @@ Set<VpnBackend> _vmessBackends(String link) {
       // type в json vmess задаёт заголовок маскировки, а не транспорт
       decoded['type']?.toString().trim().toLowerCase() ?? '',
     );
-  } catch (_) {
-    return _bothCores;
   }
+  final aead = ProxyLink.tryParseVmessAead(link);
+  if (aead != null) {
+    String param(String key) =>
+        (aead.uri.queryParameters[key] ?? '').trim().toLowerCase();
+    if (param('fm').isNotEmpty) return const {VpnBackend.xray};
+    return _transportBackends('vmess', param('type'), param('headerType'));
+  }
+  return _bothCores;
 }
 
 // сверено по adapter/outbound/*.go mihomo 1.19.30 и infra/conf xray 26.7.28; если поля под транспорт нет,

@@ -1,5 +1,4 @@
 import 'dart:async';
-import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter/widgets.dart';
@@ -69,6 +68,7 @@ import '../utils/mihomo_api_session.dart';
 import '../utils/mihomo_config_gen.dart';
 import '../utils/owner_guard.dart';
 import '../utils/proxy_chain.dart';
+import '../utils/proxy_link.dart';
 import '../utils/route_servers.dart';
 import '../utils/provider_routing.dart';
 import '../utils/routing_profiles.dart';

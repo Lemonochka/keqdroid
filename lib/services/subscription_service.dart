@@ -18,10 +18,12 @@ import '../services/auto_select_home.dart';
 import '../services/auto_server_select.dart';
 import '../services/storage_service.dart';
 import '../services/subscription_body_parser.dart';
+import '../utils/awg_profile.dart';
 import '../utils/clash_template.dart';
 import '../utils/custom_clash_config.dart';
 import '../utils/custom_xray_config.dart';
 import '../utils/identity_presets.dart';
+import '../utils/mieru_uri.dart';
 import '../utils/protocol_filter.dart';
 import '../utils/provider_routing.dart';
 import '../utils/routing_profiles.dart';
@@ -463,6 +465,21 @@ class SubscriptionService {
           final endpoint = custom.endpoint;
           return 'custom:${custom.remarks.toLowerCase()}'
               '@${endpoint.address.toLowerCase()}:${endpoint.port}';
+        }
+      }
+
+      if (AwgProfile.isAwgConfig(rawConfig)) {
+        final profile = AwgProfile.parse(rawConfig);
+        return 'awg:${profile.peer.publicKey.toLowerCase()}'
+            '@${profile.endpointHost.toLowerCase()}:${profile.endpointPort}';
+      }
+
+      if (MieruLink.looksLikeUri(rawConfig)) {
+        final mieru = MieruLink.tryParse(rawConfig);
+        if (mieru != null) {
+          final p = mieru.port?.toString() ?? mieru.portRange;
+          return 'mierus:${mieru.username.toLowerCase()}:${mieru.password.toLowerCase()}'
+              '@${mieru.host.toLowerCase()}:$p/${mieru.transport.toLowerCase()}';
         }
       }
 

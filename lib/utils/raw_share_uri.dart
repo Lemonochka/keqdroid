@@ -111,7 +111,7 @@ class RawShareUri {
     );
   }
 
-  String takeParam(String key) {
+  String takeParam(String key, {bool keepPlus = false}) {
     String value = '';
     query.removeWhere((t) {
       if (t.key != key) return false;
@@ -119,7 +119,9 @@ class RawShareUri {
         final eq = t.raw.indexOf('=');
         final rawValue = eq >= 0 ? t.raw.substring(eq + 1) : '';
         try {
-          value = Uri.decodeQueryComponent(rawValue);
+          value = keepPlus
+              ? Uri.decodeComponent(rawValue)
+              : Uri.decodeQueryComponent(rawValue);
         } catch (_) {
           value = rawValue;
         }

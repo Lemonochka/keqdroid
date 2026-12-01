@@ -18,6 +18,7 @@ import 'mieru_uri.dart';
 import 'owner_guard.dart';
 import 'process_name_utils.dart';
 import 'proxy_chain.dart';
+import 'proxy_link.dart';
 import 'route_servers.dart';
 import 'routing_entry.dart';
 import 'rule_lists.dart';
@@ -1483,7 +1484,7 @@ class MihomoConfigGen {
     return <String, dynamic>{
       'name': proxyName,
       'type': 'ss',
-      'server': hostPort.substring(0, colon),
+      'server': ProxyLink.unbracketHost(hostPort.substring(0, colon)),
       'port': int.tryParse(hostPort.substring(colon + 1)) ?? 0,
       'cipher': method,
       'password': password,

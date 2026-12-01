@@ -29,7 +29,7 @@ class HysteriaLinkParams {
     if (!trimmed.toLowerCase().startsWith('hysteria://')) return false;
     final Uri uri;
     try {
-      uri = Uri.parse(trimmed);
+      uri = Uri.parse(splitPorts(trimmed).$1);
     } catch (_) {
       return false;
     }

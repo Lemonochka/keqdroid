@@ -1,5 +1,3 @@
-import 'dart:convert';
-
 import 'package:uuid/uuid.dart';
 
 import '../utils/awg_profile.dart';
@@ -7,6 +5,7 @@ import '../utils/custom_clash_config.dart';
 import '../utils/custom_xray_config.dart';
 import '../utils/mieru_uri.dart';
 import '../utils/proxy_chain.dart';
+import '../utils/proxy_link.dart';
 import '../utils/same_server_key.dart';
 import '../utils/socks_uri.dart';
 import '../utils/ssr_uri.dart';
@@ -256,17 +255,11 @@ class ServerItem {
         _ensureVmessMeta();
         if (_cachedDerivedName != null) return _cachedDerivedName!;
       }
-      final uri = Uri.parse(config);
-      String raw;
-      if (uri.fragment.isNotEmpty) {
-        try {
-          raw = Uri.decodeComponent(uri.fragment);
-        } catch (_) {
-          raw = uri.fragment.replaceAll(RegExp(r'%[0-9A-Fa-f]{2}'), '');
-        }
-      } else {
-        raw = uri.host;
-      }
+      final parsed = ProxyLink.parseStandardUri(config);
+      final uri = parsed?.uri ?? Uri.parse(config);
+      final raw = uri.fragment.isNotEmpty
+          ? ProxyLink.decodeFragment(uri.fragment)
+          : uri.host;
       _cachedDerivedName = _sanitizeUtf16(raw.isEmpty ? 'Unknown Server' : raw);
     } catch (_) {
       _cachedDerivedName = 'Unknown Server';
@@ -319,21 +312,20 @@ class ServerItem {
   void _ensureVmessMeta() {
     if (_vmessMetaParsed) return;
     _vmessMetaParsed = true;
-    try {
-      final payload = config
-          .substring('vmess://'.length)
-          .replaceAll(RegExp(r'\s+'), '')
-          .replaceAll('-', '+')
-          .replaceAll('_', '/');
-      final decoded = utf8.decode(base64.decode(base64.normalize(payload)));
-      final json = jsonDecode(decoded);
-      if (json is Map<String, dynamic>) {
-        final ps = (json['ps'] ?? '').toString().trim();
-        if (ps.isNotEmpty) _cachedDerivedName = _sanitizeUtf16(ps);
-        _cachedAddress = (json['add'] ?? '').toString().trim();
-        _cachedPort = int.tryParse((json['port'] ?? '').toString()) ?? 0;
-      }
-    } catch (_) {}
+    final json = ProxyLink.tryDecodeVmessJson(config);
+    if (json != null) {
+      final ps = (json['ps'] ?? '').toString().trim();
+      if (ps.isNotEmpty) _cachedDerivedName = _sanitizeUtf16(ps);
+      _cachedAddress = (json['add'] ?? '').toString().trim();
+      _cachedPort = int.tryParse((json['port'] ?? '').toString()) ?? 0;
+      return;
+    }
+    final aead = ProxyLink.tryParseVmessAead(config);
+    if (aead != null) {
+      if (aead.name.isNotEmpty) _cachedDerivedName = _sanitizeUtf16(aead.name);
+      _cachedAddress = aead.host;
+      _cachedPort = aead.port;
+    }
   }
 
   // готовый JSON/YAML в Map весит под 250 КБ на сервер, поэтому оставляем только поля строки списка
@@ -402,6 +394,8 @@ class ServerItem {
       if (protocol == 'ssr') return SsrLink.tryParse(config)?.host ?? '';
       if (protocol == 'mieru') return MieruLink.tryParse(config)?.host ?? '';
       if (protocol == 'socks') return SocksLink.tryParse(config)?.host ?? '';
+      final parsed = ProxyLink.parseStandardUri(config);
+      if (parsed != null && parsed.host.isNotEmpty) return parsed.host;
       return Uri.parse(
         config.replaceFirst(RegExp(r'^[a-z]+://'), 'https://'),
       ).host;
@@ -435,6 +429,8 @@ class ServerItem {
       if (protocol == 'mieru') return MieruLink.tryParse(config)?.port ?? 0;
       if (protocol == 'ssr') return SsrLink.tryParse(config)?.port ?? 0;
       if (protocol == 'socks') return SocksLink.tryParse(config)?.port ?? 0;
+      final parsed = ProxyLink.parseStandardUri(config);
+      if (parsed != null) return parsed.port;
       return Uri.parse(
         config.replaceFirst(RegExp(r'^[a-z]+://'), 'https://'),
       ).port;

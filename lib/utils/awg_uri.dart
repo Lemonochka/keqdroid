@@ -1,5 +1,7 @@
 library;
 
+import 'proxy_link.dart';
+
 abstract final class AwgUri {
   static const _schemes = ['wg://', 'wireguard://', 'awg://'];
 
@@ -99,7 +101,7 @@ abstract final class AwgUri {
         _first(q, const ['persistentkeepalive', 'keepalive']) ?? '25';
 
     final conf = StringBuffer();
-    final name = uri.fragment.trim();
+    final name = ProxyLink.decodeFragment(uri.fragment).trim();
     if (name.isNotEmpty) {
       conf.writeln('# ${name.replaceAll(RegExp(r'\s+'), ' ')}');
     }

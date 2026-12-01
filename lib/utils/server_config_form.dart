@@ -1,6 +1,7 @@
 import 'dart:convert';
 
 import 'custom_clash_config.dart';
+import 'hysteria_uri.dart';
 import 'raw_share_uri.dart';
 import 'server_field_rules.dart';
 
@@ -94,13 +95,23 @@ class ServerConfigForm {
       return _initVmess(config);
     }
 
-    final uri = RawShareUri.parse(config);
+    var parseTarget = config;
+    var hoppingPorts = '';
+    if (protocol == 'hysteria') {
+      final split = HysteriaLinkParams.splitPorts(config);
+      parseTarget = split.$1;
+      hoppingPorts = split.$2;
+    }
+    final uri = RawShareUri.parse(parseTarget);
     if (uri == null) return 'unparsable uri';
 
     _protocol = protocol;
     _uri = uri;
     _ctrl('address', uri.host);
-    _ctrl('port', uri.port);
+    _ctrl(
+      'port',
+      protocol == 'hysteria' && uri.port.isEmpty ? '443' : uri.port,
+    );
 
     switch (protocol) {
       case 'vless':
@@ -160,14 +171,14 @@ class ServerConfigForm {
       _ctrl('sni', uri.takeParam('sni'));
       _drop['fp'] = uri.takeParam('fp');
       _ctrl('alpn', uri.takeParam('alpn'));
-      _ctrl('ech', uri.takeParam('ech'));
+      _ctrl('ech', uri.takeParam('ech', keepPlus: true));
       _toggle['insecure'] = _takeInsecure(uri);
-      _ctrl('pcs', uri.takeParam('pcs'));
+      _ctrl('pcs', uri.takeParam('pcs', keepPlus: true));
       _ctrl('vcn', uri.takeParam('vcn'));
-      _ctrl('pbk', uri.takeParam('pbk'));
+      _ctrl('pbk', uri.takeParam('pbk', keepPlus: true));
       _ctrl('sid', uri.takeParam('sid'));
       _ctrl('spx', uri.takeParam('spx'));
-      _ctrl('pqv', uri.takeParam('pqv'));
+      _ctrl('pqv', uri.takeParam('pqv', keepPlus: true));
       final type = uri.takeParam('type');
       _drop['type'] = type.isEmpty ? 'tcp' : type;
       _ctrl('path', uri.takeParam('path'));
@@ -191,15 +202,16 @@ class ServerConfigForm {
       _ctrl('sni', uri.takeParam('sni'));
       _drop['fp'] = uri.takeParam('fp');
       _ctrl('alpn', uri.takeParam('alpn'));
-      _ctrl('ech', uri.takeParam('ech'));
+      _ctrl('ech', uri.takeParam('ech', keepPlus: true));
       _toggle['insecure'] = _takeInsecure(uri);
       _drop['obfs'] = uri.takeParam('obfs');
       _ctrl('obfs-password', uri.takeParam('obfs-password'));
       _ctrl('up', uri.takeParam('up'));
       _ctrl('down', uri.takeParam('down'));
-      _ctrl('mport', uri.takeParam('mport'));
+      final mport = uri.takeParam('mport');
+      _ctrl('mport', mport.isNotEmpty ? mport : hoppingPorts);
       _ctrl('hop-interval', uri.takeParam('hop-interval'));
-      _ctrl('pinSHA256', uri.takeParam('pinSHA256'));
+      _ctrl('pinSHA256', uri.takeParam('pinSHA256', keepPlus: true));
     }
 
     return null;

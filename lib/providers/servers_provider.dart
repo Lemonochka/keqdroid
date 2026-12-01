@@ -415,41 +415,34 @@ class ServersNotifier extends Notifier<ServersState> {
     }
 
     if (lower.startsWith('vmess://')) {
-      final payload = rawConfig.substring('vmess://'.length).trim();
-      try {
-        final decoded = utf8.decode(base64.decode(base64.normalize(payload)));
-        final json = jsonDecode(decoded);
-        if (json is! Map<String, dynamic>) return 'Invalid vmess config';
+      final json = ProxyLink.tryDecodeVmessJson(rawConfig);
+      if (json != null) {
         final host = (json['add'] ?? '').toString().trim();
         final port = int.tryParse((json['port'] ?? '').toString()) ?? 0;
         if (host.isEmpty || port <= 0) {
           return 'Invalid vmess config: host or port missing';
         }
-      } catch (_) {
-        return 'Invalid vmess config';
+        return null;
       }
-      return null;
+      if (ProxyLink.tryParseVmessAead(rawConfig) != null) return null;
+      return 'Invalid vmess config';
     }
 
-    try {
-      final uri = Uri.parse(rawConfig);
-      if (uri.host.isEmpty || uri.port <= 0) {
-        return 'Invalid server config: host or port missing';
+    final parsed = ProxyLink.parseStandardUri(rawConfig);
+    if (parsed == null) return 'Invalid server config';
+    if (parsed.host.isEmpty || parsed.port <= 0) {
+      return 'Invalid server config: host or port missing';
+    }
+    if (ProxyLink.isHysteriaScheme(rawConfig)) {
+      final uri = parsed.uri;
+      final qp = uri.queryParameters;
+      final auth = (qp['auth'] ?? qp['password'] ?? '').trim();
+      final fromUser = uri.userInfo.trim().isNotEmpty
+          ? Uri.decodeComponent(uri.userInfo).trim()
+          : '';
+      if (auth.isEmpty && fromUser.isEmpty) {
+        return 'Invalid hysteria config: add auth (query auth= / password= or userInfo before @)';
       }
-      if (lower.startsWith('hysteria://') ||
-          lower.startsWith('hysteria2://') ||
-          lower.startsWith('hy2://')) {
-        final qp = uri.queryParameters;
-        final auth = (qp['auth'] ?? qp['password'] ?? '').trim();
-        final fromUser = uri.userInfo.trim().isNotEmpty
-            ? Uri.decodeComponent(uri.userInfo).trim()
-            : '';
-        if (auth.isEmpty && fromUser.isEmpty) {
-          return 'Invalid hysteria config: add auth (query auth= / password= or userInfo before @)';
-        }
-      }
-    } catch (_) {
-      return 'Invalid server config';
     }
     return null;
   }
