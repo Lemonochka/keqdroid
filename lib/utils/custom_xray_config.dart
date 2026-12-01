@@ -1,9 +1,11 @@
 import 'dart:convert';
+import 'dart:io' show InternetAddress;
 
 import 'core_config_guard.dart';
 import 'deprecated_xray_fields.dart';
 import 'geo_asset_index.dart';
 import 'geo_rule_sanitizer.dart';
+import 'proxy_link.dart';
 import 'removed_tls_fields.dart';
 
 class CustomXrayConfig {
@@ -165,7 +167,10 @@ class CustomXrayConfig {
 
   // в маршрут идёт главный выход и те, через которые он ходит сам, под тегами tag, tag-1...
   // теги автора совпали бы с тегами сессии. null, если dialerProxy ведёт мимо его выходов
-  List<Map<String, dynamic>>? routeOutbounds(String tag) {
+  List<Map<String, dynamic>>? routeOutbounds(
+    String tag, {
+    String? domainStrategy,
+  }) {
     final primary = primaryOutbound;
     if (primary == null) return null;
     final byTag = <String, Map<String, dynamic>>{
@@ -197,6 +202,8 @@ class CustomXrayConfig {
       final dialer = _dialerProxyOf(copy);
       if (sockopt is Map && dialer != null) {
         sockopt['dialerProxy'] = tags[dialer];
+      } else if (domainStrategy != null) {
+        _ensureOutboundDomainStrategy(copy, domainStrategy);
       }
       out.add(copy);
     }
@@ -219,6 +226,36 @@ class CustomXrayConfig {
     }
     CoreConfigGuard.stripXrayDeniedKeys(out);
     return out;
+  }
+
+  // без domainStrategy на доменном прокси-аутбаунде xray обходит dns.hosts и зовёт системный dialer (dialer.go)
+  static void _ensureOutboundDomainStrategy(
+    Map<String, dynamic> outbound,
+    String domainStrategy,
+  ) {
+    final protocol = outbound['protocol']?.toString().toLowerCase() ?? '';
+    if (_localOutboundProtocols.contains(protocol)) return;
+    if (_dialerProxyOf(outbound) != null) return;
+    final hasDomain = _allEndpointsOf(outbound).any((ep) {
+      final host = ProxyLink.unbracketHost(ep.address.trim());
+      return host.isNotEmpty && InternetAddress.tryParse(host) == null;
+    });
+    if (!hasDomain) return;
+    final stream = _asStringMap(
+      outbound['streamSettings'] is Map
+          ? outbound['streamSettings'] as Map
+          : const <String, dynamic>{},
+    );
+    final sockopt = _asStringMap(
+      stream['sockopt'] is Map
+          ? stream['sockopt'] as Map
+          : const <String, dynamic>{},
+    );
+    if ((sockopt['domainStrategy']?.toString().trim() ?? '').isEmpty) {
+      sockopt['domainStrategy'] = domainStrategy;
+      stream['sockopt'] = sockopt;
+      outbound['streamSettings'] = stream;
+    }
   }
 
   static void _ensurePrimaryTag(List<Object?> outbounds) {
@@ -637,6 +674,7 @@ class CustomXrayConfig {
     List<Map<String, dynamic>> prependRules = const [],
     List<Map<String, dynamic>> appendRules = const [],
     GeoAssetIndex? geoIndex,
+    String? domainStrategy,
   }) {
     final out = <String, dynamic>{};
     for (final entry in _deepCopy(json).entries) {
@@ -665,7 +703,15 @@ class CustomXrayConfig {
     if (out['outbounds'] is List) {
       final cleaned = <Object?>[
         for (final outbound in out['outbounds'] as List)
-          outbound is Map ? _withoutReverse(_asStringMap(outbound)) : outbound,
+          outbound is Map
+              ? (() {
+                  final o = _withoutReverse(_asStringMap(outbound));
+                  if (domainStrategy != null) {
+                    _ensureOutboundDomainStrategy(o, domainStrategy);
+                  }
+                  return o;
+                })()
+              : outbound,
       ];
       _ensurePrimaryTag(cleaned);
       out['outbounds'] = cleaned;
@@ -708,9 +754,15 @@ class CustomXrayConfig {
     required List<Map<String, dynamic>> inbounds,
     required List<Map<String, dynamic>> rules,
     Map<String, dynamic>? dns,
+    String domainStrategy = 'UseIPv4',
   }) {
     final outbounds = [
-      for (final o in _outboundsOf(_deepCopy(json))) _withoutReverse(o),
+      for (final o in _outboundsOf(_deepCopy(json)))
+        (() {
+          final cleaned = _withoutReverse(o);
+          _ensureOutboundDomainStrategy(cleaned, domainStrategy);
+          return cleaned;
+        })(),
     ];
     // без tag на главном выходе правило на primaryOutboundTag не найдёт аутбаунд ни в одиночном замере, ни в пачке
     _ensurePrimaryTag(outbounds);

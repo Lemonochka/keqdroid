@@ -207,6 +207,89 @@ void main() {
         expect(saved[1].autoSkip, isTrue);
       },
     );
+
+    test(
+      '7. sha256/<base64> и дефисный hex в pinSHA256 и pcs приводятся к 64-символьному hex для Xray и Mihomo',
+      () {
+        const expectedHex =
+            '6161616161616161616161616161616161616161616161616161616161616161';
+        const b64Pin = 'sha256/YWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWE=';
+        const dashPin =
+            '61-61-61-61-61-61-61-61-61-61-61-61-61-61-61-61-'
+            '61-61-61-61-61-61-61-61-61-61-61-61-61-61-61-61';
+
+        for (final pin in [b64Pin, dashPin]) {
+          final hyLink =
+              'hysteria2://pass@hy.example.com:443?sni=hy.example.com&pinSHA256=$pin#Hy';
+          final xrayCfg =
+              jsonDecode(
+                    ConfigGeneratorV2.generateConfig(
+                      hyLink,
+                      const AppSettings(),
+                    ),
+                  )
+                  as Map<String, dynamic>;
+          final tls =
+              (((xrayCfg['outbounds'] as List).first as Map)['streamSettings']
+                      as Map)['tlsSettings']
+                  as Map;
+          expect(tls['pinnedPeerCertSha256'], expectedHex);
+
+          final mihomoProxy = MihomoConfigGen.buildProxies(hyLink).first;
+          expect(mihomoProxy['fingerprint'], expectedHex);
+        }
+
+        // несколько пинов через запятую не роняют mihomo (у него поле принимает ровно один отпечаток)
+        const multiHy =
+            'hysteria2://pass@hy.example.com:443?sni=hy.example.com&pinSHA256=$b64Pin,$dashPin#Hy';
+        expect(
+          MihomoConfigGen.buildProxies(
+            multiHy,
+          ).first.containsKey('fingerprint'),
+          isFalse,
+        );
+        const multiAny =
+            'anytls://pass@any.example.com:443?sni=any.example.com&hpkp=$b64Pin,$dashPin#Any';
+        expect(
+          MihomoConfigGen.buildProxies(
+            multiAny,
+          ).first.containsKey('fingerprint'),
+          isFalse,
+        );
+      },
+    );
+
+    test(
+      '8. ServerConfigForm открывает и пересобирает hy2:// без порта и с диапазоном портов, а wg:// декодирует %-имя из фрагмента',
+      () {
+        final portless = ServerConfigForm();
+        expect(
+          portless.parse(
+            'hy2://secret@hy.example.com?sni=hy.example.com#HyNoPort',
+          ),
+          isNull,
+        );
+        expect(portless.parsedText['port'], '443');
+        expect(int.tryParse(portless.parsedText['port']!), 443);
+
+        final hopping = ServerConfigForm();
+        expect(
+          hopping.parse(
+            'hysteria2://secret@hy.example.com:20000-20050,443?sni=hy.example.com#HyHop',
+          ),
+          isNull,
+        );
+        expect(hopping.parsedText['port'], '20000');
+        expect(hopping.parsedText['mport'], '20000-20050,443');
+
+        final wgParsed = SubscriptionBodyParser.parseBody(
+          'wg://AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAEE=@198.51.100.55:51820'
+          '?publickey=BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBI=&address=10.0.0.2/32#NL%201',
+        );
+        expect(wgParsed, hasLength(1));
+        expect(ServerItem.fromRaw(wgParsed.single).displayName, 'NL 1');
+      },
+    );
   });
 }
 

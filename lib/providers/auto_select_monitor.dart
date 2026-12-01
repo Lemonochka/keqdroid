@@ -8,16 +8,24 @@ class _AutoSelectMonitor {
     required VpnState? Function() vpnState,
     required Future<void> Function() reconnect,
     required DateTime Function() now,
+    required HostPlatform Function() platform,
+    required Future<int?> Function() dialFailures,
   }) : _readRef = ref,
        _readVpnState = vpnState,
        _reconnect = reconnect,
-       _now = now;
+       _now = now,
+       _platform = platform,
+       _dialFailures = dialFailures;
 
   // ref спрашиваем у уведомителя каждый раз: Riverpod 3 создаёт новый на каждой сборке, а уведомитель остаётся прежним
   final Ref Function() _readRef;
   final VpnState? Function() _readVpnState;
   final Future<void> Function() _reconnect;
   final DateTime Function() _now;
+  final HostPlatform Function() _platform;
+  final Future<int?> Function() _dialFailures;
+
+  bool get _isAndroid => _platform().isAndroid;
 
   Ref get ref => _readRef();
 
@@ -81,6 +89,11 @@ class _AutoSelectMonitor {
     _probeTimer?.cancel();
     _probeTimer = null;
     _lastHealthCheck = null;
+    _seenReceived = 0;
+    _seenSent = 0;
+    _seenFailures = null;
+    _silence = const SilenceStreak();
+    _counters = null;
     _quietUntil = null;
     _dialQuietUntil = null;
     _ignoreRxUntil = null;
@@ -90,8 +103,13 @@ class _AutoSelectMonitor {
     _sawRxWhileDead = false;
     _savedDeadRounds = 0;
     _lastTargetServerId = null;
+    _recheckAt = null;
+    _recheckSeenBytes = null;
+    _homePace = const NeighbourHomePace();
+    _outage = const SubscriptionOutage();
     _deadRounds = 0;
     _networkMark = null;
+    _searchServerId = null;
     _checkedBackups.clear();
     _stopForegroundTimers();
   }
@@ -419,9 +437,7 @@ class _AutoSelectMonitor {
     }
 
     final second = await _second();
-    final failures = Platform.isAndroid
-        ? await VpnNativeBridge.dialFailures()
-        : CoreDialFailures.count;
+    final failures = await _dialFailures();
     var newFailures = 0;
     if (failures != null) {
       final previous = _seenFailures;
@@ -454,7 +470,7 @@ class _AutoSelectMonitor {
         !(await _quiet()) &&
         AutoSelectWatchdog.trafficStalled(
           _silence.silent,
-          desktop: !Platform.isAndroid,
+          desktop: !_isAndroid,
         );
     final failed =
         AutoSelectWatchdog.dialFailuresSuggestDeadServer(newFailures) &&
@@ -482,7 +498,7 @@ class _AutoSelectMonitor {
   Future<({int sent, int received})?> _second() async {
     final engine = ref.read(vpnEngineProvider);
     final ({int down, int up})? counters;
-    if (Platform.isAndroid) {
+    if (_isAndroid) {
       final now = await engine.getCurrentState();
       if (now.totalDownload == null && now.totalUpload == null) {
         return (sent: now.uploadSpeed ?? 0, received: now.downloadSpeed ?? 0);
@@ -682,7 +698,7 @@ class _AutoSelectMonitor {
       _seenFailures = null;
       _silence = const SilenceStreak();
       _counters = null;
-      _ignoreRxUntil = Platform.isAndroid
+      _ignoreRxUntil = _isAndroid
           ? _now().add(const Duration(seconds: 2))
           : null;
       if (switched) _outage = const SubscriptionOutage();
@@ -954,7 +970,7 @@ class _AutoSelectMonitor {
   Future<int?> _totalBytes() async {
     final engine = ref.read(vpnEngineProvider);
     try {
-      if (Platform.isAndroid) {
+      if (_isAndroid) {
         final now = await engine.getCurrentState();
         final down = now.totalDownload;
         final up = now.totalUpload;

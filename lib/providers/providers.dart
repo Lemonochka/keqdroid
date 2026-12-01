@@ -43,6 +43,7 @@ import '../services/tunnel_session_builder.dart';
 import '../services/macos_tun_service.dart';
 import '../services/vpn_engine.dart';
 import '../services/windows_tun_service.dart';
+import '../platform/host_platform.dart';
 import '../platform/vpn_native_bridge.dart';
 import '../tunnel/app_routing_mode.dart';
 import '../tunnel/local_port_plan.dart';
@@ -87,6 +88,7 @@ import '../utils/system_accent.dart';
 import '../utils/vpn_core_support.dart';
 import 'ui_state_providers.dart';
 
+export '../platform/host_platform.dart';
 export 'ui_state_providers.dart';
 
 part 'auto_select_monitor.dart';

@@ -525,7 +525,7 @@ class _ServerTile extends ConsumerWidget {
                             if (!context.mounted) return;
                             AppSnack.of(context).showSnackBar(
                               SnackBar(
-                                content: Text(_shortError(e)),
+                                content: Text(_shortError(e, context)),
                                 backgroundColor: AppTheme.red(context),
                               ),
                             );

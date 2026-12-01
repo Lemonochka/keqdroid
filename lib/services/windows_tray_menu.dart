@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 import 'dart:math' as math;
 import 'dart:ui' show PlatformDispatcher;
@@ -413,6 +414,12 @@ class WindowsTrayMenu with TrayListener {
     final tunnelActive =
         status == VpnStatus.connected || status == VpnStatus.connecting;
     if (tunnelActive && server.id == serversState.activeServer?.id) return;
+    final subs = _ref.read(subscriptionsProvider).value ?? const [];
+    if (subs.any((s) => s.autoSelect)) {
+      unawaited(
+        _ref.read(subscriptionsProvider.notifier).handAutoSelectTo(null),
+      );
+    }
     await _ref.read(serversProvider.notifier).setActive(server);
     if (tunnelActive) {
       await _ref.read(vpnStateProvider.notifier).reconnectToActiveServer();

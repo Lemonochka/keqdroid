@@ -14,6 +14,7 @@ import '../utils/geo_asset_index.dart';
 import '../utils/hysteria_uri.dart';
 import '../utils/owner_guard.dart';
 import '../utils/proxy_chain.dart';
+import '../utils/proxy_link.dart';
 import '../utils/app_routes.dart';
 import '../utils/route_servers.dart';
 import '../utils/routing_entry.dart';
@@ -289,7 +290,9 @@ class ConfigGeneratorV2 {
     if (alpn != null) tls['alpn'] = _alpnForNetwork(network, alpn);
     final ech = echConfigList?.trim() ?? '';
     if (ech.isNotEmpty) tls['echConfigList'] = ech;
-    final pin = pinnedPeerCertSha256?.trim() ?? '';
+    final pin = ProxyLink.normalizeCertSha256PinsCsv(
+      pinnedPeerCertSha256 ?? '',
+    );
     if (pin.isNotEmpty) tls['pinnedPeerCertSha256'] = pin;
     final verifyName = verifyPeerCertByName?.trim() ?? '';
     if (verifyName.isNotEmpty) tls['verifyPeerCertByName'] = verifyName;
@@ -411,7 +414,9 @@ class ConfigGeneratorV2 {
       config = _wrapConfig(
         [link.outbound],
         settings,
-        resolvedServerIp ?? link.address,
+        isUsableResolvedServerIp(resolvedServerIp)
+            ? resolvedServerIp!.trim()
+            : link.address,
         link.port,
         originalServerAddress: link.address,
         pingSocksPort: pingSocksPort,
@@ -651,7 +656,9 @@ class ConfigGeneratorV2 {
     return _wrapConfig(
       [exit, ...outbounds],
       settings,
-      resolvedServerIp ?? built.first.address,
+      isUsableResolvedServerIp(resolvedServerIp)
+          ? resolvedServerIp!.trim()
+          : built.first.address,
       built.first.port,
       originalServerAddress: built.first.address,
       // обход туннеля нужен адресам всех узлов, иначе обращение к промежуточному закольцуется через цепочку
@@ -1280,7 +1287,7 @@ class ConfigGeneratorV2 {
         tunPassesIpv6 && settings.xrayCore.dnsQueryStrategy == 'UseIPv4'
         ? settings.xrayCore.copyWith(dnsQueryStrategy: 'UseIP')
         : settings.xrayCore;
-    final fallbackDns = dnsCore.buildDnsBlock(
+    final baseFallbackDns = dnsCore.buildDnsBlock(
       directDomains: [
         ..._normalizeDomains(
           splitDomainsAndIps(_parseRuleList(settings.directRules)).domains,
@@ -1294,6 +1301,23 @@ class ConfigGeneratorV2 {
       ],
       proxiedDoh: settings.finalOutbound == AppSettings.finalOutboundProxy,
     );
+    final customSessionHosts =
+        custom.address.trim().isNotEmpty &&
+            !_isIpLiteral(custom.address) &&
+            ((tunPassesIpv6 || dnsCore.dnsQueryStrategy != 'UseIPv4')
+                ? isUsableResolvedServerIp(resolvedServerIp)
+                : isUsableResolvedServerIpv4(resolvedServerIp))
+        ? <String, String>{custom.address.trim(): resolvedServerIp!.trim()}
+        : const <String, String>{};
+    final fallbackDns = customSessionHosts.isEmpty
+        ? baseFallbackDns
+        : <String, dynamic>{
+            'hosts': {
+              ...customSessionHosts,
+              ...?(baseFallbackDns['hosts'] as Map?)?.cast<String, dynamic>(),
+            },
+            ...baseFallbackDns,
+          };
     final ownDns = settings.ignoreProviderDns;
     final effectiveDns = ownDns
         ? fallbackDns
@@ -1470,6 +1494,9 @@ class ConfigGeneratorV2 {
       ]),
       appendRules: viaProviderExit(appendRules),
       geoIndex: geoIndex,
+      domainStrategy: customSessionHosts.isEmpty
+          ? null
+          : _dialStrategy(dnsCore),
     );
 
     if (!usesFakeDns &&
@@ -1778,6 +1805,12 @@ class ConfigGeneratorV2 {
         : <String, dynamic>{};
     if ((settings['fingerprint']?.toString().trim() ?? '').isEmpty) {
       settings['fingerprint'] = defaultTlsFingerprint;
+    }
+    final dlPin = settings['pinnedPeerCertSha256']?.toString() ?? '';
+    if (dlPin.trim().isNotEmpty) {
+      settings['pinnedPeerCertSha256'] = ProxyLink.normalizeCertSha256PinsCsv(
+        dlPin,
+      );
     }
     download[key] = settings;
   }
@@ -2473,21 +2506,33 @@ class ConfigGeneratorV2 {
     final dnsCore = tunPassesIpv6 && core.dnsQueryStrategy == 'UseIPv4'
         ? core.copyWith(dnsQueryStrategy: 'UseIP')
         : core;
-    final pingHosts =
-        isPingMode &&
-            originalServerAddress.trim().isNotEmpty &&
+    final resolvedHosts =
+        originalServerAddress.trim().isNotEmpty &&
             !_isIpLiteral(originalServerAddress) &&
-            isUsableResolvedServerIpv4(serverAddress)
+            ((!isPingMode &&
+                    (tunPassesIpv6 || dnsCore.dnsQueryStrategy != 'UseIPv4'))
+                ? isUsableResolvedServerIp(serverAddress)
+                : isUsableResolvedServerIpv4(serverAddress))
         ? <String, String>{originalServerAddress.trim(): serverAddress.trim()}
         : const <String, String>{};
     final dns = isPingMode
-        ? _pingDns(bootstrapDomains: bootstrapDomains, hosts: pingHosts)
-        : dnsCore.buildDnsBlock(
-            directDomains: [...directDomains, ...placedDns.direct],
-            liftedDomains: placedDns.lifted,
-            bootstrapDomains: bootstrapDomains,
-            proxiedDoh: globalProxy,
-          );
+        ? _pingDns(bootstrapDomains: bootstrapDomains, hosts: resolvedHosts)
+        : (() {
+            final built = dnsCore.buildDnsBlock(
+              directDomains: [...directDomains, ...placedDns.direct],
+              liftedDomains: placedDns.lifted,
+              bootstrapDomains: bootstrapDomains,
+              proxiedDoh: globalProxy,
+            );
+            if (resolvedHosts.isEmpty) return built;
+            return <String, dynamic>{
+              'hosts': {
+                ...resolvedHosts,
+                ...?(built['hosts'] as Map?)?.cast<String, dynamic>(),
+              },
+              ...built,
+            };
+          })();
 
     final inbounds = _buildInbounds(
       settings,

@@ -200,6 +200,21 @@ class MihomoConfigGen {
 
     final proxies = buildProxies(input.trim());
     final addresses = _serverAddresses(proxies);
+    final entryAddress = addresses.firstOrNull?.trim() ?? '';
+    final validSessionIp = (tun?.passesIpv6 ?? false)
+        ? (usableResolvedServerIp(resolvedServerIp)
+              ? resolvedServerIp!.trim()
+              : null)
+        : (usableResolvedServerIpv4(resolvedServerIp)
+              ? resolvedServerIp!.trim()
+              : null);
+    final sessionHosts = <String, dynamic>{
+      if (validSessionIp != null &&
+          entryAddress.isNotEmpty &&
+          InternetAddress.tryParse(entryAddress) == null)
+        entryAddress: validSessionIp,
+      ...buildHosts(settings.xrayCore),
+    };
 
     return <String, dynamic>{
       ..._inbound(
@@ -223,8 +238,7 @@ class MihomoConfigGen {
       if (guard != OwnerGuard.off) ownerGuardKey: guard.name,
       if (tun?.closesIpv6 ?? false) closeTunIpv6Key: true,
       'sniffer': buildSniffer(settings.xrayCore),
-      if (buildHosts(settings.xrayCore).isNotEmpty)
-        'hosts': buildHosts(settings.xrayCore),
+      if (sessionHosts.isNotEmpty) 'hosts': sessionHosts,
       'dns': buildDns(
         settings,
         fakeIp: fakeIp,
@@ -381,8 +395,19 @@ class MihomoConfigGen {
             ...buildAppRouteProviders(appRoutes),
           },
         // включённое человеком конфиг провайдера не перебивает
-        if (buildHosts(settings.xrayCore).isNotEmpty)
+        if (buildHosts(settings.xrayCore).isNotEmpty ||
+            (clash.address.trim().isNotEmpty &&
+                InternetAddress.tryParse(clash.address.trim()) == null &&
+                ((tun?.passesIpv6 ?? false)
+                    ? usableResolvedServerIp(resolvedServerIp)
+                    : usableResolvedServerIpv4(resolvedServerIp))))
           'hosts': {
+            if (clash.address.trim().isNotEmpty &&
+                InternetAddress.tryParse(clash.address.trim()) == null &&
+                ((tun?.passesIpv6 ?? false)
+                    ? usableResolvedServerIp(resolvedServerIp)
+                    : usableResolvedServerIpv4(resolvedServerIp)))
+              clash.address.trim(): resolvedServerIp!.trim(),
             if (clash.map['hosts'] is Map)
               ...(clash.map['hosts'] as Map).cast<String, dynamic>(),
             ...buildHosts(settings.xrayCore),
@@ -1191,7 +1216,11 @@ class MihomoConfigGen {
           ? _realityOpts(publicKey: publicKey, shortId: str(tls, 'shortId'))
           : {'public-key': ''},
       // пин и имя проверки свои: сертификат тут другой
-      'fingerprint': reality ? '' : single(str(tls, 'pinnedPeerCertSha256')),
+      'fingerprint': reality
+          ? ''
+          : ProxyLink.normalizeCertSha256Pin(
+              single(str(tls, 'pinnedPeerCertSha256')),
+            ),
       'name-cert-verify': reality
           ? ''
           : single(str(tls, 'verifyPeerCertByName')),
@@ -1221,7 +1250,9 @@ class MihomoConfigGen {
     final names = _csv(_param(uri, 'vcn'));
     if (names.length == 1) out['name-cert-verify'] = names.first;
     final pins = _csv(_rawParam(uri, 'pcs'));
-    if (pins.length == 1) out['fingerprint'] = pins.first;
+    if (pins.length == 1) {
+      out['fingerprint'] = ProxyLink.normalizeCertSha256Pin(pins.first);
+    }
   }
 
   static List<String> _csv(String raw) =>
@@ -1344,6 +1375,12 @@ class MihomoConfigGen {
       if (alpn != null) out['alpn'] = alpn;
       final ech = _echOpts(s('ech'));
       if (ech != null) out['ech-opts'] = ech;
+      final names = _csv(s('vcn'));
+      if (names.length == 1) out['name-cert-verify'] = names.first;
+      final pins = _csv(s('pcs'));
+      if (pins.length == 1) {
+        out['fingerprint'] = ProxyLink.normalizeCertSha256Pin(pins.first);
+      }
     }
 
     final net = s('net', 'tcp');
@@ -1581,7 +1618,10 @@ class MihomoConfigGen {
     }
     _applyCertPinning(out, uri);
     // fingerprint тут отпечаток сертификата, а не uTLS
-    if (params.pinSha256.isNotEmpty) out['fingerprint'] = params.pinSha256;
+    final hyPins = _csv(params.pinSha256);
+    if (hyPins.length == 1) {
+      out['fingerprint'] = ProxyLink.normalizeCertSha256Pin(hyPins.first);
+    }
     return out;
   }
 
@@ -1644,8 +1684,10 @@ class MihomoConfigGen {
     final alpn = _alpn(_param(uri, 'alpn'));
     if (alpn != null) out['alpn'] = alpn;
     // hpkp хранит пин сертификата, у ядра поле называется fingerprint
-    final pin = _rawParam(uri, 'hpkp');
-    if (pin.isNotEmpty) out['fingerprint'] = pin;
+    final hpkpPins = _csv(_rawParam(uri, 'hpkp'));
+    if (hpkpPins.length == 1) {
+      out['fingerprint'] = ProxyLink.normalizeCertSha256Pin(hpkpPins.first);
+    }
     final ech = _echOpts(_rawParam(uri, 'ech'));
     if (ech != null) out['ech-opts'] = ech;
     return out;
@@ -2328,7 +2370,10 @@ class MihomoConfigGen {
     if (serverAddress.isNotEmpty && !looksLikeIpOrCidr(serverAddress)) {
       rules.add('DOMAIN,$serverAddress,DIRECT');
     }
-    for (final ip in [serverAddress, resolvedServerIp ?? '']) {
+    final validResolved = usableResolvedServerIp(resolvedServerIp)
+        ? resolvedServerIp!.trim()
+        : '';
+    for (final ip in [serverAddress, validResolved]) {
       if (ip.isNotEmpty && looksLikeIpOrCidr(ip)) {
         rules.add('IP-CIDR,${_cidr(ip)},DIRECT,no-resolve');
       }

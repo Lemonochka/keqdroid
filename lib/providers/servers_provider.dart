@@ -104,6 +104,7 @@ class ServersNotifier extends Notifier<ServersState> {
   Future<void> _load() async {
     final storage = ref.read(storageProvider);
     final servers = await _syncChains(storage, await storage.getServers());
+    if (!ref.mounted) return;
     final activeId = storage.getActiveServerId();
     state = ServersState(servers: servers, activeServerId: activeId);
   }
@@ -449,6 +450,7 @@ class ServersNotifier extends Notifier<ServersState> {
 
   Future<void> delete(String id) async {
     await ref.read(storageProvider).deleteServer(id);
+    if (!ref.mounted) return;
     state = state.copyWith(
       servers: state.servers.where((s) => s.id != id).toList(),
       activeServerId: state.activeServerId == id ? null : state.activeServerId,
@@ -458,11 +460,12 @@ class ServersNotifier extends Notifier<ServersState> {
   Future<void> updatePingResults(
     Map<String, ({int? pingMs, String? lastPingType})> updates,
   ) async {
-    if (updates.isEmpty) return;
+    if (updates.isEmpty || !ref.mounted) return;
     // сливаем внутри очереди storage: запись старого снимка целиком затирала подписку, обновлённую параллельно
     final merged = await ref
         .read(storageProvider)
         .applyPingUpdates(updates, DateTime.now());
+    if (!ref.mounted) return;
     state = state.copyWith(servers: merged);
   }
 
@@ -476,14 +479,14 @@ class ServersNotifier extends Notifier<ServersState> {
 
     final pingingIds = servers.map((s) => s.id).toSet();
     void stopPinging(Iterable<String> ids) {
-      if (ids.isEmpty) return;
+      if (ids.isEmpty || !ref.mounted) return;
       ref
           .read(pingingServerIdsProvider.notifier)
           .update((set) => {...set}..removeAll(ids));
     }
 
     void flushBufferedToState() {
-      if (buffered.isEmpty) return;
+      if (buffered.isEmpty || !ref.mounted) return;
       final done = [for (final r in buffered) r.serverId];
       final newList = [...state.servers];
       final indexById = <String, int>{
@@ -568,14 +571,18 @@ class ServersNotifier extends Notifier<ServersState> {
       stopPinging(pingingIds);
     }
 
-    if (pending.isNotEmpty) {
+    if (pending.isNotEmpty && ref.mounted) {
       // сливаем со списком из storage: снимок провайдера затёр бы подписку, обновлённую за время пинга
       final merged = await ref
           .read(storageProvider)
           .applyPingUpdates(pending, DateTime.now());
-      state = state.copyWith(servers: merged);
+      if (ref.mounted) {
+        state = state.copyWith(servers: merged);
+      }
     }
-    unawaited(refreshIpv6Exits(results));
+    if (ref.mounted) {
+      unawaited(refreshIpv6Exits(results));
+    }
     return results;
   }
 
@@ -590,11 +597,12 @@ class ServersNotifier extends Notifier<ServersState> {
   bool _ipv6Probing = false;
 
   Future<void> refreshIpv6Exits(List<PingResult> results) async {
-    if (_ipv6Probing) return;
+    if (_ipv6Probing || !ref.mounted) return;
     _ipv6Probing = true;
     try {
       final storage = ref.read(storageProvider);
       final settings = await storage.getSettings();
+      if (!ref.mounted) return;
       final due = PingService.dueForIpv6Probe(
         state.servers,
         results,
@@ -611,8 +619,9 @@ class ServersNotifier extends Notifier<ServersState> {
           storage.getClashTemplate,
         ),
       );
-      if (probed.isEmpty) return;
+      if (probed.isEmpty || !ref.mounted) return;
       final merged = await storage.applyIpv6Probe(probed, DateTime.now());
+      if (!ref.mounted) return;
       state = state.copyWith(servers: merged);
       final carrying = probed.values.where((v) => v).length;
       AppLogger.instance.info(
@@ -633,7 +642,8 @@ class ServersNotifier extends Notifier<ServersState> {
       return await ref
           .read(vpnStateProvider.future)
           .timeout(const Duration(milliseconds: 700));
-    } catch (_) {
+    } catch (e) {
+      AppLogger.instance.debug('Ping: VPN state read timed out', error: e);
       return null;
     }
   }
@@ -675,9 +685,11 @@ class ServersNotifier extends Notifier<ServersState> {
         throw Exception(firstErr);
       }
     } finally {
-      ref
-          .read(pingingScopesProvider.notifier)
-          .update((set) => {...set}..remove(scopeKey));
+      if (ref.mounted) {
+        ref
+            .read(pingingScopesProvider.notifier)
+            .update((set) => {...set}..remove(scopeKey));
+      }
     }
   }
 
@@ -710,6 +722,7 @@ class ServersNotifier extends Notifier<ServersState> {
       if (effectiveType == PingType.url || effectiveType == PingType.speed) {
         serverIp = await _resolveFirstAddress(server.address);
       }
+      if (!ref.mounted) return;
       final result = await PingService.ping(
         server,
         pingType,
@@ -733,14 +746,18 @@ class ServersNotifier extends Notifier<ServersState> {
           lastPingType: PingService.pingTypeToStored(result.pingType),
         ),
       });
-      unawaited(refreshIpv6Exits([result]));
+      if (ref.mounted) {
+        unawaited(refreshIpv6Exits([result]));
+      }
       if (!result.success) {
         throw Exception(result.error.isEmpty ? 'Ping failed' : result.error);
       }
     } finally {
-      ref
-          .read(pingingServerIdsProvider.notifier)
-          .update((set) => {...set}..remove(serverId));
+      if (ref.mounted) {
+        ref
+            .read(pingingServerIdsProvider.notifier)
+            .update((set) => {...set}..remove(serverId));
+      }
     }
   }
 }

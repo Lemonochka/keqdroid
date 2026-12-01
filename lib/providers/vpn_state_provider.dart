@@ -45,10 +45,22 @@ class VpnStateNotifier extends AsyncNotifier<VpnState> {
     vpnState: () => state.value,
     reconnect: reconnectToActiveServer,
     now: () => (debugAutoSelectClock ?? DateTime.now)(),
+    platform: () => debugHostPlatform ?? HostPlatform.detect(),
+    dialFailures: () => debugDialFailures != null
+        ? debugDialFailures!()
+        : ((debugHostPlatform ?? HostPlatform.detect()).isAndroid
+              ? VpnNativeBridge.dialFailures()
+              : Future.value(CoreDialFailures.count)),
   );
 
   @visibleForTesting
   static DateTime Function()? debugAutoSelectClock;
+
+  @visibleForTesting
+  static HostPlatform? debugHostPlatform;
+
+  @visibleForTesting
+  static Future<int?> Function()? debugDialFailures;
 
   @visibleForTesting
   Future<void> debugAutoSelectListen() => _autoSelect.listenOnce();
@@ -329,7 +341,11 @@ class VpnStateNotifier extends AsyncNotifier<VpnState> {
       final current = await engine.getCurrentState();
       _syncAutoSelect(current);
       return current;
-    } catch (_) {
+    } catch (e) {
+      AppLogger.instance.warn(
+        'VpnStateNotifier: initial state unavailable',
+        error: e,
+      );
       _autoSelect.stop();
       return VpnState.disconnected;
     }
@@ -1261,13 +1277,16 @@ class VpnStateNotifier extends AsyncNotifier<VpnState> {
       return;
     }
 
+    final switchIntent = _intent;
     _serverSwitchInProgress = true;
     ref.read(vpnServerSwitchInProgressProvider.notifier).set(true);
     try {
       if (status != VpnStatus.connected || !await _switchInPlace()) {
+        if (_intent != switchIntent) return;
         state = const AsyncData(VpnState(status: VpnStatus.disconnecting));
-        await ref.read(vpnEngineProvider).stopVpn();
+        await _stopWatched();
         await _waitForDisconnected();
+        if (_intent != switchIntent) return;
         await connect();
       }
     } finally {

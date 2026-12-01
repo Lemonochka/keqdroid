@@ -66,6 +66,20 @@ abstract final class AutoServerSelect {
     return allowed.isEmpty ? group.toList() : allowed;
   }
 
+  static ServerItem? bestMeasured(Iterable<ServerItem> servers) {
+    ServerItem? best;
+    var bestPing = 1 << 30;
+    for (final s in eligible(servers)) {
+      final ping = s.pingMs;
+      if (ping == null || s.lastPingType == 'speed') continue;
+      if (ping < bestPing) {
+        bestPing = ping;
+        best = s;
+      }
+    }
+    return best;
+  }
+
   static bool canPick(List<ServerItem> servers, String id) {
     final server = servers.where((s) => s.id == id).firstOrNull;
     if (server == null) return false;

@@ -581,7 +581,7 @@ class _InternalsRow extends StatelessWidget {
 }
 
 VpnCoreSkip? _coreMismatch(WidgetRef ref) {
-  final server = ref.watch(serversProvider).activeServer;
+  final server = ref.watch(serversProvider.select((s) => s.activeServer));
   if (server == null) return null;
   final core = ref.watch(
     settingsNotifierProvider.select(

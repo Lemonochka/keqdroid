@@ -4,6 +4,7 @@ import 'dart:io';
 
 import 'package:flutter/foundation.dart' show visibleForTesting;
 
+import '../core/app_logger.dart';
 import '../models/server_flag.dart';
 import '../utils/exit_ip_probe.dart';
 import '../utils/local_vpn_proxy.dart';
@@ -40,7 +41,8 @@ abstract final class ExitIpService {
         return null;
       }
       return parseTrace(await utf8.decodeStream(response).timeout(timeout));
-    } catch (_) {
+    } catch (e) {
+      AppLogger.instance.debug('Exit IP lookup failed', error: e);
       return null;
     } finally {
       client.close(force: true);

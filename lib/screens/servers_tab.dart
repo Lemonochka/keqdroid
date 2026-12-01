@@ -1054,9 +1054,9 @@ class _ServersTabState extends ConsumerState<ServersTab>
       return;
     }
 
-    final asUri = Uri.tryParse(raw);
-    if (asUri != null && (asUri.scheme == 'http' || asUri.scheme == 'https')) {
-      await _addSubscriptionFromUrl(ctx, raw);
+    final subUrl = subscriptionUrlFromPastedLine(raw);
+    if (subUrl != null) {
+      await _addSubscriptionFromUrl(ctx, subUrl);
       return;
     }
 
@@ -1128,6 +1128,12 @@ class _ServersTabState extends ConsumerState<ServersTab>
         )!.serversImportedSummary(result.added, configs.length),
         anyAdded: result.added > 0,
         error: result.firstError!,
+      );
+    } else {
+      _showSnack(
+        AppLocalizations.of(
+          ctx,
+        )!.serversImportedSummary(result.added, configs.length),
       );
     }
   }
@@ -1299,9 +1305,11 @@ class _ServersTabState extends ConsumerState<ServersTab>
                           if (!ctx2.mounted) return;
                           if (result.firstError == null) {
                             Navigator.pop(ctx2);
-                            // профиль в списке серверов не появится, без строки вставка выглядела бы пропавшей
-                            if (result.routingProfiles.isNotEmpty) {
-                              _showSnack(pastedLinksSummary(l10n, result)!);
+                            // подписка и профиль в списке серверов сразу не появятся, без снекбара вставка выглядела бы пропавшей
+                            if (result.routingProfiles.isNotEmpty ||
+                                result.subscriptionHosts.isNotEmpty) {
+                              final summary = pastedLinksSummary(l10n, result);
+                              if (summary != null) _showSnack(summary);
                             }
                             return;
                           }

@@ -68,6 +68,61 @@ abstract final class ProxyLink {
     }
   }
 
+  static final _certHex64 = RegExp(r'^[0-9a-fA-F]{64}$');
+  static final _certHexDelimited = RegExp(r'^[0-9a-fA-F:-]+$');
+  static final _certBase64Chars = RegExp(r'^[A-Za-z0-9+/_-]+={0,2}$');
+
+  // xray и mihomo декодируют пин сертификата через hex (32 байта); ссылки нередко несут sha256/<base64> или дефисы
+  static String normalizeCertSha256Pin(String raw) {
+    final trimmed = raw.trim();
+    if (trimmed.isEmpty) return '';
+    var body = trimmed;
+    final lower = body.toLowerCase();
+    for (final prefix in const [
+      'sha256 fingerprint=',
+      'sha256/',
+      'sha256:',
+      'sha-256:',
+    ]) {
+      if (lower.startsWith(prefix)) {
+        body = body.substring(prefix.length).trim();
+        break;
+      }
+    }
+    if (_certHexDelimited.hasMatch(body)) {
+      final compact = body.replaceAll(':', '').replaceAll('-', '');
+      if (_certHex64.hasMatch(compact)) return compact.toLowerCase();
+    }
+    if (_certBase64Chars.hasMatch(body) &&
+        body.length >= 43 &&
+        body.length <= 44) {
+      try {
+        final padded = base64.normalize(
+          body.replaceAll('-', '+').replaceAll('_', '/'),
+        );
+        final bytes = base64.decode(padded);
+        if (bytes.length == 32) {
+          final sb = StringBuffer();
+          for (final b in bytes) {
+            sb.write(b.toRadixString(16).padLeft(2, '0'));
+          }
+          return sb.toString();
+        }
+      } catch (_) {}
+    }
+    return trimmed;
+  }
+
+  static String normalizeCertSha256PinsCsv(String raw) {
+    final trimmed = raw.trim();
+    if (trimmed.isEmpty) return '';
+    return trimmed
+        .split(',')
+        .map(normalizeCertSha256Pin)
+        .where((p) => p.isNotEmpty)
+        .join(',');
+  }
+
   static ({Uri uri, String host, int port})? parseStandardUri(String config) {
     final trimmed = config.trim();
     final isHy = isHysteriaScheme(trimmed);

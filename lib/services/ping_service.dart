@@ -849,7 +849,8 @@ class PingService {
                 onResult(result);
               },
       );
-    } catch (_) {
+    } catch (e) {
+      AppLogger.instance.debug('Multi-ping batch failed, splitting', error: e);
       raw = null;
     }
 

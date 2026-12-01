@@ -11,7 +11,6 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../l10n/app_localizations.dart';
 import '../../models/server_group.dart';
-import '../../models/server_item.dart';
 import '../../models/subscription.dart';
 import '../../models/subscription_card_theme.dart';
 import '../../providers/providers.dart';
@@ -54,7 +53,7 @@ class _SidebarGroupNavState extends ConsumerState<SidebarGroupNav> {
 
   late final _carousel = _CoverController(onDragEnd: _onDragEnd);
   List<ServerGroupRef> _groups = const [];
-  List<ServerItem>? _groupsOf;
+  int? _groupsTopology;
   List<Subscription>? _groupsSubs;
   int _shown = 0;
 
@@ -327,16 +326,27 @@ class _SidebarGroupNavState extends ConsumerState<SidebarGroupNav> {
 
   @override
   Widget build(BuildContext context) {
-    final servers = ref.watch(serversProvider.select((s) => s.servers));
+    final topology = ref.watch(
+      serversProvider.select(
+        (s) => Object.hashAll(
+          s.servers.map(
+            (e) => Object.hash(e.id, e.subscriptionId, e.protocol == 'chain'),
+          ),
+        ),
+      ),
+    );
     final activeId = ref.watch(serversProvider.select((s) => s.activeServerId));
     final subs = ref.watch(subscriptionsProvider).value ?? const [];
     final connected = ref.watch(
       vpnStateProvider.select((a) => a.value?.status == VpnStatus.connected),
     );
 
-    if (!identical(servers, _groupsOf) || !identical(subs, _groupsSubs)) {
-      _groups = buildServerGroups(servers: servers, subscriptions: subs);
-      _groupsOf = servers;
+    if (topology != _groupsTopology || !identical(subs, _groupsSubs)) {
+      _groups = buildServerGroups(
+        servers: ref.read(serversProvider).servers,
+        subscriptions: subs,
+      );
+      _groupsTopology = topology;
       _groupsSubs = subs;
     }
     _carousel.count = _groups.length;

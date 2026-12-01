@@ -8,6 +8,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../core/app_logger.dart';
 import '../../platform/vpn_native_bridge.dart';
+import '../../services/auto_server_select.dart';
 import '../../services/desktop_background_service.dart';
 import '../../services/hotkey_service.dart';
 import '../../services/linux_autostart.dart';
@@ -22,7 +23,6 @@ import '../../services/resume_after_update.dart';
 import '../../l10n/app_localizations.dart';
 import '../../models/app_settings.dart';
 import '../../models/hotkey_config.dart';
-import '../../models/server_item.dart';
 import '../../providers/providers.dart';
 import '../../screens/servers_tab.dart';
 import '../../screens/settings_tab.dart';
@@ -189,7 +189,11 @@ class _DesktopHomeScreenState extends ConsumerState<DesktopHomeScreen>
 
   Future<void> _hotkeyToggleConnection() async {
     final status = ref.read(vpnStateProvider).value?.status;
-    if (status == VpnStatus.connected || status == VpnStatus.connecting) {
+    if (status == VpnStatus.connecting) {
+      await ref.read(vpnStateProvider.notifier).cancelConnect();
+      return;
+    }
+    if (status == VpnStatus.connected) {
       await ref.read(vpnStateProvider.notifier).disconnect();
       return;
     }
@@ -239,21 +243,18 @@ class _DesktopHomeScreenState extends ConsumerState<DesktopHomeScreen>
 
   Future<void> _hotkeyBestPingServer() async {
     final serversState = ref.read(serversProvider);
-    ServerItem? best;
-    var bestPing = 1 << 30;
-    for (final s in serversState.servers) {
-      final ping = s.pingMs;
-      if (ping == null || s.lastPingType == 'speed') continue;
-      if (ping < bestPing) {
-        bestPing = ping;
-        best = s;
-      }
-    }
+    final best = AutoServerSelect.bestMeasured(serversState.servers);
     if (best == null) {
       _showHotkeySnack((l10n) => l10n.hotkeyNoPingData);
       return;
     }
     await ref.read(subscriptionsProvider.notifier).releaseMainGroup(best);
+    final subs = ref.read(subscriptionsProvider).value ?? const [];
+    if (subs.any((s) => s.autoSelect)) {
+      unawaited(
+        ref.read(subscriptionsProvider.notifier).handAutoSelectTo(null),
+      );
+    }
     if (best.id != serversState.activeServerId) {
       await ref.read(serversProvider.notifier).setActive(best);
     }

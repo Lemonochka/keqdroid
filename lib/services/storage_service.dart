@@ -385,7 +385,11 @@ class StorageService {
           : AppSettings.fromJsonString(raw);
       _settingsCache = settings;
       return settings;
-    } catch (_) {
+    } catch (e) {
+      AppLogger.instance.warn(
+        'StorageService: settings JSON unreadable, falling back to defaults',
+        error: e,
+      );
       return const AppSettings();
     }
   }

@@ -4,6 +4,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:keqdroid/models/app_settings.dart';
 import 'package:keqdroid/models/xray_core_settings.dart';
 import 'package:keqdroid/utils/config_gen.dart';
+import 'package:keqdroid/utils/mihomo_config_gen.dart';
 import 'package:keqdroid/utils/proxy_chain.dart';
 import 'package:keqdroid/utils/socks5_credentials.dart';
 
@@ -298,4 +299,94 @@ void main() {
       isTrue,
     );
   });
+
+  test(
+    'боевые сессии Mihomo и Xray тоже получают проверенный IPv4 домена в hosts, отсекая Fake IP из правил, а готовый JSON Xray получает sockopt.domainStrategy',
+    () {
+      Socks5Credentials().init('u', 'p');
+      final mihomoLive = MihomoConfigGen.build(
+        _domainServer,
+        const AppSettings(),
+        socksPort: 10808,
+        httpPort: 10809,
+        resolvedServerIp: '198.51.100.77',
+      );
+      expect(mihomoLive['hosts'], {'nl.example.com': '198.51.100.77'});
+
+      final mihomoFake = MihomoConfigGen.build(
+        _domainServer,
+        const AppSettings(),
+        socksPort: 10808,
+        httpPort: 10809,
+        resolvedServerIp: '198.18.0.42',
+      );
+      expect(mihomoFake.containsKey('hosts'), isFalse);
+      expect(
+        (mihomoFake['rules'] as List).join('\n'),
+        isNot(contains('198.18.0.42')),
+      );
+
+      final xrayLive =
+          jsonDecode(
+                ConfigGeneratorV2.generateConfig(
+                  _domainServer,
+                  const AppSettings(),
+                  resolvedServerIp: '198.51.100.77',
+                ),
+              )
+              as Map<String, dynamic>;
+      expect((xrayLive['dns'] as Map)['hosts'], {
+        'nl.example.com': '198.51.100.77',
+      });
+
+      final xrayFake = ConfigGeneratorV2.generateConfig(
+        _domainServer,
+        const AppSettings(),
+        resolvedServerIp: '198.18.0.42',
+      );
+      expect(xrayFake, isNot(contains('198.18.0.42')));
+
+      final customDomainJson = jsonEncode({
+        'outbounds': [
+          {
+            'tag': 'proxy',
+            'protocol': 'vless',
+            'settings': {
+              'vnext': [
+                {
+                  'address': 'edge.example.com',
+                  'port': 443,
+                  'users': [
+                    {
+                      'id': '00000000-0000-4000-8000-000000000000',
+                      'encryption': 'none',
+                    },
+                  ],
+                },
+              ],
+            },
+          },
+        ],
+      });
+      final customPing =
+          jsonDecode(
+                ConfigGeneratorV2.generatePingConfig(
+                  customDomainJson,
+                  const AppSettings(),
+                  socksPort: 10810,
+                  resolvedServerIp: '198.51.100.88',
+                ),
+              )
+              as Map<String, dynamic>;
+      final customPingOut = _outboundByTag(customPing, 'proxy');
+      expect(
+        ((customPingOut['streamSettings'] as Map)['sockopt']
+            as Map)['domainStrategy'],
+        'UseIPv4',
+      );
+      expect((customPing['dns'] as Map)['hosts'], {
+        'edge.example.com': '198.51.100.88',
+      });
+    },
+  );
 }

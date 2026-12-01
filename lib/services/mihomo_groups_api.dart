@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'dart:io';
 
+import '../core/app_logger.dart';
 import 'connections_service.dart';
 
 typedef MihomoGroupState = ({
@@ -108,8 +109,16 @@ class MihomoGroupsApi {
       }
       final resp = await req.close().timeout(const Duration(seconds: 3));
       final text = await resp.transform(utf8.decoder).join();
-      return resp.statusCode >= 200 && resp.statusCode < 300 ? text : null;
-    } on Object {
+      if (resp.statusCode >= 200 && resp.statusCode < 300) return text;
+      AppLogger.instance.debug(
+        'Mihomo groups API $method $path returned HTTP ${resp.statusCode}',
+      );
+      return null;
+    } on Object catch (e) {
+      AppLogger.instance.debug(
+        'Mihomo groups API $method $path failed',
+        error: e,
+      );
       return null;
     } finally {
       client.close(force: true);
