@@ -102,12 +102,18 @@ part 'vpn_state_provider.dart';
 Future<String?> _resolveFirstAddress(String host) async {
   final trimmed = host.trim();
   if (trimmed.isEmpty || trimmed == '0.0.0.0' || trimmed == '::') return null;
-  if (InternetAddress.tryParse(trimmed) != null) return trimmed;
+  if (InternetAddress.tryParse(trimmed) != null) {
+    return ConfigGeneratorV2.isUsableResolvedServerIp(trimmed) ? trimmed : null;
+  }
   try {
     final addresses = await InternetAddress.lookup(
       trimmed,
     ).timeout(const Duration(seconds: 3));
-    if (addresses.isNotEmpty) return addresses.first.address;
+    for (final item in addresses) {
+      if (ConfigGeneratorV2.isUsableResolvedServerIp(item.address)) {
+        return item.address;
+      }
+    }
   } catch (e) {
     AppLogger.instance.debug('Server address not resolved', error: e);
   }

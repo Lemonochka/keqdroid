@@ -94,15 +94,37 @@ abstract final class MultiPingConfig {
     if (nextRaw is! Map) return current;
     final next = Map<String, dynamic>.from(nextRaw);
     if (current == null) return next;
+    final currentHosts = current['hosts'];
+    final nextHosts = next['hosts'];
+    final mergedHosts = <String, dynamic>{
+      if (currentHosts is Map) ...Map<String, dynamic>.from(currentHosts),
+      if (nextHosts is Map) ...Map<String, dynamic>.from(nextHosts),
+    };
+    final parallel =
+        current['enableParallelQuery'] == true ||
+        next['enableParallelQuery'] == true;
+    Map<String, dynamic> withMeta(Map<String, dynamic> dns) =>
+        <String, dynamic>{
+          ...dns,
+          if (mergedHosts.isNotEmpty) 'hosts': mergedHosts,
+          if (parallel) 'enableParallelQuery': true,
+        };
+
     final currentServers = current['servers'];
     final nextServers = next['servers'];
-    if (currentServers is! List || nextServers is! List) return current;
+    if (currentServers is! List || nextServers is! List) {
+      return withMeta(current);
+    }
 
     String keyOf(Object? server) => jsonEncode(server);
+    bool isLocalPrivateOnly(Object? server) =>
+        server is Map &&
+        server['address']?.toString().trim().toLowerCase() == 'localhost' &&
+        ((server['domains'] as List?)?.contains('domain:local') ?? false);
     bool isDomainScoped(Object? server) =>
         server is Map &&
         server['domains'] != null &&
-        server['address']?.toString().trim().toLowerCase() != 'localhost';
+        !isLocalPrivateOnly(server);
 
     final seen = <String>{for (final s in currentServers) keyOf(s)};
     final scopedExtra = <Object?>[];
@@ -115,7 +137,7 @@ abstract final class MultiPingConfig {
         generalExtra.add(s);
       }
     }
-    if (scopedExtra.isEmpty && generalExtra.isEmpty) return current;
+    if (scopedExtra.isEmpty && generalExtra.isEmpty) return withMeta(current);
 
     final head = <Object?>[];
     final tail = <Object?>[];
@@ -126,11 +148,7 @@ abstract final class MultiPingConfig {
         tail.add(s);
       }
     }
-    int localhostIdx = tail.indexWhere(
-      (s) =>
-          s is Map &&
-          s['address']?.toString().trim().toLowerCase() == 'localhost',
-    );
+    int localhostIdx = tail.indexWhere(isLocalPrivateOnly);
     final mergedServers = localhostIdx >= 0
         ? [
             ...head,
@@ -140,7 +158,7 @@ abstract final class MultiPingConfig {
             ...tail.sublist(localhostIdx),
           ]
         : [...head, ...scopedExtra, ...tail, ...generalExtra];
-    return <String, dynamic>{...current, 'servers': mergedServers};
+    return withMeta(<String, dynamic>{...current, 'servers': mergedServers});
   }
 
   static void _renameDialerProxies(Object? node, Map<String, String> renamed) {
@@ -172,12 +190,17 @@ abstract final class MultiPingConfig {
     final groups = <Map<String, dynamic>>[];
     final listeners = <Map<String, dynamic>>[];
     final subRules = <String, List<String>>{};
+    final hosts = <String, dynamic>{};
     Map<String, dynamic>? base;
 
     for (var i = 0; i < probes.length; i++) {
       final probe = probes[i];
       final config = jsonDecode(probe.configJson) as Map<String, dynamic>;
       base ??= config;
+      final probeHosts = config['hosts'];
+      if (probeHosts is Map) {
+        hosts.addAll(Map<String, dynamic>.from(probeHosts));
+      }
 
       final renamed = <String, String>{};
       final probeProxies = <Map<String, dynamic>>[];
@@ -247,6 +270,7 @@ abstract final class MultiPingConfig {
       if (first['interface-name'] != null)
         'interface-name': first['interface-name'],
       if (first['dns'] != null) 'dns': first['dns'],
+      if (hosts.isNotEmpty) 'hosts': hosts,
       'proxies': proxies,
       if (groups.isNotEmpty) 'proxy-groups': groups,
       'listeners': listeners,

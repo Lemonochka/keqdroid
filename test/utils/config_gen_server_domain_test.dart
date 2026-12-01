@@ -108,26 +108,29 @@ void main() {
     expect(exit?.containsKey('domainStrategy') ?? false, isFalse);
   });
 
-  test('в общем переборе только DoH, системный DNS закрыт на приватные зоны', () {
-    final all =
-        ((_generate(_domainServer)['dns'] as Map<String, dynamic>)['servers']
-                as List)
-            .cast<Map<String, dynamic>>();
-    final servers = all
-        .where((s) => !s.containsKey('domains'))
-        .map((s) => s['address'])
-        .toList();
-    // Через туннель: так все DNS-запросы устройства идут одним постоянным
-    // HTTP/2-соединением, а не отдельным TCP до сервера на каждый запрос.
-    expect(servers, [
-      'https://1.1.1.1/dns-query',
-      'https://8.8.8.8/dns-query',
-    ]);
-    expect(all.last['address'], 'localhost');
-    expect(all.last['domains'], ['geosite:private']);
-    expect(all.last['skipFallback'], isTrue);
-    expect(all.last['finalQuery'], isTrue);
-  });
+  test(
+    'в общем переборе только DoH, системный DNS закрыт на приватные зоны',
+    () {
+      final all =
+          ((_generate(_domainServer)['dns'] as Map<String, dynamic>)['servers']
+                  as List)
+              .cast<Map<String, dynamic>>();
+      final servers = all
+          .where((s) => !s.containsKey('domains'))
+          .map((s) => s['address'])
+          .toList();
+      // Через туннель: так все DNS-запросы устройства идут одним постоянным
+      // HTTP/2-соединением, а не отдельным TCP до сервера на каждый запрос.
+      expect(servers, [
+        'https://1.1.1.1/dns-query',
+        'https://8.8.8.8/dns-query',
+      ]);
+      expect(all.last['address'], 'localhost');
+      expect(all.last['domains'], ['geosite:private']);
+      expect(all.last['skipFallback'], isTrue);
+      expect(all.last['finalQuery'], isTrue);
+    },
+  );
 
   // Адрес сервера остаётся единственным, что нельзя резолвить через туннель: чтобы до
   // сервера дозвониться, его адрес уже нужен. Отсюда отдельные записи со схемой
@@ -204,5 +207,95 @@ void main() {
         .map((s) => s is Map ? s['address'] : s)
         .toList();
     expect(servers.first, startsWith('https+local://'));
+
+    final bootstrap = ((ping['dns'] as Map<String, dynamic>)['servers'] as List)
+        .whereType<Map<String, dynamic>>()
+        .where(
+          (s) =>
+              (s['domains'] as List?)?.contains('full:nl.example.com') ?? false,
+        )
+        .toList();
+    expect(bootstrap.map((s) => s['address']), [
+      'https+local://1.1.1.1/dns-query',
+      'https+local://8.8.8.8/dns-query',
+      'localhost',
+    ]);
+    expect(bootstrap.last['finalQuery'], isTrue);
+    expect(bootstrap.last['unexpectedIPs'], [
+      '198.18.0.0/15',
+      '2001:2::/48',
+      'fc00::/18',
+    ]);
+  });
+
+  test('при белых списках пинг кладёт уже найденный IPv4 домена в hosts, '
+      'отсекая Fake IP и одиночный IPv6', () {
+    final resolved =
+        jsonDecode(
+              ConfigGeneratorV2.generatePingConfig(
+                _domainServer,
+                const AppSettings(),
+                socksPort: 10800,
+                resolvedServerIp: '198.51.100.77',
+              ),
+            )
+            as Map<String, dynamic>;
+    expect((resolved['dns'] as Map)['hosts'], {
+      'nl.example.com': '198.51.100.77',
+    });
+
+    final fake =
+        jsonDecode(
+              ConfigGeneratorV2.generatePingConfig(
+                _domainServer,
+                const AppSettings(),
+                socksPort: 10800,
+                resolvedServerIp: '198.18.0.42',
+              ),
+            )
+            as Map<String, dynamic>;
+    expect((fake['dns'] as Map).containsKey('hosts'), isFalse);
+
+    // Одиночный IPv6 в hosts при queryStrategy UseIPv4 роняет StaticHosts.Lookup в ErrEmptyResponse
+    final v6Only =
+        jsonDecode(
+              ConfigGeneratorV2.generatePingConfig(
+                _domainServer,
+                const AppSettings(),
+                socksPort: 10800,
+                resolvedServerIp: '2a01:4f8:c2c:1234::1',
+              ),
+            )
+            as Map<String, dynamic>;
+    expect((v6Only['dns'] as Map).containsKey('hosts'), isFalse);
+
+    // В TUN на ПК проверенный не-Fake IPv4 сохраняется в hosts, а Fake IP режется
+    final bound =
+        jsonDecode(
+              ConfigGeneratorV2.generatePingConfig(
+                _domainServer,
+                const AppSettings(),
+                socksPort: 10800,
+                resolvedServerIp: '198.51.100.77',
+                outboundInterface: 'Ethernet',
+              ),
+            )
+            as Map<String, dynamic>;
+    expect((bound['dns'] as Map)['hosts'], {'nl.example.com': '198.51.100.77'});
+
+    expect(ConfigGeneratorV2.isUsableResolvedServerIp('fc01::1'), isTrue);
+    expect(ConfigGeneratorV2.isUsableResolvedServerIp('fc00::1'), isFalse);
+    expect(
+      ConfigGeneratorV2.isUsableResolvedServerIp('fc00:0:3fff::1'),
+      isFalse,
+    );
+    expect(
+      ConfigGeneratorV2.isUsableResolvedServerIp('::ffff:198.18.0.42'),
+      isFalse,
+    );
+    expect(
+      ConfigGeneratorV2.isUsableResolvedServerIp('::ffff:198.51.100.77'),
+      isTrue,
+    );
   });
 }

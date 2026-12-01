@@ -550,9 +550,13 @@ class MihomoConfigGen {
     String input,
     AppSettings settings, {
     required int socksPort,
+    String? resolvedServerIp,
     bool httpInbound = false,
     String? outboundInterface,
   }) {
+    final validIp = usableResolvedServerIpv4(resolvedServerIp)
+        ? resolvedServerIp!.trim()
+        : null;
     // у готового Clash узлов-ссылок нет: buildProxies на нём бросал, и любой сервер из Clash-подписки не пинговался
     // вовсе (31.10.2026); узлы берём как у сервера маршрута, главный под именем proxyName
     final clash = CustomClashConfig.looksLikeClash(input)
@@ -567,7 +571,18 @@ class MihomoConfigGen {
         dns: _pingDns(),
         outboundInterface: outboundInterface,
       );
-      if (standalone != null) return jsonEncode(standalone);
+      if (standalone != null) {
+        final primaryDomain = clash.address.trim();
+        if (validIp != null &&
+            primaryDomain.isNotEmpty &&
+            InternetAddress.tryParse(primaryDomain) == null) {
+          standalone['hosts'] = <String, String>{
+            ...?((standalone['hosts'] as Map?)?.cast<String, String>()),
+            primaryDomain: validIp,
+          };
+        }
+        return jsonEncode(standalone);
+      }
       throw ArgumentError(
         clash.usesProviders
             ? 'mihomo: this Clash config takes its servers from proxy-providers, '
@@ -577,6 +592,15 @@ class MihomoConfigGen {
       );
     }
     final proxies = nodes?.proxies ?? buildProxies(input.trim());
+    final rawEntry = clash != null
+        ? clash.address.trim()
+        : proxies.isNotEmpty
+        ? CustomClashConfig.serverOf(proxies.first).address.trim()
+        : '';
+    final entryDomain =
+        rawEntry.isNotEmpty && InternetAddress.tryParse(rawEntry) == null
+        ? rawEntry
+        : null;
     return jsonEncode(<String, dynamic>{
       if (httpInbound) 'port': socksPort else 'socks-port': socksPort,
       'bind-address': '127.0.0.1',
@@ -589,6 +613,8 @@ class MihomoConfigGen {
       'geo-auto-update': false,
       'interface-name': ?outboundInterface,
       'dns': _pingDns(),
+      if (validIp != null && entryDomain != null)
+        'hosts': <String, String>{entryDomain: validIp},
       'proxies': proxies,
       if (nodes != null && nodes.groups.isNotEmpty)
         'proxy-groups': nodes.groups,

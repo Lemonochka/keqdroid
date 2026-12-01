@@ -161,6 +161,49 @@ void main() {
       expect((servers.last as Map)['address'], 'localhost');
     });
 
+    test(
+      'найденные IP доменных серверов и их localhost-фолбэк сохраняются при склейке пачки',
+      () {
+        final a = ConfigGeneratorV2.generatePingConfig(
+          'vless://00000000-0000-4000-8000-000000000000@bs1.example.com:443?type=tcp&security=tls&sni=sni.example#a',
+          const AppSettings(),
+          socksPort: 3101,
+          resolvedServerIp: '198.51.100.61',
+        );
+        final b = ConfigGeneratorV2.generatePingConfig(
+          'vless://00000000-0000-4000-8000-000000000000@bs2.example.com:443?type=tcp&security=tls&sni=sni.example#b',
+          const AppSettings(),
+          socksPort: 3102,
+          resolvedServerIp: '198.51.100.62',
+        );
+        final combined =
+            jsonDecode(
+                  MultiPingConfig.mergeXray([
+                    (id: 'a', configJson: a, port: 3101),
+                    (id: 'b', configJson: b, port: 3102),
+                  ]),
+                )
+                as Map<String, dynamic>;
+        final dns = combined['dns'] as Map<String, dynamic>;
+        expect(dns['hosts'], {
+          'bs1.example.com': '198.51.100.61',
+          'bs2.example.com': '198.51.100.62',
+        });
+        final servers = (dns['servers'] as List)
+            .whereType<Map<String, dynamic>>()
+            .toList();
+        expect(
+          servers.any(
+            (s) =>
+                s['address'] == 'localhost' &&
+                ((s['domains'] as List?)?.contains('full:bs2.example.com') ??
+                    false),
+          ),
+          isTrue,
+        );
+      },
+    );
+
     test('теги аутбаундов разведены', () {
       final tags = [
         for (final o in (merged['outbounds'] as List)) (o as Map)['tag'],
@@ -294,6 +337,103 @@ void main() {
               as Map<String, dynamic>;
       expect((http['listeners'] as List).first['type'], 'http');
     });
+
+    test(
+      'mihomo: найденные IP доменных серверов собираются в общий hosts и есть запасной system DNS',
+      () {
+        final a = MihomoConfigGen.generatePingConfig(
+          'vless://00000000-0000-4000-8000-000000000000@bs1.example.com:443?type=tcp&security=tls&sni=sni.example#a',
+          const AppSettings(),
+          socksPort: 3101,
+          resolvedServerIp: '198.51.100.61',
+        );
+        final b = MihomoConfigGen.generatePingConfig(
+          'trojan://pass@bs2.example.com:443?sni=sni.example#b',
+          const AppSettings(),
+          socksPort: 3102,
+          resolvedServerIp: '198.51.100.62',
+        );
+        final combined =
+            jsonDecode(
+                  MultiPingConfig.mergeMihomo([
+                    (id: 'a', configJson: a, port: 3101),
+                    (id: 'b', configJson: b, port: 3102),
+                  ], httpListeners: false),
+                )
+                as Map<String, dynamic>;
+        expect(combined['hosts'], {
+          'bs1.example.com': '198.51.100.61',
+          'bs2.example.com': '198.51.100.62',
+        });
+        expect(
+          ((combined['dns'] as Map)['nameserver'] as List),
+          contains('system'),
+        );
+
+        // Одиночный IPv6 при ipv6: false не попадает в hosts
+        final v6 =
+            jsonDecode(
+                  MihomoConfigGen.generatePingConfig(
+                    'trojan://pass@bs3.example.com:443?sni=sni.example#c',
+                    const AppSettings(),
+                    socksPort: 3103,
+                    resolvedServerIp: '2a01:4f8:c2c:1234::1',
+                  ),
+                )
+                as Map<String, dynamic>;
+        expect(v6.containsKey('hosts'), isFalse);
+
+        // Clash-профиль, где первый прокси задан IP, а второй доменом, не клеит IP первого ко второму
+        const mixedClash = '''
+proxies:
+  - {name: "IP1", type: trojan, server: 203.0.113.10, port: 443, password: password}
+  - {name: "DOM2", type: trojan, server: nl2.example.com, port: 443, password: password}
+proxy-groups:
+  - {name: Select, type: select, proxies: [IP1, DOM2]}
+rules:
+  - MATCH,Select
+''';
+        final mixedProbe =
+            jsonDecode(
+                  MihomoConfigGen.generatePingConfig(
+                    mixedClash,
+                    const AppSettings(),
+                    socksPort: 3104,
+                    resolvedServerIp: '203.0.113.10',
+                  ),
+                )
+                as Map<String, dynamic>;
+        expect(mixedProbe.containsKey('hosts'), isFalse);
+
+        // Clash WireGuard с peers получает найденный IPv4 домена из peers
+        const wgClash = '''
+proxies:
+  - name: "WG"
+    type: wireguard
+    ip: 10.0.0.2
+    private-key: AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=
+    peers:
+      - server: wg.example.com
+        port: 51820
+        public-key: BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB=
+        allowed-ips: ["0.0.0.0/0"]
+rules:
+  - MATCH,WG
+''';
+        final wgProbe =
+            jsonDecode(
+                  MihomoConfigGen.generatePingConfig(
+                    wgClash,
+                    const AppSettings(),
+                    socksPort: 3105,
+                    resolvedServerIp: '198.51.100.65',
+                    outboundInterface: 'Ethernet',
+                  ),
+                )
+                as Map<String, dynamic>;
+        expect(wgProbe['hosts'], {'wg.example.com': '198.51.100.65'});
+      },
+    );
   });
 
   // 31.10.2026: проба строилась только из ссылки, и сервер из Clash-подписки или файла не пинговался вовсе
@@ -653,7 +793,9 @@ rules:
             ),
           ],
         ).encode();
-        final xrayInputs = [untaggedJson, chainedJson, chainUri];
+        const domainLink =
+            'vless://00000000-0000-4000-8000-000000000000@bs.example.com:443?encryption=none&type=tcp&security=tls&sni=bs.example.com#bs';
+        final xrayInputs = [untaggedJson, chainedJson, chainUri, domainLink];
         final xrayMerged = MultiPingConfig.mergeXray([
           for (var i = 0; i < xrayInputs.length; i++)
             (
@@ -662,6 +804,9 @@ rules:
                 xrayInputs[i],
                 const AppSettings(),
                 socksPort: 3201 + i,
+                resolvedServerIp: xrayInputs[i] == domainLink
+                    ? '198.51.100.88'
+                    : null,
                 httpInbound: true,
               ),
               port: 3201 + i,
@@ -706,7 +851,7 @@ proxy-groups:
 rules:
   - MATCH,Select
 ''';
-        final mihomoInputs = [clashProfile, awg, chainUri];
+        final mihomoInputs = [clashProfile, awg, chainUri, domainLink];
         final mihomoMerged = MultiPingConfig.mergeMihomo([
           for (var i = 0; i < mihomoInputs.length; i++)
             (
@@ -715,6 +860,9 @@ rules:
                 mihomoInputs[i],
                 const AppSettings(),
                 socksPort: 3301 + i,
+                resolvedServerIp: mihomoInputs[i] == domainLink
+                    ? '198.51.100.88'
+                    : null,
                 httpInbound: true,
               ),
               port: 3301 + i,

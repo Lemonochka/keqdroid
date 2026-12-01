@@ -932,6 +932,7 @@ class PingService {
           serverConfig,
           settings,
           socksPort: socksPort,
+          resolvedServerIp: resolvedServerIp,
           httpInbound: !Platform.isAndroid,
           outboundInterface: outboundInterface,
         )
@@ -1239,12 +1240,23 @@ class PingService {
   ) => _resolveDeduplicatedIps(servers, (s) async {
     final host = s.address.trim();
     if (host.isEmpty || host == '0.0.0.0' || host == '::') return null;
-    if (InternetAddress.tryParse(host) != null) return host;
+    if (InternetAddress.tryParse(host) != null) {
+      return ConfigGeneratorV2.isUsableResolvedServerIp(host) ? host : null;
+    }
     try {
       final addresses = await InternetAddress.lookup(
         host,
       ).timeout(const Duration(seconds: 3));
-      if (addresses.isNotEmpty) return addresses.first.address;
+      for (final item in addresses) {
+        if (ConfigGeneratorV2.isUsableResolvedServerIpv4(item.address)) {
+          return item.address;
+        }
+      }
+      for (final item in addresses) {
+        if (ConfigGeneratorV2.isUsableResolvedServerIp(item.address)) {
+          return item.address;
+        }
+      }
     } catch (_) {}
     return null;
   });

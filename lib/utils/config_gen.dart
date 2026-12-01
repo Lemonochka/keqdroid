@@ -119,7 +119,11 @@ class ConfigGeneratorV2 {
     );
     if (outboundInterface != null) {
       _bindToInterface(config, outboundInterface);
-      config['dns'] = _pingDns();
+      final existingDns = config['dns'];
+      final existingHosts = existingDns is Map && existingDns['hosts'] is Map
+          ? Map<String, String>.from(existingDns['hosts'] as Map)
+          : const <String, String>{};
+      config['dns'] = _pingDns(hosts: existingHosts);
     }
     return jsonEncode(config);
   }
@@ -165,24 +169,64 @@ class ConfigGeneratorV2 {
 
   // тот же DoH, что в боевом конфиге: UDP-53 к 8.8.8.8 у части провайдеров подменяют, и пинг краснел бы на живом;
   // localhost закрыт от общего перебора, иначе при Fake IP мёртвый домен получал бы 198.18.x.x из системного DNS
-  static Map<String, dynamic> _pingDns() => {
-    'servers': [
-      'https+local://1.1.1.1/dns-query',
-      'https+local://8.8.8.8/dns-query',
-      {
-        'address': 'localhost',
-        'domains': const [
-          'domain:local',
-          'domain:lan',
-          'domain:home.arpa',
-          r'regexp:^[^.]+$',
+  static Map<String, dynamic> _pingDns({
+    List<String> bootstrapDomains = const [],
+    Map<String, String> hosts = const {},
+  }) {
+    final domains = bootstrapDomains.toSet().toList();
+    return {
+      if (hosts.isNotEmpty) 'hosts': hosts,
+      if (domains.isNotEmpty) 'enableParallelQuery': true,
+      'servers': [
+        if (domains.isNotEmpty) ...[
+          {
+            'address': 'https+local://1.1.1.1/dns-query',
+            'domains': domains,
+            'skipFallback': true,
+            'timeoutMs': 1200,
+          },
+          {
+            'address': 'https+local://8.8.8.8/dns-query',
+            'domains': domains,
+            'skipFallback': true,
+            'timeoutMs': 1200,
+          },
+          {
+            'address': 'localhost',
+            'domains': domains,
+            'skipFallback': true,
+            'finalQuery': true,
+            'tag': 'bootstrap-local',
+            'unexpectedIPs': const [
+              '198.18.0.0/15',
+              '2001:2::/48',
+              'fc00::/18',
+            ],
+          },
         ],
-        'skipFallback': true,
-        'finalQuery': true,
-      },
-    ],
-    'queryStrategy': 'UseIPv4',
-  };
+        'https+local://1.1.1.1/dns-query',
+        'https+local://8.8.8.8/dns-query',
+        {
+          'address': 'localhost',
+          'domains': const [
+            'domain:local',
+            'domain:lan',
+            'domain:home.arpa',
+            r'regexp:^[^.]+$',
+          ],
+          'skipFallback': true,
+          'finalQuery': true,
+        },
+      ],
+      'queryStrategy': 'UseIPv4',
+    };
+  }
+
+  static bool isUsableResolvedServerIp(String? raw) =>
+      usableResolvedServerIp(raw);
+
+  static bool isUsableResolvedServerIpv4(String? raw) =>
+      usableResolvedServerIpv4(raw);
 
   static const int ephemeralPingPort = 28150;
 
@@ -1139,10 +1183,24 @@ class ConfigGeneratorV2 {
         nativeTunInbound: nativeTunInbound,
         desktopTun: desktopTun,
       );
-      final serverAddress = resolvedServerIp?.trim().isNotEmpty == true
+      final serverAddress = isUsableResolvedServerIp(resolvedServerIp)
           ? resolvedServerIp!.trim()
           : custom.address;
-      final baseDns = _pingDns();
+      final customDomains = <String>[
+        for (final addr in [custom.address, ...allServerAddresses])
+          if (addr.trim().isNotEmpty && !_isIpLiteral(addr))
+            'full:${addr.trim()}',
+      ];
+      final customHosts =
+          custom.address.trim().isNotEmpty &&
+              !_isIpLiteral(custom.address) &&
+              isUsableResolvedServerIpv4(resolvedServerIp)
+          ? <String, String>{custom.address.trim(): resolvedServerIp!.trim()}
+          : const <String, String>{};
+      final baseDns = _pingDns(
+        bootstrapDomains: customDomains,
+        hosts: customHosts,
+      );
       final pingDns = authorPingDnsServers.isEmpty
           ? baseDns
           : <String, dynamic>{
@@ -2413,8 +2471,15 @@ class ConfigGeneratorV2 {
     final dnsCore = tunPassesIpv6 && core.dnsQueryStrategy == 'UseIPv4'
         ? core.copyWith(dnsQueryStrategy: 'UseIP')
         : core;
+    final pingHosts =
+        isPingMode &&
+            originalServerAddress.trim().isNotEmpty &&
+            !_isIpLiteral(originalServerAddress) &&
+            isUsableResolvedServerIpv4(serverAddress)
+        ? <String, String>{originalServerAddress.trim(): serverAddress.trim()}
+        : const <String, String>{};
     final dns = isPingMode
-        ? _pingDns()
+        ? _pingDns(bootstrapDomains: bootstrapDomains, hosts: pingHosts)
         : dnsCore.buildDnsBlock(
             directDomains: [...directDomains, ...placedDns.direct],
             liftedDomains: placedDns.lifted,
