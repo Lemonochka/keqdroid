@@ -419,12 +419,15 @@ class LinuxTunnelBackend
 
   static const _polkitRulePath = '/etc/polkit-1/rules.d/49-keqdroid-tun.rules';
 
-  static const _trustedCoresDir = '/usr/local/lib/keqdroid/cores';
+  // в /usr/local/lib у Fedora метка lib_t, с ней systemd оставляет ядро в init_t без доступа к /dev/net/tun (#36)
+  static const _trustedCoresDir = '/usr/local/libexec/keqdroid/bin';
+
+  static const _legacyTrustedCoresDir = '/usr/local/lib/keqdroid/cores';
 
   static const _runRootDir = '/run/keqdroid';
 
-  // v5 и старше обнуляли от root любой файл из аргумента, поэтому такой хелпер считается неустановленным
-  static const _helperVersionMark = '[wrap v6';
+  // v5 обнулял от root любой файл из аргумента, v6 падал под SELinux на Fedora (#36)
+  static const _helperVersionMark = '[wrap v7';
 
   // pkexec даёт root PATH=/usr/sbin:/usr/bin:/sbin:/bin, а на NixOS утилиты лежат только в /run/current-system/sw/bin;
   // дописано в конец, поэтому на других дистрибутивах команды находятся ровно как раньше
@@ -453,14 +456,13 @@ class LinuxTunnelBackend
 
   // Беспарольный хелпер может позвать любая программа пользователя, поэтому названное в аргументах читается
   // его правами, а root пишет только в свой /run/keqdroid/<uid>. Журнал отдан владельцу 0600, в нём адреса серверов.
-  // Ядро без пароля запускается только доверенной копией и под systemd с ProtectSystem=strict, так подсунутый
-  // конфиг не допишет файлы мимо RUN
+  // Без --pipe: dbus-broker под SELinux режет дескриптор O_APPEND в /run (#36), файл открывает сам systemd
   static const _tunWrapperBody =
       r'''PATH="$PATH:/run/current-system/sw/bin"; export PATH
 umask 022
 SB="$1"; CFG="$2"; GEO="$3"; SENT="$4"; APPPID="$5"; KIND="$6"
 HELPER=/usr/local/lib/keqdroid/core-tun-root
-CORES=/usr/local/lib/keqdroid/cores
+CORES=/usr/local/libexec/keqdroid/bin
 case "$KIND" in xray) NAME=keqrnel; EXT=json ;; mihomo) NAME=mihomo; EXT=yaml ;; *) exit 5 ;; esac
 case "$APPPID" in ''|*[!0-9]*) exit 5 ;; esac
 OWNER="${PKEXEC_UID:-$(id -u)}"
@@ -474,8 +476,8 @@ elif [ "$0" = "$HELPER" ]; then
 else
   as_owner() { "$@"; }
 fi
-if [ "$0" != "$HELPER" ] && [ -f "$HELPER" ] && ! grep -q '\[wrap v6' "$HELPER"; then
-  rm -f "$HELPER" /usr/local/lib/keqdroid/keqrnel-tun-root /etc/polkit-1/rules.d/49-keqdroid-tun.rules
+if [ "$0" != "$HELPER" ] && [ -f "$HELPER" ] && ! grep -q '\[wrap v7' "$HELPER"; then
+  rm -rf "$HELPER" /usr/local/lib/keqdroid/keqrnel-tun-root /usr/local/lib/keqdroid/cores "$CORES" /etc/polkit-1/rules.d/49-keqdroid-tun.rules
 fi
 RUN=/run/keqdroid/$OWNER
 UNIT=keqdroid-core-$OWNER
@@ -488,14 +490,18 @@ LOGF=$RUN/core.log
 if [ "$0" = "$HELPER" ]; then
   [ "$(as_owner cat -- "$SB" | sha256sum)" = "$(sha256sum <"$CORES/$NAME")" ] || exit 4
   SB=$CORES/$NAME
+else
+  as_owner cat -- "$SB" >"$RUN/$NAME" && chmod 0755 "$RUN/$NAME" || exit 5
+  SB=$RUN/$NAME
 fi
+[ -e /sys/fs/selinux/enforce ] && chcon -h -t bin_t "$SB" 2>/dev/null || true
 CONF=$RUN/config.$EXT
 as_owner cat -- "$CFG" >"$CONF" || exit 5
 for f in geoip.dat geosite.dat; do
   [ -n "$GEO" ] && as_owner test -f "$GEO/$f" && as_owner cat -- "$GEO/$f" >"$RUN/home/$f"
 done
 : >"$RUN/core.auth"
-echo "[wrap v6] start KIND=$KIND sandbox=${SANDBOX:-no} app=$(kill -0 "$APPPID" 2>/dev/null && echo y || echo n)" >>"$LOGF"
+echo "[wrap v7] start KIND=$KIND sandbox=${SANDBOX:-no} app=$(kill -0 "$APPPID" 2>/dev/null && echo y || echo n)" >>"$LOGF"
 if [ ! -e /dev/net/tun ]; then
   echo "[wrap] /dev/net/tun missing, loading module" >>"$LOGF"
   modprobe tun >>"$LOGF" 2>&1 || echo "[wrap] modprobe tun failed" >>"$LOGF"
@@ -506,7 +512,7 @@ else
   set -- "$SB" run -c "$CONF"
 fi
 if [ -n "$SANDBOX" ]; then
-  systemd-run --quiet --collect --wait --pipe --unit="$UNIT" -p ProtectSystem=strict -p ProtectHome=read-only -p ReadWritePaths="$RUN" --setenv=XRAY_LOCATION_ASSET="$RUN/home" "$@" >>"$LOGF" 2>&1 &
+  systemd-run --quiet --collect --wait --unit="$UNIT" -p ProtectSystem=strict -p ProtectHome=read-only -p ReadWritePaths="$RUN" -p StandardOutput="append:$LOGF" -p StandardError="append:$LOGF" --setenv=XRAY_LOCATION_ASSET="$RUN/home" "$@" >>"$LOGF" 2>&1 &
 else
   XRAY_LOCATION_ASSET="$RUN/home" "$@" >>"$LOGF" 2>&1 &
 fi
@@ -515,7 +521,7 @@ while [ -e "$SENT" ] && kill -0 "$APPPID" 2>/dev/null; do
   kill -0 "$sb" 2>/dev/null || break
   sleep 1
 done
-echo "[wrap v6] stop sent=$([ -e "$SENT" ] && echo y || echo n) app=$(kill -0 "$APPPID" 2>/dev/null && echo y || echo n) core=$(kill -0 "$sb" 2>/dev/null && echo y || echo n)" >>"$LOGF"
+echo "[wrap v7] stop sent=$([ -e "$SENT" ] && echo y || echo n) app=$(kill -0 "$APPPID" 2>/dev/null && echo y || echo n) core=$(kill -0 "$sb" 2>/dev/null && echo y || echo n)" >>"$LOGF"
 [ -n "$SANDBOX" ] && systemctl stop "$UNIT" >/dev/null 2>&1
 kill -TERM "$sb" 2>/dev/null
 wait "$sb"
@@ -580,8 +586,12 @@ polkit.addRule(function(action, subject) {
 $_rootPathLine
 set -e
 mkdir -p /usr/local/lib/keqdroid '$_trustedCoresDir'
-rm -f '$_legacyPolkitHelperPath'
+rm -rf '$_legacyPolkitHelperPath' '$_legacyTrustedCoresDir'
 $installCores
+if [ -e /sys/fs/selinux/enforce ]; then
+  restorecon -RF /usr/local/libexec/keqdroid 2>/dev/null || true
+  chcon -R -h -t bin_t '$_trustedCoresDir' 2>/dev/null || true
+fi
 cat > '$_polkitHelperPath' <<'KEQDROID_HELPER_EOF'
 $helper
 KEQDROID_HELPER_EOF
@@ -632,7 +642,8 @@ $run''';
   static String get _removeScript =>
       "$_rootPathLine; "
       "rm -f '$_polkitHelperPath' '$_legacyPolkitHelperPath' '$_polkitRulePath'; "
-      "rm -rf '$_trustedCoresDir'";
+      "rm -rf '$_trustedCoresDir' '$_legacyTrustedCoresDir'; "
+      "rmdir /usr/local/libexec/keqdroid /usr/local/lib/keqdroid 2>/dev/null || true";
 
   static Future<bool> removePasswordlessTun() async {
     if (!Platform.isLinux) return false;

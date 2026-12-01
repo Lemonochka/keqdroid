@@ -72,6 +72,51 @@ void main() {
     });
   });
 
+  group('SELinux on Fedora lets systemd-run launch the TUN core', () {
+    test('helper mark is bumped past v6 so broken installs get replaced', () {
+      expect(mark, '[wrap v7');
+    });
+
+    test('systemd-run writes logs without passing append fds via dbus-broker', () {
+      expect(body, isNot(contains('--pipe')));
+      expect(body, contains(r'-p StandardOutput="append:$LOGF"'));
+      expect(body, contains(r'-p StandardError="append:$LOGF"'));
+    });
+
+    test('trusted cores live in a bin_t path and get labeled on SELinux', () async {
+      expect(body, contains('CORES=/usr/local/libexec/keqdroid/bin\n'));
+      expect(body, isNot(contains('CORES=/usr/local/lib/keqdroid/cores')));
+      expect(
+        body,
+        contains(
+          r'[ -e /sys/fs/selinux/enforce ] && chcon -h -t bin_t "$SB"',
+        ),
+      );
+
+      final script = await LinuxTunnelBackend.installScriptForTest(
+        runAfter: false,
+      );
+      expect(script, contains("'/usr/local/libexec/keqdroid/bin'"));
+      expect(script, contains("rm -rf '/usr/local/lib/keqdroid/keqrnel-tun-root' '/usr/local/lib/keqdroid/cores'"));
+      expect(script, contains("chcon -R -h -t bin_t '/usr/local/libexec/keqdroid/bin'"));
+    });
+
+    test('one-off password runs stage the core out of /tmp before chcon', () {
+      expect(
+        body,
+        contains(
+          'else\n  as_owner cat -- "\$SB" >"\$RUN/\$NAME" && chmod 0755 "\$RUN/\$NAME" || exit 5\n  SB=\$RUN/\$NAME\nfi',
+        ),
+      );
+    });
+
+    test('removing passwordless TUN cleans both current and legacy core dirs', () {
+      final remove = LinuxTunnelBackend.removeScriptForTest;
+      expect(remove, contains("'/usr/local/libexec/keqdroid/bin'"));
+      expect(remove, contains("'/usr/local/lib/keqdroid/cores'"));
+    });
+  });
+
   group('the first password sets up passwordless TUN', () {
     test('and runs the core through the new helper right away', () async {
       final script = await LinuxTunnelBackend.installScriptForTest(
