@@ -419,6 +419,9 @@ class LinuxTunnelBackend
 
   static const _polkitRulePath = '/etc/polkit-1/rules.d/49-keqdroid-tun.rules';
 
+  static const _polkitPolicyPath =
+      '/usr/share/polkit-1/actions/com.keqdroid.tun.policy';
+
   // в /usr/local/lib у Fedora метка lib_t, с ней systemd оставляет ядро в init_t без доступа к /dev/net/tun (#36)
   static const _trustedCoresDir = '/usr/local/libexec/keqdroid/bin';
 
@@ -426,8 +429,8 @@ class LinuxTunnelBackend
 
   static const _runRootDir = '/run/keqdroid';
 
-  // v5 обнулял от root любой файл из аргумента, v6 падал под SELinux на Fedora (#36)
-  static const _helperVersionMark = '[wrap v7';
+  // v5 обнулял от root любой файл из аргумента, v6 падал под SELinux на Fedora (#36), v7 не знал .policy для polkit 0.105
+  static const _helperVersionMark = '[wrap v8';
 
   // pkexec даёт root PATH=/usr/sbin:/usr/bin:/sbin:/bin, а на NixOS утилиты лежат только в /run/current-system/sw/bin;
   // дописано в конец, поэтому на других дистрибутивах команды находятся ровно как раньше
@@ -447,6 +450,9 @@ class LinuxTunnelBackend
 
   @visibleForTesting
   static String get polkitRuleForTest => _polkitRuleContent;
+
+  @visibleForTesting
+  static String get polkitPolicyForTest => _polkitPolicyContent;
 
   @visibleForTesting
   static const polkitHelperPathForTest = _polkitHelperPath;
@@ -476,8 +482,8 @@ elif [ "$0" = "$HELPER" ]; then
 else
   as_owner() { "$@"; }
 fi
-if [ "$0" != "$HELPER" ] && [ -f "$HELPER" ] && ! grep -q '\[wrap v7' "$HELPER"; then
-  rm -rf "$HELPER" /usr/local/lib/keqdroid/keqrnel-tun-root /usr/local/lib/keqdroid/cores "$CORES" /etc/polkit-1/rules.d/49-keqdroid-tun.rules
+if [ "$0" != "$HELPER" ] && [ -f "$HELPER" ] && ! grep -q '\[wrap v8' "$HELPER"; then
+  rm -rf "$HELPER" /usr/local/lib/keqdroid/keqrnel-tun-root /usr/local/lib/keqdroid/cores "$CORES" /etc/polkit-1/rules.d/49-keqdroid-tun.rules /usr/share/polkit-1/actions/com.keqdroid.tun.policy
 fi
 RUN=/run/keqdroid/$OWNER
 UNIT=keqdroid-core-$OWNER
@@ -501,7 +507,7 @@ for f in geoip.dat geosite.dat; do
   [ -n "$GEO" ] && as_owner test -f "$GEO/$f" && as_owner cat -- "$GEO/$f" >"$RUN/home/$f"
 done
 : >"$RUN/core.auth"
-echo "[wrap v7] start KIND=$KIND sandbox=${SANDBOX:-no} app=$(kill -0 "$APPPID" 2>/dev/null && echo y || echo n)" >>"$LOGF"
+echo "[wrap v8] start KIND=$KIND sandbox=${SANDBOX:-no} app=$(kill -0 "$APPPID" 2>/dev/null && echo y || echo n)" >>"$LOGF"
 if [ ! -e /dev/net/tun ]; then
   echo "[wrap] /dev/net/tun missing, loading module" >>"$LOGF"
   modprobe tun >>"$LOGF" 2>&1 || echo "[wrap] modprobe tun failed" >>"$LOGF"
@@ -512,18 +518,22 @@ else
   set -- "$SB" run -c "$CONF"
 fi
 if [ -n "$SANDBOX" ]; then
-  systemd-run --quiet --collect --wait --unit="$UNIT" -p ProtectSystem=strict -p ProtectHome=read-only -p ReadWritePaths="$RUN" -p StandardOutput="append:$LOGF" -p StandardError="append:$LOGF" --setenv=XRAY_LOCATION_ASSET="$RUN/home" "$@" >>"$LOGF" 2>&1 &
+  systemd-run --quiet --collect --wait --unit="$UNIT" -p ProtectSystem=strict -p ProtectHome=read-only -p ReadWritePaths="$RUN" -p StandardOutput="append:$LOGF" -p StandardError="append:$LOGF" --setenv=HOME="$RUN/home" --setenv=TMPDIR="$RUN/home" --setenv=XRAY_LOCATION_ASSET="$RUN/home" "$@" >>"$LOGF" 2>&1 &
 else
-  XRAY_LOCATION_ASSET="$RUN/home" "$@" >>"$LOGF" 2>&1 &
+  HOME="$RUN/home" TMPDIR="$RUN/home" XRAY_LOCATION_ASSET="$RUN/home" "$@" >>"$LOGF" 2>&1 &
 fi
 sb=$!
-while [ -e "$SENT" ] && kill -0 "$APPPID" 2>/dev/null; do
+stop_core() {
+  [ -n "$SANDBOX" ] && systemctl stop "$UNIT" >/dev/null 2>&1
+  kill -TERM "$sb" 2>/dev/null
+}
+trap 'stop_core; wait "$sb"; exit 0' TERM INT HUP
+while as_owner test -e "$SENT" && kill -0 "$APPPID" 2>/dev/null; do
   kill -0 "$sb" 2>/dev/null || break
   sleep 1
 done
-echo "[wrap v7] stop sent=$([ -e "$SENT" ] && echo y || echo n) app=$(kill -0 "$APPPID" 2>/dev/null && echo y || echo n) core=$(kill -0 "$sb" 2>/dev/null && echo y || echo n)" >>"$LOGF"
-[ -n "$SANDBOX" ] && systemctl stop "$UNIT" >/dev/null 2>&1
-kill -TERM "$sb" 2>/dev/null
+echo "[wrap v8] stop sent=$(as_owner test -e "$SENT" && echo y || echo n) app=$(kill -0 "$APPPID" 2>/dev/null && echo y || echo n) core=$(kill -0 "$sb" 2>/dev/null && echo y || echo n)" >>"$LOGF"
+stop_core
 wait "$sb"
 ''';
 
@@ -531,12 +541,33 @@ wait "$sb"
       '''// keqdroid: passwordless authorization for TUN mode.
 // Removing this file restores the password prompt on every TUN connect.
 polkit.addRule(function(action, subject) {
-    if (action.id == "org.freedesktop.policykit.exec" &&
-        action.lookup("program") == "$_polkitHelperPath" &&
+    if ((action.id == "com.keqdroid.tun" ||
+         (action.id == "org.freedesktop.policykit.exec" &&
+          action.lookup("program") == "$_polkitHelperPath")) &&
         subject.local && subject.active) {
         return polkit.Result.YES;
     }
 });
+''';
+
+  // Ubuntu 22.04 поставляет polkit 0.105 без JavaScript rules.d: там беспарольный запуск работает только через .policy
+  static const _polkitPolicyContent =
+      '''<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE policyconfig PUBLIC
+ "-//freedesktop//DTD PolicyKit Policy Configuration 1.0//EN"
+ "http://www.freedesktop.org/standards/PolicyKit/1/policyconfig.dtd">
+<policyconfig>
+  <action id="com.keqdroid.tun">
+    <description>Run keqdroid TUN core</description>
+    <message>Authentication is required to start the keqdroid TUN tunnel</message>
+    <defaults>
+      <allow_any>auth_admin</allow_any>
+      <allow_inactive>auth_admin</allow_inactive>
+      <allow_active>yes</allow_active>
+    </defaults>
+    <annotate key="org.freedesktop.policykit.exec.path">$_polkitHelperPath</annotate>
+  </action>
+</policyconfig>
 ''';
 
   // правило не статим: /etc/polkit-1/rules.d с правами 0700, existsSync оттуда всегда false; признаком служит хелпер
@@ -544,8 +575,15 @@ polkit.addRule(function(action, subject) {
     if (!Platform.isLinux) return false;
     try {
       final helper = File(_polkitHelperPath);
-      return helper.existsSync() &&
-          helper.readAsStringSync().contains(_helperVersionMark);
+      if (!helper.existsSync() ||
+          !helper.readAsStringSync().contains(_helperVersionMark)) {
+        return false;
+      }
+      if (File('/usr/lib/policykit-1/polkitd').existsSync() &&
+          !File(_polkitPolicyPath).existsSync()) {
+        return false;
+      }
+      return true;
     } catch (_) {
       return false;
     }
@@ -578,13 +616,20 @@ polkit.addRule(function(action, subject) {
     final installCores = [
       for (final MapEntry(:key, :value) in cores.entries)
         if (value != null)
-          "install -m 0755 ${_shellQuote(value)} '$_trustedCoresDir/$key'",
+          "[ ! -L ${_shellQuote(value)} ] && as_owner cat -- ${_shellQuote(value)} > '$_trustedCoresDir/$key' && chmod 0755 '$_trustedCoresDir/$key'",
     ].join('\n');
     final run = runAfter ? "set +e\nexec '$_polkitHelperPath' \"\$@\"\n" : '';
     // <<'EOF' в кавычках: $1 и $(...) пишутся в файл буквально
     return '''
 $_rootPathLine
 set -e
+OWNER="\${PKEXEC_UID:-\$(id -u)}"
+if command -v setpriv >/dev/null 2>&1; then
+  GID=\$(getent passwd "\$OWNER" | cut -d: -f4)
+  as_owner() { setpriv --reuid="\$OWNER" --regid="\$GID" --clear-groups "\$@"; }
+else
+  as_owner() { "\$@"; }
+fi
 mkdir -p /usr/local/lib/keqdroid '$_trustedCoresDir'
 rm -rf '$_legacyPolkitHelperPath' '$_legacyTrustedCoresDir'
 $installCores
@@ -603,6 +648,13 @@ $_polkitRuleContent
 KEQDROID_RULE_EOF
 chmod 0644 '$_polkitRulePath'
 chown root:root '$_polkitRulePath' 2>/dev/null || true
+if [ -d /usr/share/polkit-1/actions ] && [ -w /usr/share/polkit-1/actions ]; then
+  cat > '$_polkitPolicyPath' <<'KEQDROID_POLICY_EOF'
+$_polkitPolicyContent
+KEQDROID_POLICY_EOF
+  chmod 0644 '$_polkitPolicyPath'
+  chown root:root '$_polkitPolicyPath' 2>/dev/null || true
+fi
 $run''';
   }
 
@@ -641,7 +693,7 @@ $run''';
 
   static String get _removeScript =>
       "$_rootPathLine; "
-      "rm -f '$_polkitHelperPath' '$_legacyPolkitHelperPath' '$_polkitRulePath'; "
+      "rm -f '$_polkitHelperPath' '$_legacyPolkitHelperPath' '$_polkitRulePath' '$_polkitPolicyPath'; "
       "rm -rf '$_trustedCoresDir' '$_legacyTrustedCoresDir'; "
       "rmdir /usr/local/libexec/keqdroid /usr/local/lib/keqdroid 2>/dev/null || true";
 
@@ -1229,7 +1281,10 @@ $run''';
       // обёртка не вышла вовремя: добиваем, чтобы root-ядро не держало TUN (может спросить пароль)
       try {
         final pkexec = LinuxCorePaths.findPkexec() ?? 'pkexec';
-        await Process.run(pkexec, ['pkill', '-TERM', '-x', coreName]);
+        await Process.run(
+          pkexec,
+          ['pkill', '-TERM', '-x', coreName],
+        ).timeout(const Duration(seconds: 5));
       } catch (_) {}
       try {
         proc.kill(ProcessSignal.sigkill);

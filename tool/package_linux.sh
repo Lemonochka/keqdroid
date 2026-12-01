@@ -225,8 +225,8 @@ Priority: optional
 Architecture: $ARCH_DEB
 Maintainer: $MAINTAINER
 Installed-Size: $INSTALLED_KB
-Depends: libgtk-3-0, libglib2.0-0, libstdc++6, zlib1g, libayatana-appindicator3-1
-Recommends: polkit-1 | policykit-1, gnome-shell-extension-appindicator, xdg-desktop-portal-gtk | xdg-desktop-portal-kde | xdg-desktop-portal-gnome | zenity
+Depends: libgtk-3-0t64 | libgtk-3-0, libglib2.0-0t64 | libglib2.0-0, libstdc++6, zlib1g, libx11-6, libayatana-appindicator3-1
+Recommends: pkexec | policykit-1, polkitd | policykit-1, gnome-shell-extension-appindicator, xdg-desktop-portal-gtk | xdg-desktop-portal-kde | xdg-desktop-portal-gnome | zenity
 Description: keqdroid proxy/VPN client
  Xray, mihomo and sing-box client with proxy and TUN modes.
  TUN mode requests root via pkexec (polkit) at connect time, so polkit and a
@@ -287,6 +287,7 @@ Requires:       libgtk-3.so.0()(64bit)
 Requires:       libglib-2.0.so.0()(64bit)
 Requires:       libstdc++.so.6()(64bit)
 Requires:       libz.so.1()(64bit)
+Requires:       libX11.so.6()(64bit)
 Recommends:     polkit
 
 %global debug_package %{nil}

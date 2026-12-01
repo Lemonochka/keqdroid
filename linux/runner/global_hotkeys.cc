@@ -290,7 +290,8 @@ void BindCurrent() {
 void OnSessionCreated(guint response, GVariant* results) {
   const gchar* session = nullptr;
   if (response != 0 || results == nullptr ||
-      !g_variant_lookup(results, "session_handle", "&s", &session)) {
+      (!g_variant_lookup(results, "session_handle", "&s", &session) &&
+       !g_variant_lookup(results, "session_handle", "&o", &session))) {
     g_warning("Global shortcuts: could not create a portal session");
     PortalFinish(AllActions(g_portal_specs));
     return;
@@ -454,4 +455,28 @@ void keqdroid_global_hotkeys_register(FlBinaryMessenger* messenger) {
       fl_method_channel_new(messenger, kChannel, FL_METHOD_CODEC(codec));
   fl_method_channel_set_method_call_handler(g_channel, HandleMethodCall,
                                             nullptr, nullptr);
+}
+
+void keqdroid_global_hotkeys_shutdown() {
+#ifdef GDK_WINDOWING_X11
+  X11UngrabAll();
+  if (g_filter_installed) {
+    GdkWindow* root = gdk_get_default_root_window();
+    if (root != nullptr) gdk_window_remove_filter(root, X11Filter, nullptr);
+    g_filter_installed = false;
+  }
+#endif
+  if (g_activated_subscription != 0) {
+    GDBusConnection* bus = keqdroid_portal::Bus();
+    if (bus != nullptr) {
+      g_dbus_connection_signal_unsubscribe(bus, g_activated_subscription);
+    }
+    g_activated_subscription = 0;
+  }
+  CloseSession();
+  if (g_channel != nullptr) {
+    fl_method_channel_set_method_call_handler(g_channel, nullptr, nullptr,
+                                              nullptr);
+    g_clear_object(&g_channel);
+  }
 }

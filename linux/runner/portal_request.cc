@@ -4,8 +4,8 @@ namespace keqdroid_portal {
 
 namespace {
 
-// Registry сверяет id с именем ярлыка, ярлык у пакетов и AppImage keqdroid.desktop
-constexpr char kAppId[] = "keqdroid";
+// Registry требует валидный D-Bus application id с точкой и сверяет его с com.keqdroid.keqdroid.desktop
+constexpr char kAppId[] = APPLICATION_ID;
 
 GDBusConnection* g_bus = nullptr;
 bool g_bus_tried = false;
@@ -13,7 +13,11 @@ guint g_token_counter = 0;
 
 // путь Request по спецификации: подписаться на Response надо до вызова, иначе ответ может прийти раньше
 std::string RequestPath(const std::string& token) {
-  std::string sender = g_dbus_connection_get_unique_name(g_bus) + 1;
+  const gchar* unique = g_dbus_connection_get_unique_name(g_bus);
+  if (unique == nullptr || unique[0] == '\0') {
+    return std::string(kPath) + "/request/unknown/" + token;
+  }
+  std::string sender = unique[0] == ':' ? unique + 1 : unique;
   for (auto& c : sender) {
     if (c == '.') c = '_';
   }

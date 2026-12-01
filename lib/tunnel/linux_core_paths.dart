@@ -67,7 +67,7 @@ class LinuxCorePaths {
         final src = File(p.join(geoDir, name));
         if (!src.existsSync()) continue;
         final dst = File(p.join(dir.path, name));
-        if (dst.existsSync() && dst.lengthSync() == src.lengthSync()) continue;
+        if (_sameSizeAndNotOlder(dst, src)) continue;
         try {
           await replaceAtomically(dst.path, (tmp) => src.copy(tmp));
         } catch (e) {
@@ -202,12 +202,20 @@ class LinuxCorePaths {
         _staging.remove(fileName);
       });
 
+  static bool _sameSizeAndNotOlder(File dst, File src) {
+    if (!dst.existsSync()) return false;
+    final dstStat = dst.statSync();
+    final srcStat = src.statSync();
+    return dstStat.size == srcStat.size &&
+        !dstStat.modified.isBefore(srcStat.modified);
+  }
+
   static Future<String> _stage(String src, String fileName) async {
     try {
       final dstPath = p.join(await _coresCacheDir(), fileName);
       final dst = File(dstPath);
       final srcFile = File(src);
-      if (!dst.existsSync() || dst.lengthSync() != srcFile.lengthSync()) {
+      if (!_sameSizeAndNotOlder(dst, srcFile)) {
         await replaceAtomically(dstPath, (tmp) => srcFile.copy(tmp));
       }
       await _ensureExecutable(dstPath);

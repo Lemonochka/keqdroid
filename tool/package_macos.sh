@@ -249,6 +249,8 @@ for arch in "${ARCHS[@]}"; do
   done
 
   # Re-sign cores and rebuild keqdroid-tun if needed so embedded SHA-256 always matches signed bytes.
+  PRE_XRAY_SHA="$(sha256_file "$BIN_DST/xray")"
+  PRE_MIHOMO_SHA="$(sha256_file "$BIN_DST/mihomo")"
   codesign --force --sign "$SIGN_IDENTITY" "$BIN_DST/xray"
   codesign --force --sign "$SIGN_IDENTITY" "$BIN_DST/mihomo"
   XRAY_SHA="$(sha256_file "$BIN_DST/xray")"
@@ -264,6 +266,9 @@ for arch in "${ARCHS[@]}"; do
         .
     )
     chmod 0755 "$BIN_DST/keqdroid-tun"
+  elif [ "$XRAY_SHA" != "$PRE_XRAY_SHA" ] || [ "$MIHOMO_SHA" != "$PRE_MIHOMO_SHA" ]; then
+    echo "Error: codesign modified core binaries, and 'go' is not installed to re-embed SHA-256 into keqdroid-tun" >&2
+    exit 1
   fi
   codesign --force --sign "$SIGN_IDENTITY" "$BIN_DST/keqdroid-tun"
 

@@ -61,7 +61,10 @@ class LinuxSystemProxy {
     'NoProxyFor',
   ];
 
-  bool get _isKde => desktop.split(':').contains('KDE');
+  bool get _isKde => desktop
+      .split(':')
+      .map((s) => s.trim().toLowerCase())
+      .any((s) => s == 'kde' || s == 'plasma' || s == 'kde-plasma');
 
   Future<bool> enable({required int httpPort, required int socksPort}) async {
     // снимок уже лежит, если прошлая сессия упала: в нём настоящие настройки, а текущие наши
@@ -234,6 +237,7 @@ class LinuxSystemProxy {
         final r = await run(tool, [
           '--file', 'kioslaverc', '--group', 'Proxy Settings', '--key', key, //
           if (value.isEmpty) '--delete' else value,
+          if (tool == 'kwriteconfig6') '--notify',
         ]);
         if (r == null) {
           found = false;
@@ -247,7 +251,7 @@ class LinuxSystemProxy {
         '--type=signal',
         '/KIO/Scheduler',
         'org.kde.KIO.Scheduler.reparseSlaveConfiguration',
-        "string:''",
+        'string:',
       ]);
       return ok;
     }

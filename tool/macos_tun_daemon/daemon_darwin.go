@@ -674,20 +674,13 @@ func stageGeoFile(src, dst string, allowedUID uint32) {
 		_ = os.Remove(dst)
 		_ = os.Remove(stampPath)
 	}
-	if !dirTraversableByUser(filepath.Dir(src), allowedUID) {
-		if _, err := os.Stat(filepath.Dir(src)); errors.Is(err, os.ErrNotExist) {
+	f, missing := openVerifiedUserFile(src, allowedUID)
+	if f == nil {
+		if missing {
 			clearStaged()
 		}
 		return
 	}
-	fd, err := unix.Open(src, unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
-	if err != nil {
-		if errors.Is(err, unix.ENOENT) {
-			clearStaged()
-		}
-		return
-	}
-	f := os.NewFile(uintptr(fd), src)
 	defer f.Close()
 
 	st, err := f.Stat()
@@ -747,33 +740,63 @@ func userInGroup(uid, gid uint32) bool {
 	return false
 }
 
-func dirTraversableByUser(dir string, allowedUID uint32) bool {
-	clean := filepath.Clean(dir)
+// открывает лист через Openat от проверенного по (dev, ino) дескриптора каталога, исключая подмену родителя симлинком
+func openVerifiedUserFile(src string, allowedUID uint32) (*os.File, bool) {
+	clean := filepath.Clean(src)
 	if !filepath.IsAbs(clean) {
-		return false
+		return nil, false
 	}
-	resolved, err := filepath.EvalSymlinks(clean)
+	base := filepath.Base(clean)
+	if base == "" || base == "." || base == "/" {
+		return nil, false
+	}
+	parent, err := filepath.EvalSymlinks(filepath.Dir(clean))
 	if err != nil {
-		return false
+		return nil, errors.Is(err, os.ErrNotExist)
 	}
-	for cur := resolved; ; {
+	var wantDev int32
+	var wantIno uint64
+	var capturedLeaf bool
+	for cur := parent; ; {
 		st, err := os.Lstat(cur)
 		if err != nil || !st.IsDir() {
-			return false
+			return nil, errors.Is(err, os.ErrNotExist)
 		}
 		sys, ok := st.Sys().(*syscall.Stat_t)
 		if !ok {
-			return false
+			return nil, false
+		}
+		if !capturedLeaf {
+			wantDev = sys.Dev
+			wantIno = sys.Ino
+			capturedLeaf = true
 		}
 		if !userCanAccessMode(allowedUID, sys.Uid, sys.Gid, st.Mode().Perm(), 0o100, 0o010, 0o001) {
-			return false
+			return nil, false
 		}
-		parent := filepath.Dir(cur)
-		if parent == cur {
-			return true
+		up := filepath.Dir(cur)
+		if up == cur {
+			break
 		}
-		cur = parent
+		cur = up
 	}
+
+	dirFd, err := unix.Open(parent, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+	if err != nil {
+		return nil, errors.Is(err, unix.ENOENT)
+	}
+	defer unix.Close(dirFd)
+
+	var dirStat unix.Stat_t
+	if err := unix.Fstat(dirFd, &dirStat); err != nil || dirStat.Dev != wantDev || dirStat.Ino != wantIno {
+		return nil, false
+	}
+
+	fd, err := unix.Openat(dirFd, base, unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+	if err != nil {
+		return nil, errors.Is(err, unix.ENOENT)
+	}
+	return os.NewFile(uintptr(fd), clean), false
 }
 
 func sha256Hex(data []byte) string {
