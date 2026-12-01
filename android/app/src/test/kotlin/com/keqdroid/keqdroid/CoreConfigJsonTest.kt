@@ -184,4 +184,15 @@ class CoreConfigJsonTest {
         val out = mihomoConfigWithPhysicalDns(raw, listOf("83.149.24.2"))
         assertEquals(raw, out)
     }
+
+    @Test
+    fun `handover config is reapplied when physical DNS disappears back to the raw config`() {
+        val raw = """{"dns":{"enable":true,"nameserver":["system"]}}"""
+        val onWifi = mihomoConfigWithPhysicalDns(raw, listOf("192.168.1.1"))
+        val afterWifiLost = mihomoConfigWithPhysicalDns(raw, emptyList())
+
+        assertEquals(raw, afterWifiLost)
+        assertTrue(shouldApplyMihomoHandoverConfig(lastApplied = onWifi, nextFinal = afterWifiLost))
+        assertFalse(shouldApplyMihomoHandoverConfig(lastApplied = afterWifiLost, nextFinal = afterWifiLost))
+    }
 }

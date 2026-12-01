@@ -101,12 +101,9 @@ void main() {
       );
     });
 
-    test('несколько отпечатков в pcs не пиним вовсе', () {
-      // fingerprint у ядра одной строкой, а какой из отпечатков относится к
-      // листу цепочки, из ссылки не видно. Взятый наугад чужой отпечаток
-      // закрыл бы соединение совсем.
-      final p = _proxy(
-        MihomoConfigGen.build(
+    test('несколько разных отпечатков в pcs отвергаются с ошибкой, а дубль одного сохраняет пин', () {
+      expect(
+        () => MihomoConfigGen.build(
           'vless://uuid@vps1.example.org:8443?type=tcp&security=tls'
           '&sni=spotify.com&vcn=vps1.example.org'
           '&pcs=c88234050d72a3e9430ec7738636806deaf85c3708fee0fd9202ebd917e2c843'
@@ -114,9 +111,24 @@ void main() {
           const AppSettings(),
           socksPort: 2080,
         ),
+        throwsArgumentError,
       );
-      expect(p['name-cert-verify'], 'vps1.example.org');
-      expect(p.containsKey('fingerprint'), isFalse);
+
+      final dup = _proxy(
+        MihomoConfigGen.build(
+          'vless://uuid@vps1.example.org:8443?type=tcp&security=tls'
+          '&sni=spotify.com&vcn=vps1.example.org'
+          '&pcs=c88234050d72a3e9430ec7738636806deaf85c3708fee0fd9202ebd917e2c843'
+          '%2CC88234050D72A3E9430EC7738636806DEAF85C3708FEE0FD9202EBD917E2C843',
+          const AppSettings(),
+          socksPort: 2080,
+        ),
+      );
+      expect(dup['name-cert-verify'], 'vps1.example.org');
+      expect(
+        dup['fingerprint'],
+        'c88234050d72a3e9430ec7738636806deaf85c3708fee0fd9202ebd917e2c843',
+      );
     });
 
     test('у reality пиннинга сертификата не появляется', () {

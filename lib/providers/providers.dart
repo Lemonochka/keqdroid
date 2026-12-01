@@ -102,14 +102,28 @@ part 'subscriptions_provider.dart';
 part 'template_groups_provider.dart';
 part 'vpn_state_provider.dart';
 
-Future<String?> _resolveFirstAddress(String host) =>
-    resolveFirstServerAddress(host);
+Future<String?> _resolveFirstAddress(
+  String host, {
+  AppSettings? settings,
+  int? localHttpProxyPort,
+}) => resolveFirstServerAddress(
+  host,
+  settings: settings,
+  localHttpProxyPort: localHttpProxyPort,
+);
 
 @visibleForTesting
 Future<String?> resolveFirstServerAddress(
   String host, {
+  AppSettings? settings,
+  int? localHttpProxyPort,
   Future<List<InternetAddress>> Function(String)? lookup,
-}) => DohLookup.resolveServerAddress(host, systemLookup: lookup);
+}) => DohLookup.resolveServerAddress(
+  host,
+  settings: settings,
+  localHttpProxyPort: localHttpProxyPort,
+  systemLookup: lookup,
+);
 
 final storageProvider = Provider<StorageService>((ref) {
   throw UnimplementedError('Override storageProvider before runApp');

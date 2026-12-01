@@ -4,13 +4,17 @@ import 'dart:typed_data';
 
 import 'package:flutter/foundation.dart' show visibleForTesting;
 
+import '../models/app_settings.dart';
+import '../models/xray_core_settings.dart';
 import 'config_gen.dart';
+import 'local_vpn_proxy.dart';
+import 'rule_lists.dart';
 
 // домен VPN-сервера резолвим сперва по DoH мимо провайдера, а к системному DNS уходим только при глушении DoH
 class DohLookup {
   DohLookup._();
 
-  static const _endpoints = [
+  static const _defaultEndpoints = [
     'https://1.1.1.1/dns-query',
     'https://8.8.8.8/dns-query',
   ];
@@ -24,10 +28,19 @@ class DohLookup {
   static Future<String?> Function(String host)? debugDohQuery;
 
   @visibleForTesting
+  static Future<String?> Function(
+    String host, {
+    required List<String> endpoints,
+    required int? localHttpProxyPort,
+  })? debugDohTransport;
+
+  @visibleForTesting
   static void resetCooldownForTesting() => _dohDeadUntil = null;
 
   static Future<String?> resolveServerAddress(
     String host, {
+    AppSettings? settings,
+    int? localHttpProxyPort,
     Future<List<InternetAddress>> Function(String)? systemLookup,
   }) async {
     final trimmed = host.trim();
@@ -38,8 +51,28 @@ class DohLookup {
           : null;
     }
 
-    final viaDoh = await _tryDoh(trimmed);
-    if (viaDoh != null) return viaDoh;
+    final fromHosts = _lookupStaticHost(trimmed, settings);
+    if (fromHosts != null) return fromHosts;
+
+    final plan = _planForHost(trimmed, settings);
+    if (plan.letCoreResolve) return null;
+
+    if (plan.endpoints.isNotEmpty) {
+      final viaDoh = await _tryDoh(
+        trimmed,
+        endpoints: plan.endpoints,
+        localHttpProxyPort: localHttpProxyPort,
+        useSharedCooldown: plan.isDefaultPublic && localHttpProxyPort == null,
+      );
+      if (viaDoh != null) return viaDoh;
+    }
+
+    // на Android пакет приложения исключён из TUN: при живом VPN системный getaddrinfo ушёл бы мимо туннеля
+    if (Platform.isAndroid &&
+        localHttpProxyPort != null &&
+        systemLookup == null) {
+      return null;
+    }
 
     try {
       final addresses = await (systemLookup != null
@@ -59,71 +92,364 @@ class DohLookup {
     return null;
   }
 
-  static Future<String?> _tryDoh(String host) async {
-    final override = debugDohQuery;
-    if (override != null) {
+  static Future<bool> hostResolvesToDisallowedViaProxy(
+    String host, {
+    required int proxyPort,
+    required bool Function(InternetAddress) isDisallowed,
+  }) async {
+    final clean =
+        (host.startsWith('[') && host.endsWith(']')
+                ? host.substring(1, host.length - 1)
+                : host)
+            .trim();
+    if (clean.isEmpty || InternetAddress.tryParse(clean) != null) return false;
+
+    for (final qtype in const [1, 28]) {
+      final wire = encodeQuery(clean, qtype: qtype);
+      if (wire == null) return false;
+      final bytes = await _postWireToFirstReachable(
+        wire,
+        endpoints: _defaultEndpoints,
+        localHttpProxyPort: proxyPort,
+      );
+      if (bytes == null) return false;
+      final addrs = decodeAddresses(bytes);
+      if (addrs.any(isDisallowed)) return true;
+    }
+    return false;
+  }
+
+  static String? _lookupStaticHost(String host, AppSettings? settings) {
+    if (settings == null) return null;
+    final rawHosts = settings.xrayCore.dnsHosts.trim();
+    if (rawHosts.isEmpty) return null;
+    final entries = XrayCoreSettings.parseDnsHosts(rawHosts).entries;
+    if (entries.isEmpty) return null;
+
+    final lower = host.toLowerCase();
+    List<String>? matched = entries[lower];
+    if (matched == null) {
+      var bestLen = -1;
+      for (final entry in entries.entries) {
+        final key = entry.key;
+        if (!key.startsWith('*.')) continue;
+        final suffix = key.substring(2);
+        if (suffix.isEmpty) continue;
+        if ((lower == suffix || lower.endsWith('.$suffix')) &&
+            suffix.length > bestLen) {
+          bestLen = suffix.length;
+          matched = entry.value;
+        }
+      }
+    }
+    if (matched == null) return null;
+    for (final ip in matched) {
+      if (ConfigGeneratorV2.isUsableResolvedServerIpv4(ip)) return ip;
+    }
+    for (final ip in matched) {
+      if (ConfigGeneratorV2.isUsableResolvedServerIp(ip)) return ip;
+    }
+    return null;
+  }
+
+  static ({
+    List<String> endpoints,
+    bool isDefaultPublic,
+    bool letCoreResolve,
+  })
+  _planForHost(String host, AppSettings? settings) {
+    if (settings == null) {
+      return (
+        endpoints: _defaultEndpoints,
+        isDefaultPublic: true,
+        letCoreResolve: false,
+      );
+    }
+    final core = settings.xrayCore;
+    final lower = host.toLowerCase();
+
+    if (core.dnsPolicy.trim().isNotEmpty) {
+      final policies = XrayCoreSettings.parseDnsPolicy(core.dnsPolicy).entries;
+      List<String>? matched = policies[lower];
+      if (matched == null) {
+        var bestLen = -1;
+        for (final entry in policies.entries) {
+          final key = entry.key;
+          if (!key.startsWith('*.')) continue;
+          final suffix = key.substring(2);
+          if (suffix.isEmpty) continue;
+          if ((lower == suffix || lower.endsWith('.$suffix')) &&
+              suffix.length > bestLen) {
+            bestLen = suffix.length;
+            matched = entry.value;
+          }
+        }
+      }
+      if (matched != null && matched.isNotEmpty) {
+        final doh = _ipLiteralDohUrls(matched);
+        if (doh.isNotEmpty) {
+          return (
+            endpoints: doh,
+            isDefaultPublic: false,
+            letCoreResolve: false,
+          );
+        }
+        final wantsSystem = matched.any((s) {
+          final v = s.trim().toLowerCase();
+          return v == 'localhost' || v == 'system';
+        });
+        return (
+          endpoints: const [],
+          isDefaultPublic: false,
+          letCoreResolve: !wantsSystem,
+        );
+      }
+    }
+
+    if (core.dnsSplitDirectDomains &&
+        _matchesDirectDomainRule(lower, settings.directRules)) {
+      return (
+        endpoints: const [],
+        isDefaultPublic: false,
+        letCoreResolve: false,
+      );
+    }
+
+    if (core.dnsUseCustom) {
+      final doh = _ipLiteralDohUrls(
+        core.dnsServers.split(RegExp(r'[\r\n,;]+')),
+      );
+      return (
+        endpoints: doh,
+        isDefaultPublic: false,
+        letCoreResolve: false,
+      );
+    }
+
+    return (
+      endpoints: _defaultEndpoints,
+      isDefaultPublic: true,
+      letCoreResolve: false,
+    );
+  }
+
+  static bool _matchesDirectDomainRule(String lowerHost, String rawRules) {
+    if (rawRules.trim().isEmpty) return false;
+    for (final raw in routingEntries(rawRules)) {
+      if (isRuleListUrl(raw)) continue;
+      var token = raw.trim().toLowerCase();
+      if (token.isEmpty ||
+          token.startsWith('geosite:') ||
+          token.startsWith('geoip:') ||
+          token.startsWith('ext:') ||
+          token.startsWith('regexp:')) {
+        continue;
+      }
+      if (token.startsWith('full:')) {
+        if (lowerHost == token.substring(5).trim()) return true;
+        continue;
+      }
+      if (token.startsWith('domain:')) {
+        token = token.substring(7).trim();
+      } else if (token.startsWith('*.')) {
+        token = token.substring(2).trim();
+      } else if (token.startsWith('.')) {
+        token = token.substring(1).trim();
+      }
+      if (token.isEmpty ||
+          token.contains('/') ||
+          InternetAddress.tryParse(token) != null) {
+        continue;
+      }
+      if (lowerHost == token || lowerHost.endsWith('.$token')) return true;
+    }
+    return false;
+  }
+
+  static List<String> _ipLiteralDohUrls(Iterable<String> rawServers) {
+    final out = <String>{};
+    for (final item in rawServers) {
+      var s = item.trim();
+      if (s.isEmpty) continue;
+      if (s.toLowerCase().startsWith('https+local://')) {
+        s = 'https://${s.substring('https+local://'.length)}';
+      }
+      if (!s.toLowerCase().startsWith('https://')) continue;
+      final uri = Uri.tryParse(s);
+      if (uri == null || uri.host.isEmpty) continue;
+      final cleanHost =
+          uri.host.startsWith('[') && uri.host.endsWith(']')
+          ? uri.host.substring(1, uri.host.length - 1)
+          : uri.host;
+      if (InternetAddress.tryParse(cleanHost) == null) continue;
+      final normalized = uri.path.isEmpty || uri.path == '/'
+          ? uri.replace(path: '/dns-query').toString()
+          : uri.toString();
+      out.add(normalized);
+    }
+    return out.toList();
+  }
+
+  static Future<String?> _tryDoh(
+    String host, {
+    required List<String> endpoints,
+    required int? localHttpProxyPort,
+    required bool useSharedCooldown,
+  }) async {
+    final transportOverride = debugDohTransport;
+    if (transportOverride != null) {
       final now = DateTime.now();
-      if (_dohDeadUntil != null && now.isBefore(_dohDeadUntil!)) return null;
+      if (useSharedCooldown &&
+          _dohDeadUntil != null &&
+          now.isBefore(_dohDeadUntil!)) {
+        return null;
+      }
       try {
-        final ip = await override(host);
+        final ip = await transportOverride(
+          host,
+          endpoints: endpoints,
+          localHttpProxyPort: localHttpProxyPort,
+        );
         if (ip != null && ConfigGeneratorV2.isUsableResolvedServerIpv4(ip)) {
-          _dohDeadUntil = null;
+          if (useSharedCooldown) _dohDeadUntil = null;
           return ip;
         }
         return null;
       } catch (_) {
-        _dohDeadUntil = DateTime.now().add(_deadCooldown);
+        if (useSharedCooldown) {
+          _dohDeadUntil = DateTime.now().add(_deadCooldown);
+        }
+        return null;
+      }
+    }
+
+    final override = debugDohQuery;
+    if (override != null) {
+      final now = DateTime.now();
+      if (useSharedCooldown &&
+          _dohDeadUntil != null &&
+          now.isBefore(_dohDeadUntil!)) {
+        return null;
+      }
+      try {
+        final ip = await override(host);
+        if (ip != null && ConfigGeneratorV2.isUsableResolvedServerIpv4(ip)) {
+          if (useSharedCooldown) _dohDeadUntil = null;
+          return ip;
+        }
+        return null;
+      } catch (_) {
+        if (useSharedCooldown) {
+          _dohDeadUntil = DateTime.now().add(_deadCooldown);
+        }
         return null;
       }
     }
     if (Platform.environment.containsKey('FLUTTER_TEST')) return null;
 
     final now = DateTime.now();
-    if (_dohDeadUntil != null && now.isBefore(_dohDeadUntil!)) return null;
+    if (useSharedCooldown &&
+        _dohDeadUntil != null &&
+        now.isBefore(_dohDeadUntil!)) {
+      return null;
+    }
 
     final wire = encodeAQuery(host);
     if (wire == null) return null;
 
+    final bytes = await _postWireToFirstReachable(
+      wire,
+      endpoints: endpoints,
+      localHttpProxyPort: localHttpProxyPort,
+      onAllTransportFailed: useSharedCooldown
+          ? () => _dohDeadUntil = DateTime.now().add(_deadCooldown)
+          : null,
+    );
+    if (bytes == null) return null;
+    if (useSharedCooldown) _dohDeadUntil = null;
+    return decodeAResponse(bytes);
+  }
+
+  static Future<Uint8List?> _postWireToFirstReachable(
+    Uint8List wire, {
+    required List<String> endpoints,
+    required int? localHttpProxyPort,
+    void Function()? onAllTransportFailed,
+  }) async {
     var transportFailed = 0;
-    for (final endpoint in _endpoints) {
-      final client = HttpClient()..connectionTimeout = _timeout;
-      try {
-        final req = await client.postUrl(Uri.parse(endpoint)).timeout(_timeout);
-        req.headers
-          ..set(HttpHeaders.contentTypeHeader, 'application/dns-message')
-          ..set(HttpHeaders.acceptHeader, 'application/dns-message');
-        req.contentLength = wire.length;
-        req.add(wire);
-        final resp = await req.close().timeout(_timeout);
-        if (resp.statusCode != 200) {
-          await resp.drain<void>();
-          transportFailed++;
-          continue;
-        }
-        final builder = BytesBuilder(copy: false);
-        await for (final chunk in resp.timeout(_timeout)) {
-          builder.add(chunk);
-          if (builder.length > 4096) break;
-        }
-        final ip = decodeAResponse(builder.takeBytes());
-        _dohDeadUntil = null;
-        if (ip != null) return ip;
-        // NXDOMAIN или NODATA: сам DoH жив, второй резолвер скажет то же
-        return null;
-      } catch (_) {
-        transportFailed++;
-      } finally {
-        client.close(force: true);
-      }
+    for (final endpoint in endpoints) {
+      final respBytes = await _postSingleEndpoint(
+        endpoint,
+        wire,
+        localHttpProxyPort: localHttpProxyPort,
+        allowAuthRetry: true,
+      );
+      if (respBytes != null) return respBytes;
+      transportFailed++;
     }
-    if (transportFailed == _endpoints.length) {
-      _dohDeadUntil = DateTime.now().add(_deadCooldown);
+    if (endpoints.isNotEmpty && transportFailed == endpoints.length) {
+      onAllTransportFailed?.call();
     }
     return null;
   }
 
+  static Future<Uint8List?> _postSingleEndpoint(
+    String endpoint,
+    Uint8List wire, {
+    required int? localHttpProxyPort,
+    required bool allowAuthRetry,
+  }) async {
+    final client = HttpClient()..connectionTimeout = _timeout;
+    if (localHttpProxyPort != null) {
+      configureHttpClientForLocalVpnProxy(client, () => localHttpProxyPort);
+    }
+    try {
+      final req = await client.postUrl(Uri.parse(endpoint)).timeout(_timeout);
+      req.headers
+        ..set(HttpHeaders.contentTypeHeader, 'application/dns-message')
+        ..set(HttpHeaders.acceptHeader, 'application/dns-message');
+      req.contentLength = wire.length;
+      req.add(wire);
+      final resp = await req.close().timeout(_timeout);
+      if (resp.statusCode != 200) {
+        await resp.drain<void>().timeout(_timeout).catchError((_) {});
+        return null;
+      }
+      final builder = BytesBuilder(copy: false);
+      await for (final chunk in resp.timeout(_timeout)) {
+        builder.add(chunk);
+        if (builder.length > 4096) break;
+      }
+      return builder.takeBytes();
+    } catch (e) {
+      if (allowAuthRetry &&
+          localHttpProxyPort != null &&
+          isLocalProxyAuthRefusal(e) &&
+          localProxyCredentialsSync != null) {
+        client.close(force: true);
+        try {
+          await localProxyCredentialsSync!();
+        } catch (_) {
+          return null;
+        }
+        return _postSingleEndpoint(
+          endpoint,
+          wire,
+          localHttpProxyPort: localHttpProxyPort,
+          allowAuthRetry: false,
+        );
+      }
+      return null;
+    } finally {
+      client.close(force: true);
+    }
+  }
+
   @visibleForTesting
-  static Uint8List? encodeAQuery(String host) {
+  static Uint8List? encodeAQuery(String host) => encodeQuery(host, qtype: 1);
+
+  @visibleForTesting
+  static Uint8List? encodeQuery(String host, {required int qtype}) {
     var clean = host.trim();
     if (clean.endsWith('.')) clean = clean.substring(0, clean.length - 1);
     if (clean.isEmpty || clean.length > 253) return null;
@@ -141,40 +467,53 @@ class DohLookup {
         ..addByte(units.length)
         ..add(units);
     }
-    // корень 0x00, QTYPE=A (1), QCLASS=IN (1)
-    out.add(const [0, 0, 1, 0, 1]);
+    out.add([0, (qtype >> 8) & 0xff, qtype & 0xff, 0, 1]);
     return out.takeBytes();
   }
 
   @visibleForTesting
   static String? decodeAResponse(Uint8List b) {
-    if (b.length < 12) return null;
+    for (final addr in decodeAddresses(b)) {
+      if (addr.type == InternetAddressType.IPv4 &&
+          ConfigGeneratorV2.isUsableResolvedServerIpv4(addr.address)) {
+        return addr.address;
+      }
+    }
+    return null;
+  }
+
+  @visibleForTesting
+  static List<InternetAddress> decodeAddresses(Uint8List b) {
+    if (b.length < 12) return const [];
     final rcode = b[3] & 0x0f;
-    if (rcode != 0) return null;
+    if (rcode != 0) return const [];
     final qdCount = (b[4] << 8) | b[5];
     final anCount = (b[6] << 8) | b[7];
     var offset = 12;
     for (var i = 0; i < qdCount; i++) {
       offset = _skipName(b, offset);
-      if (offset < 0 || offset + 4 > b.length) return null;
+      if (offset < 0 || offset + 4 > b.length) return const [];
       offset += 4;
     }
+    final out = <InternetAddress>[];
     for (var i = 0; i < anCount; i++) {
       offset = _skipName(b, offset);
-      if (offset < 0 || offset + 10 > b.length) return null;
+      if (offset < 0 || offset + 10 > b.length) break;
       final type = (b[offset] << 8) | b[offset + 1];
       final cls = (b[offset + 2] << 8) | b[offset + 3];
       final rdLen = (b[offset + 8] << 8) | b[offset + 9];
       offset += 10;
-      if (offset + rdLen > b.length) return null;
+      if (offset + rdLen > b.length) break;
       if (type == 1 && cls == 1 && rdLen == 4) {
-        final ip =
-            '${b[offset]}.${b[offset + 1]}.${b[offset + 2]}.${b[offset + 3]}';
-        if (ConfigGeneratorV2.isUsableResolvedServerIpv4(ip)) return ip;
+        final raw = Uint8List.sublistView(b, offset, offset + 4);
+        out.add(InternetAddress.fromRawAddress(raw));
+      } else if (type == 28 && cls == 1 && rdLen == 16) {
+        final raw = Uint8List.sublistView(b, offset, offset + 16);
+        out.add(InternetAddress.fromRawAddress(raw));
       }
       offset += rdLen;
     }
-    return null;
+    return out;
   }
 
   static int _skipName(Uint8List b, int start) {

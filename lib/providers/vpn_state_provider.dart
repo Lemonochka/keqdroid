@@ -921,7 +921,12 @@ class VpnStateNotifier extends AsyncNotifier<VpnState> {
     }
 
     final serverIp =
-        await _resolveFirstAddress(server.address) ?? server.address;
+        await _resolveFirstAddress(
+          server.address,
+          settings: settings,
+          localHttpProxyPort: reuse?.ports?.httpPort,
+        ) ??
+        server.address;
 
     // системный прокси Windows/GNOME и поле прокси у Wi-Fi не умеют пароль: с auth браузеры
     // спрашивают его без конца, а на Android ядро отбивает каждое соединение

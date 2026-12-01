@@ -151,9 +151,22 @@ internal fun notificationBody(
 
 // при белых списках прошивка снимает INTERNET с живой сотовой сети, смотрим и маршрут по умолчанию
 internal class PhysicalNetworkWatch<K> {
+    private data class ReportedCaps(
+        val isVpn: Boolean,
+        val hasInternet: Boolean,
+    )
+
+    private data class ReportedLink(
+        val hasDefaultRoute: Boolean,
+        val hasAddress: Boolean,
+        val dnsServers: List<String>,
+    )
+
     private val internet = LinkedHashSet<K>()
     private val routed = LinkedHashSet<K>()
     private val current = LinkedHashSet<K>()
+    private val capsByNet = LinkedHashMap<K, ReportedCaps>()
+    private val linkByNet = LinkedHashMap<K, ReportedLink>()
     private var seenRealLink = false
 
     var count: Int = -1
@@ -166,10 +179,37 @@ internal class PhysicalNetworkWatch<K> {
         @Synchronized get() = internet.lastOrNull() ?: routed.lastOrNull()
 
     @Synchronized
+    fun isKnownVpn(network: K): Boolean? = capsByNet[network]?.isVpn
+
+    @Synchronized
+    fun cachedPhysicalDns(): List<String> {
+        val withInternet = LinkedHashSet<String>()
+        val whitelistRouted = LinkedHashSet<String>()
+        val nets = LinkedHashSet<K>()
+        nets.addAll(internet)
+        nets.addAll(routed)
+        nets.addAll(linkByNet.keys)
+        for (net in nets) {
+            val caps = capsByNet[net] ?: continue
+            if (caps.isVpn) continue
+            val link = linkByNet[net] ?: continue
+            val hasRoute = link.hasDefaultRoute && link.hasAddress
+            if (!caps.hasInternet && !hasRoute) continue
+            val bucket = if (caps.hasInternet) withInternet else whitelistRouted
+            for (raw in link.dnsServers) {
+                usablePhysicalDnsServer(raw)?.let { bucket.add(it) }
+            }
+        }
+        return (withInternet + whitelistRouted).toList()
+    }
+
+    @Synchronized
     fun reset() {
         internet.clear()
         routed.clear()
         current.clear()
+        capsByNet.clear()
+        linkByNet.clear()
         seenRealLink = false
         count = -1
     }
@@ -190,17 +230,51 @@ internal class PhysicalNetworkWatch<K> {
     }
 
     @Synchronized
+    fun onCapabilitiesReported(
+        network: K,
+        isVpn: Boolean,
+        hasInternet: Boolean = false,
+    ): K? {
+        capsByNet[network] = ReportedCaps(isVpn = isVpn, hasInternet = hasInternet)
+        recomputeRoute(network)
+        sync()
+        return fallbackUnderlying
+    }
+
+    @Synchronized
+    fun onLinkPropertiesReported(
+        network: K,
+        hasDefaultRoute: Boolean,
+        hasAddress: Boolean,
+        dnsServers: List<String> = emptyList(),
+    ): K? {
+        linkByNet[network] = ReportedLink(
+            hasDefaultRoute = hasDefaultRoute,
+            hasAddress = hasAddress,
+            dnsServers = dnsServers,
+        )
+        recomputeRoute(network)
+        sync()
+        return fallbackUnderlying
+    }
+
+    @Synchronized
     fun onRouteChanged(
         network: K,
         isVpn: Boolean,
         hasDefaultRoute: Boolean,
         hasAddress: Boolean,
     ) {
-        if (!isVpn && hasDefaultRoute && hasAddress) {
-            routed.add(network)
-        } else {
-            routed.remove(network)
-        }
+        capsByNet[network] = ReportedCaps(
+            isVpn = isVpn,
+            hasInternet = capsByNet[network]?.hasInternet ?: false,
+        )
+        linkByNet[network] = ReportedLink(
+            hasDefaultRoute = hasDefaultRoute,
+            hasAddress = hasAddress,
+            dnsServers = linkByNet[network]?.dnsServers ?: emptyList(),
+        )
+        recomputeRoute(network)
         sync()
     }
 
@@ -208,7 +282,19 @@ internal class PhysicalNetworkWatch<K> {
     fun onNetworkLost(network: K) {
         internet.remove(network)
         routed.remove(network)
+        capsByNet.remove(network)
+        linkByNet.remove(network)
         sync()
+    }
+
+    private fun recomputeRoute(network: K) {
+        val caps = capsByNet[network]
+        val link = linkByNet[network]
+        if (caps != null && !caps.isVpn && link != null && link.hasDefaultRoute && link.hasAddress) {
+            routed.add(network)
+        } else {
+            routed.remove(network)
+        }
     }
 
     private fun sync() {

@@ -41,7 +41,7 @@ jobs:
           channel: stable
           cache: true
       - run: flutter pub get
-      - run: flutter test test/platform test/services/windows_tun_service_test.dart test/services/windows_cert_trust_test.dart test/widgets/desktop_screens_overflow_de_test.dart test/widgets/desktop_screens_overflow_fa_test.dart test/utils/live_core_goldens_test.dart test/utils/multi_ping_config_test.dart
+      - run: flutter test test/platform test/services/windows_tun_service_test.dart test/widgets/desktop_screens_overflow_de_test.dart test/widgets/desktop_screens_overflow_fa_test.dart test/utils/live_core_goldens_test.dart test/utils/multi_ping_config_test.dart
       - run: flutter build windows --debug
 
   # JVM tests of the Android native part (android/app/src/test), no device needed

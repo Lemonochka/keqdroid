@@ -232,4 +232,34 @@ class VpnServiceRulesTest {
         assertEquals("wifi0", pickPhysicalUnderlying(active = "tun0", candidates = withWifi))
         assertEquals("lte_wl", pickPhysicalUnderlying(active = "lte_wl", candidates = withWifi))
     }
+
+    @Test
+    fun `split capabilities and link properties callbacks build route and DNS cache regardless of arrival order`() {
+        val watch = PhysicalNetworkWatch<String>()
+
+        // LinkProperties arrives before Capabilities on lte0
+        assertNull(watch.onLinkPropertiesReported("lte0", hasDefaultRoute = true, hasAddress = true, dnsServers = listOf("83.149.24.2", "127.0.0.1")))
+        assertEquals(-1, watch.count)
+        assertEquals("lte0", watch.onCapabilitiesReported("lte0", isVpn = false, hasInternet = false))
+        assertEquals(1, watch.count)
+        assertEquals(listOf("83.149.24.2"), watch.cachedPhysicalDns())
+
+        // Capabilities arrives before LinkProperties on wifi0 (with INTERNET -> prioritized ahead of lte0 DNS)
+        watch.onInternetAvailable("wifi0")
+        watch.onCapabilitiesReported("wifi0", isVpn = false, hasInternet = true)
+        watch.onLinkPropertiesReported("wifi0", hasDefaultRoute = true, hasAddress = true, dnsServers = listOf("192.168.1.1"))
+        assertEquals(listOf("192.168.1.1", "83.149.24.2"), watch.cachedPhysicalDns())
+
+        // VPN network tun0 is ignored in both underlying and DNS cache
+        watch.onCapabilitiesReported("tun0", isVpn = true, hasInternet = true)
+        watch.onLinkPropertiesReported("tun0", hasDefaultRoute = true, hasAddress = true, dnsServers = listOf("172.19.0.2", "1.1.1.1"))
+        assertEquals(true, watch.isKnownVpn("tun0"))
+        assertEquals(false, watch.isKnownVpn("wifi0"))
+        assertEquals(listOf("192.168.1.1", "83.149.24.2"), watch.cachedPhysicalDns())
+
+        // Losing wifi0 removes its cached DNS
+        watch.onInternetLost("wifi0")
+        watch.onNetworkLost("wifi0")
+        assertEquals(listOf("83.149.24.2"), watch.cachedPhysicalDns())
+    }
 }

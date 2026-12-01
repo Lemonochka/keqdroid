@@ -1,5 +1,7 @@
 library;
 
+import 'dart:io' show InternetAddress;
+
 import 'proxy_link.dart';
 
 abstract final class AwgUri {
@@ -91,7 +93,7 @@ abstract final class AwgUri {
       throw ArgumentError('wg:// link: local_address is required');
     }
 
-    final dns = _csvList(_first(q, const ['dns', 'dnsservers']));
+    final dns = _dnsList(_first(q, const ['dns', 'dnsservers']));
     final mtu = _first(q, const ['mtu']);
     final presharedKey = _first(q, const ['presharedkey', 'psk']);
     final reserved = _first(q, const ['reserved']);
@@ -195,13 +197,27 @@ abstract final class AwgUri {
     return null;
   }
 
-  static List<String> _csvList(String? raw) {
+  static List<String> _dnsList(String? raw) {
     if (raw == null || raw.isEmpty) return const [];
-    return raw
-        .split(',')
-        .map((e) => e.trim())
-        .where((e) => e.isNotEmpty)
-        .toList();
+    final out = <String>[];
+    for (final item in raw.split(',')) {
+      final token = item.trim();
+      if (token.isEmpty) continue;
+      if (token.contains('-')) {
+        final parts = token
+            .split('-')
+            .map((p) => p.trim())
+            .where((p) => p.isNotEmpty)
+            .toList();
+        if (parts.length > 1 &&
+            parts.every((p) => InternetAddress.tryParse(p) != null)) {
+          out.addAll(parts);
+          continue;
+        }
+      }
+      out.add(token);
+    }
+    return out;
   }
 
   static List<String> _list(String? raw) {

@@ -366,11 +366,15 @@ class _AutoSelectMonitor {
         final storage = ref.read(storageProvider);
         final settings = await storage.getSettings();
         if (!_validRound(generation)) return;
+        final activeProxyPort = _vpnState?.status == VpnStatus.connected
+            ? (ActiveLocalPorts().httpPort ?? settings.httpPort)
+            : null;
         final results = await PingService.pingUrlBatch(
           servers,
           settings,
           testUrl: PingTestConfig.resolveTestUrl(settings),
           timeoutSeconds: AutoSelectWatchdog.judgeTimeoutSeconds,
+          localHttpProxyPort: activeProxyPort,
           onResult: (r) => measure.add(entry(r)),
           templateServers: templateServerIds(
             servers,

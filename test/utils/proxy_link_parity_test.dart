@@ -239,22 +239,18 @@ void main() {
           expect(mihomoProxy['fingerprint'], expectedHex);
         }
 
-        // несколько пинов через запятую не роняют mihomo (у него поле принимает ровно один отпечаток)
+        // два представления одного и того же пина нормализуются и не снимают проверку сертификата
         const multiHy =
             'hysteria2://pass@hy.example.com:443?sni=hy.example.com&pinSHA256=$b64Pin,$dashPin#Hy';
         expect(
-          MihomoConfigGen.buildProxies(
-            multiHy,
-          ).first.containsKey('fingerprint'),
-          isFalse,
+          MihomoConfigGen.buildProxies(multiHy).first['fingerprint'],
+          expectedHex,
         );
         const multiAny =
             'anytls://pass@any.example.com:443?sni=any.example.com&hpkp=$b64Pin,$dashPin#Any';
         expect(
-          MihomoConfigGen.buildProxies(
-            multiAny,
-          ).first.containsKey('fingerprint'),
-          isFalse,
+          MihomoConfigGen.buildProxies(multiAny).first['fingerprint'],
+          expectedHex,
         );
       },
     );

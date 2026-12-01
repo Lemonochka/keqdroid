@@ -715,6 +715,7 @@ class KeqdisVpnService : VpnService() {
         }
         ownerServer?.close()
         ownerServer = null
+        lastAppliedMihomoConfig = null
         rememberCoreCredentials(null)
 
         // логин и пароль не сбрасываем: с ними дорабатывает запущенное ядро, они живут до следующего старта
@@ -729,25 +730,52 @@ class KeqdisVpnService : VpnService() {
     // а netlink с Android 14 закрыт. registerDefaultNetworkCallback в VPN-приложении отдаёт наш же туннель,
     // поэтому NOT_VPN и порядок событий
 
+    @Volatile private var lastAppliedMihomoConfig: String? = null
+
+    private fun currentPhysicalDns(): List<String> {
+        val cached = synchronized(networkWatchLock) {
+            if (routeCallback != null) physicalWatch.cachedPhysicalDns() else emptyList()
+        }
+        return cached.ifEmpty { collectPhysicalDnsServers(this) }
+    }
+
     private fun syncPhysicalGlobals() {
         physicalNetworks = physicalWatch.count
         networkChanges = physicalWatch.changes
     }
 
-    private fun onPhysicalRoute(
+    private fun onPhysicalCapabilities(
         cb: ConnectivityManager.NetworkCallback,
         network: Network,
-        caps: android.net.NetworkCapabilities?,
+        caps: android.net.NetworkCapabilities,
+    ) {
+        val fallback = synchronized(networkWatchLock) {
+            if (routeCallback !== cb) return
+            val isVpn = caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_VPN) ||
+                !caps.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_NOT_VPN) ||
+                !caps.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_NOT_RESTRICTED)
+            val hasInternet = !isVpn &&
+                caps.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_INTERNET)
+            val next = physicalWatch.onCapabilitiesReported(network, isVpn = isVpn, hasInternet = hasInternet)
+            syncPhysicalGlobals()
+            next
+        }
+        fallback?.let { applyHuaweiUnderlying(it) }
+    }
+
+    private fun onPhysicalLinkProperties(
+        cb: ConnectivityManager.NetworkCallback,
+        network: Network,
         lp: android.net.LinkProperties,
     ) {
         val fallback = synchronized(networkWatchLock) {
             if (routeCallback !== cb) return
-            val isVpn = caps?.hasTransport(android.net.NetworkCapabilities.TRANSPORT_VPN) == true
             val hasDefault = lp.routes.any { it.isDefaultRoute }
             val hasAddress = lp.linkAddresses.isNotEmpty()
-            physicalWatch.onRouteChanged(network, isVpn, hasDefault, hasAddress)
+            val dns = lp.dnsServers.mapNotNull { it.hostAddress }
+            val next = physicalWatch.onLinkPropertiesReported(network, hasDefault, hasAddress, dns)
             syncPhysicalGlobals()
-            physicalWatch.fallbackUnderlying
+            next
         }
         fallback?.let { applyHuaweiUnderlying(it) }
     }
@@ -773,12 +801,11 @@ class KeqdisVpnService : VpnService() {
 
             val routeCb = object : ConnectivityManager.NetworkCallback() {
                 override fun onCapabilitiesChanged(network: Network, caps: android.net.NetworkCapabilities) {
-                    val lp = cm.getLinkProperties(network) ?: return
-                    onPhysicalRoute(this, network, caps, lp)
+                    onPhysicalCapabilities(this, network, caps)
                 }
 
                 override fun onLinkPropertiesChanged(network: Network, lp: android.net.LinkProperties) {
-                    onPhysicalRoute(this, network, cm.getNetworkCapabilities(network), lp)
+                    onPhysicalLinkProperties(this, network, lp)
                 }
 
                 override fun onLost(network: Network) {
@@ -870,14 +897,21 @@ class KeqdisVpnService : VpnService() {
         restartCoreAfterHandover()
     }
 
-    private suspend fun refreshMihomoPhysicalDnsOnHandover() {
-        val path = lastXrayConfigPath ?: return
-        val (port, secret) = mihomoApiCredentials() ?: return
-        val raw = withContext(Dispatchers.IO) { runCatching { File(path).readText() }.getOrNull() } ?: return
-        val withDns = mihomoConfigWithPhysicalDns(raw, collectPhysicalDnsServers(this))
-        if (withDns == raw) return
+    private suspend fun refreshMihomoPhysicalDnsOnHandover() = opMutex.withLock {
+        if (status != VpnRunStatus.RUNNING || lastCoreKind != CORE_KIND_MIHOMO) return@withLock
+        val path = lastXrayConfigPath ?: return@withLock
+        val (port, secret) = mihomoApiCredentials() ?: return@withLock
+        val raw = withContext(Dispatchers.IO) { runCatching { File(path).readText() }.getOrNull() } ?: return@withLock
+        val withDns = mihomoConfigWithPhysicalDns(raw, currentPhysicalDns())
         val raised = mihomoSessionLogLevel(withDns)
-        withContext(Dispatchers.IO) { putMihomoConfig(port, secret, raised?.config ?: withDns) }
+        val finalText = raised?.config ?: withDns
+        if (!shouldApplyMihomoHandoverConfig(lastAppliedMihomoConfig, finalText)) return@withLock
+        if (withContext(Dispatchers.IO) { putMihomoConfig(port, secret, finalText) }) {
+            lastAppliedMihomoConfig = finalText
+            withContext(Dispatchers.IO) {
+                runCatching { File(File(path).parentFile, "mihomo_session_run.yaml").writeText(finalText) }
+            }
+        }
     }
 
     private suspend fun flushMihomoDnsCache(): Boolean = withContext(Dispatchers.IO) {
@@ -923,12 +957,17 @@ class KeqdisVpnService : VpnService() {
             NativeLog.w("KEQDIS", "mihomo reload: ${it.message}")
             return@withLock false
         }
-        val withDns = mihomoConfigWithPhysicalDns(text, collectPhysicalDnsServers(this))
+        val withDns = mihomoConfigWithPhysicalDns(text, currentPhysicalDns())
         val raised = mihomoSessionLogLevel(withDns)
-        if (!withContext(Dispatchers.IO) { putMihomoConfig(port, secret, raised?.config ?: withDns) }) return@withLock false
+        val finalText = raised?.config ?: withDns
+        if (!withContext(Dispatchers.IO) { putMihomoConfig(port, secret, finalText) }) return@withLock false
+        lastAppliedMihomoConfig = finalText
         NativeHelper.setCoreLogLevel(raised?.floor ?: 0)
         // ядро, поднятое заново после смерти или смены сети, и плитка читают конфиг из этого файла
-        runCatching { File(path).writeText(text) }
+        runCatching {
+            File(path).writeText(text)
+            File(File(path).parentFile, "mihomo_session_run.yaml").writeText(finalText)
+        }
         closeMihomoConnections()
         currentServerName = serverName
         getSharedPreferences(PREFS_QS, Context.MODE_PRIVATE).edit()
@@ -1139,9 +1178,13 @@ class KeqdisVpnService : VpnService() {
     private fun applyHuaweiUnderlying(network: Network) {
         if (!needsExplicitUnderlying(Build.MANUFACTURER)) return
         if (tunInterface == null) return   // режим прокси: establish() не звался
-        val cm = getSystemService(android.net.ConnectivityManager::class.java)
-        val caps = runCatching { cm?.getNetworkCapabilities(network) }.getOrNull()
-        if (caps?.hasTransport(android.net.NetworkCapabilities.TRANSPORT_VPN) == true) return
+        val knownVpn = synchronized(networkWatchLock) { physicalWatch.isKnownVpn(network) }
+        if (knownVpn == true) return
+        if (knownVpn == null) {
+            val cm = getSystemService(android.net.ConnectivityManager::class.java)
+            val caps = runCatching { cm?.getNetworkCapabilities(network) }.getOrNull()
+            if (caps?.hasTransport(android.net.NetworkCapabilities.TRANSPORT_VPN) == true) return
+        }
         runCatching { setUnderlyingNetworks(arrayOf(network)) }
             .onFailure { NativeLog.w("KEQDIS", "handover: setUnderlyingNetworks failed: ${it.message}") }
     }
@@ -1363,14 +1406,16 @@ class KeqdisVpnService : VpnService() {
         return try {
             val source = File(config)
             val original = source.readText()
-            val withDns = mihomoConfigWithPhysicalDns(original, collectPhysicalDnsServers(this))
+            val withDns = mihomoConfigWithPhysicalDns(original, currentPhysicalDns())
             val raised = mihomoSessionLogLevel(withDns)
+            val finalText = raised?.config ?: withDns
+            lastAppliedMihomoConfig = finalText
             if (raised == null && withDns == original) {
                 NativeHelper.setCoreLogLevel(0)
                 return config
             }
             val run = File(source.parentFile, "mihomo_session_run.yaml")
-            run.writeText(raised?.config ?: withDns)
+            run.writeText(finalText)
             NativeHelper.setCoreLogLevel(raised?.floor ?: 0)
             run.absolutePath
         } catch (e: Exception) {

@@ -450,6 +450,7 @@ class PingService {
     String testUrl = kDefaultPingTestUrl,
     int timeoutSeconds = 15,
     Map<String, String>? resolvedIps,
+    int? localHttpProxyPort,
     void Function(PingResult)? onResult,
     int? concurrency,
     Set<String> templateServers = const {},
@@ -457,7 +458,13 @@ class PingService {
     if (servers.isEmpty) return [];
     final workers = concurrency ?? urlPingConcurrency;
 
-    final ips = resolvedIps ?? await _resolveServerIps(servers);
+    final ips =
+        resolvedIps ??
+        await _resolveServerIps(
+          servers,
+          settings: settings,
+          localHttpProxyPort: localHttpProxyPort,
+        );
     final takenPorts = <int>{};
     final outboundInterface = await _tunBypassInterface(settings);
 
@@ -1157,12 +1164,19 @@ class PingService {
     AppSettings settings, {
     int timeoutSeconds = 20,
     Map<String, String>? resolvedIps,
+    int? localHttpProxyPort,
     void Function(PingResult)? onResult,
     Set<String> templateServers = const {},
   }) async {
     if (servers.isEmpty) return [];
 
-    final ips = resolvedIps ?? await _resolveServerIps(servers);
+    final ips =
+        resolvedIps ??
+        await _resolveServerIps(
+          servers,
+          settings: settings,
+          localHttpProxyPort: localHttpProxyPort,
+        );
     final timeoutMs = timeoutSeconds * 1000;
     final results = <PingResult>[];
     final outboundInterface = await _tunBypassInterface(settings);
@@ -1238,10 +1252,16 @@ class PingService {
   }
 
   static Future<Map<String, String>> _resolveServerIps(
-    List<ServerItem> servers,
-  ) => _resolveDeduplicatedIps(
+    List<ServerItem> servers, {
+    AppSettings? settings,
+    int? localHttpProxyPort,
+  }) => _resolveDeduplicatedIps(
     servers,
-    (s) => DohLookup.resolveServerAddress(s.address),
+    (s) => DohLookup.resolveServerAddress(
+      s.address,
+      settings: settings,
+      localHttpProxyPort: localHttpProxyPort,
+    ),
   );
 
   // десятки параллельных getaddrinfo на мёртвых доменах забивают пул потоков Dart VM, и живые ловят таймаут

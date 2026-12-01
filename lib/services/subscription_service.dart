@@ -4,7 +4,10 @@ import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:dio/dio.dart';
+import 'package:dio/io.dart';
 
+import '../platform/windows_cert_trust.dart';
+import '../utils/doh_lookup.dart';
 import '../utils/local_vpn_proxy.dart';
 import 'package:flutter/foundation.dart' show compute, visibleForTesting;
 import 'package:flutter/services.dart';
@@ -70,7 +73,7 @@ class SubscriptionProfileHeaders {
       !remindExpiry;
 
   static final _bodyLine = RegExp(
-    r'^#\s*(profile-title|profile_title|announce|profile-announce|support-url|profile-support-url|profile-web-page-url|profile-webpage-url|profile-update-interval|update-interval|new-url|new-domain|fallback-url|notification-subs-expire)(?:\s*:\s*|\s+)(.+?)\s*$',
+    r'^[ \t]*#[ \t]*(profile-title|profile_title|announce|profile-announce|support-url|profile-support-url|profile-web-page-url|profile-webpage-url|profile-update-interval|update-interval|new-url|new-domain|fallback-url|notification-subs-expire)(?:[ \t]*:[ \t]*|[ \t]+)(\S(?:[^\r\n]*\S)?)[ \t]*\r?$',
     caseSensitive: false,
     multiLine: true,
   );
@@ -261,8 +264,9 @@ class SubscriptionService {
 
   Future<void> _ensureSafeHop(String url) async {
     _ensureSafeUrl(url);
+    if (_usesRealNetwork) return;
     if (_localProxyPort?.call() != null) return;
-    if (!_usesRealNetwork && debugLookupHost == null) return;
+    if (debugLookupHost == null) return;
     final host = Uri.parse(url).host;
     if (await hostResolvesToDisallowedIp(host)) {
       throw _UnsafeUrlException('Forbidden URL', url: url);
@@ -294,6 +298,7 @@ class SubscriptionService {
         );
       } on DioException catch (e) {
         if (e.error case final _ResponseTooLargeException error) throw error;
+        if (e.error case final _UnsafeUrlException error) throw error;
         rethrow;
       }
       final status = response.statusCode;
@@ -339,11 +344,127 @@ class SubscriptionService {
       ),
     );
 
-    if (localProxyPort != null) {
-      configureDioForLocalVpnProxy(dio, localProxyPort);
+    dio.httpClientAdapter = IOHttpClientAdapter(
+      createHttpClient: () {
+        final client = HttpClient();
+        configureHttpClientWithSafePinning(
+          client,
+          localProxyPort: localProxyPort,
+        );
+        return client;
+      },
+    );
+    if (localProxyPort != null &&
+        !dio.interceptors.any((i) => i is LocalProxyAuthRetry)) {
+      dio.interceptors.add(LocalProxyAuthRetry(dio));
     }
 
     return dio;
+  }
+
+  // сокет открывается к тому же проверенному IP, без повторного DNS-запроса и окна для rebinding
+  static void configureHttpClientWithSafePinning(
+    HttpClient client, {
+    LocalProxyPortResolver? localProxyPort,
+  }) {
+    if (localProxyPort != null) {
+      configureHttpClientForLocalVpnProxy(client, localProxyPort);
+    }
+    client.connectionFactory =
+        (Uri uri, String? proxyHost, int? proxyPort) async {
+          final url = uri.toString();
+          _ensureSafeUrl(url);
+          if (proxyHost != null && proxyPort != null) {
+            if (debugLookupHost != null) {
+              if (await hostResolvesToDisallowedIp(uri.host)) {
+                throw _UnsafeUrlException('Forbidden URL', url: url);
+              }
+            } else if (!Platform.environment.containsKey('FLUTTER_TEST')) {
+              final blocked = await DohLookup.hostResolvesToDisallowedViaProxy(
+                uri.host,
+                proxyPort: proxyPort,
+                isDisallowed: (a) =>
+                    !_isSingboxFakeIpv6(a) && isDisallowedAddress(a),
+              );
+              if (blocked) {
+                throw _UnsafeUrlException('Forbidden URL', url: url);
+              }
+            }
+            return Socket.startConnect(proxyHost, proxyPort);
+          }
+
+          final verified = await resolveVerifiedHostAddresses(
+            uri.host,
+            url: url,
+          );
+          final targetPort = uri.hasPort && uri.port > 0
+              ? uri.port
+              : (uri.isScheme('https') ? 443 : 80);
+
+          var cancelled = false;
+          ConnectionTask<Socket>? pendingTask;
+          Socket? activeRaw;
+
+          Future<Socket> connectPinned() async {
+            Object? lastErr;
+            StackTrace? lastSt;
+            for (final addr in verified) {
+              if (cancelled) {
+                throw const SocketException('Connection attempt cancelled');
+              }
+              try {
+                final task = await Socket.startConnect(addr, targetPort);
+                pendingTask = task;
+                if (cancelled) {
+                  task.cancel();
+                  throw const SocketException('Connection attempt cancelled');
+                }
+                final raw = await task.socket;
+                activeRaw = raw;
+                pendingTask = null;
+                if (!uri.isScheme('https')) return raw;
+                return await SecureSocket.secure(
+                  raw,
+                  host: uri.host,
+                  onBadCertificate: (cert) =>
+                      Platform.isWindows &&
+                      windowsTrustsCertificate(cert.der, uri.host),
+                );
+              } catch (e, st) {
+                activeRaw?.destroy();
+                activeRaw = null;
+                lastErr = e;
+                lastSt = st;
+              }
+            }
+            Error.throwWithStackTrace(
+              lastErr ?? const SocketException('No verified address reachable'),
+              lastSt ?? StackTrace.current,
+            );
+          }
+
+          return ConnectionTask.fromSocket<Socket>(connectPinned(), () {
+            cancelled = true;
+            pendingTask?.cancel();
+            activeRaw?.destroy();
+          });
+        };
+  }
+
+  static Future<void> discardResponseBody(
+    HttpClientResponse response, {
+    Duration timeout = const Duration(milliseconds: 500),
+  }) async {
+    try {
+      await response.drain<void>().timeout(timeout);
+    } catch (_) {
+      try {
+        final sock = await response.detachSocket().timeout(
+          const Duration(milliseconds: 250),
+        );
+        sock.destroy();
+      } catch (_) {}
+    }
   }
 
   static const _maxBodyLength = 10 * 1024 * 1024;
@@ -448,26 +569,55 @@ class SubscriptionService {
     return b.length == 16 && b[0] == 0xfc && b[1] == 0x00 && (b[2] & 0xc0) == 0;
   }
 
-  static Future<bool> hostResolvesToDisallowedIp(String host) async {
+  static Future<List<InternetAddress>> resolveVerifiedHostAddresses(
+    String host, {
+    required String url,
+  }) async {
     final clean =
         (host.startsWith('[') && host.endsWith(']')
                 ? host.substring(1, host.length - 1)
                 : host)
             .toLowerCase();
-    if (clean.isEmpty) return true;
+    if (clean.isEmpty) {
+      throw _UnsafeUrlException('Forbidden URL', url: url);
+    }
     if (InternetAddress.tryParse(clean) != null ||
         _numericOrHexIpv4Like.hasMatch(clean)) {
-      return _isDisallowedIpHost(clean);
+      if (_isDisallowedIpHost(clean)) {
+        throw _UnsafeUrlException('Forbidden URL', url: url);
+      }
+      final parsed = InternetAddress.tryParse(clean);
+      if (parsed == null || isDisallowedAddress(parsed)) {
+        throw _UnsafeUrlException('Forbidden URL', url: url);
+      }
+      return [parsed];
     }
+    final List<InternetAddress> addrs;
     try {
       final lookup =
           debugLookupHost ??
           ((String h) =>
               InternetAddress.lookup(h).timeout(const Duration(seconds: 5)));
-      final addrs = await lookup(clean);
-      return addrs.any((a) => !_isSingboxFakeIpv6(a) && isDisallowedAddress(a));
+      addrs = await lookup(clean);
     } on Object {
+      throw _UnsafeUrlException('Forbidden URL', url: url);
+    }
+    if (addrs.isEmpty ||
+        addrs.any((a) => !_isSingboxFakeIpv6(a) && isDisallowedAddress(a))) {
+      throw _UnsafeUrlException('Forbidden URL', url: url);
+    }
+    return [
+      ...addrs.where((a) => a.type == InternetAddressType.IPv4),
+      ...addrs.where((a) => a.type != InternetAddressType.IPv4),
+    ];
+  }
+
+  static Future<bool> hostResolvesToDisallowedIp(String host) async {
+    try {
+      await resolveVerifiedHostAddresses(host, url: 'https://$host/');
       return false;
+    } on _UnsafeUrlException {
+      return true;
     }
   }
 
@@ -498,7 +648,7 @@ class SubscriptionService {
 
       if (AwgProfile.isAwgConfig(rawConfig)) {
         final profile = AwgProfile.parse(rawConfig);
-        return 'awg:${profile.peer.publicKey.toLowerCase()}'
+        return 'awg:${profile.peer.publicKey.trim()}'
             '@${profile.endpointHost.toLowerCase()}:${profile.endpointPort}';
       }
 
@@ -506,7 +656,7 @@ class SubscriptionService {
         final mieru = MieruLink.tryParse(rawConfig);
         if (mieru != null) {
           final p = mieru.port?.toString() ?? mieru.portRange;
-          return 'mierus:${mieru.username.toLowerCase()}:${mieru.password.toLowerCase()}'
+          return 'mierus:${mieru.username}:${mieru.password}'
               '@${mieru.host.toLowerCase()}:$p/${mieru.transport.toLowerCase()}';
         }
       }
@@ -520,13 +670,13 @@ class SubscriptionService {
       if (rawConfig.toLowerCase().startsWith('ssr://')) {
         final ssr = SsrLink.tryParse(rawConfig);
         if (ssr != null) {
-          return 'ssr:${ssr.password.toLowerCase()}@'
+          return 'ssr:${ssr.password}@'
               '${ssr.host.toLowerCase()}:${ssr.port}';
         }
       }
 
       // из сырой строки: uri.host портит регистр base64, и ключ уходил бы в запасной вариант вместе с именем
-      if (rawConfig.startsWith('vmess://')) {
+      if (rawConfig.toLowerCase().startsWith('vmess://')) {
         try {
           final payload = rawConfig.substring('vmess://'.length);
           final decoded = SubscriptionBodyParser.tryDecodeBase64Flexible(
@@ -551,15 +701,17 @@ class SubscriptionService {
           schemeLower == 'hysteria2' ||
           schemeLower == 'hy2') {
         final qp = uri.queryParameters;
-        var auth = (qp['auth'] ?? qp['password'] ?? '').toLowerCase();
+        var auth = qp['auth'] ?? qp['password'] ?? '';
         if (auth.isEmpty && uri.userInfo.isNotEmpty) {
-          auth = Uri.decodeComponent(uri.userInfo).toLowerCase();
+          auth = Uri.decodeComponent(uri.userInfo);
         }
         return '$schemeLower:$auth@$host:$port';
       }
 
-      final userInfo = uri.userInfo.toLowerCase();
-      return '${uri.scheme}:$userInfo@$host:$port';
+      final userInfo = schemeLower == 'vless'
+          ? uri.userInfo.toLowerCase()
+          : uri.userInfo;
+      return '$schemeLower:$userInfo@$host:$port';
     } catch (_) {
       final noFragment = rawConfig.split('#').first;
       return noFragment.substring(0, noFragment.length.clamp(0, 80));
@@ -952,9 +1104,14 @@ class SubscriptionService {
       try {
         client = _httpClientFactory()
           ..connectionTimeout = const Duration(seconds: 15);
-        // свой клиент мимо dio, прокси ему отдельно, иначе уйдёт напрямую мимо туннеля
+        // свой клиент мимо dio, прокси и привязка проверенного IP ему отдельно
         final resolveProxy = _localProxyPort;
-        if (resolveProxy != null) {
+        if (_usesRealNetwork) {
+          configureHttpClientWithSafePinning(
+            client,
+            localProxyPort: resolveProxy,
+          );
+        } else if (resolveProxy != null) {
           configureHttpClientForLocalVpnProxy(client, resolveProxy);
         }
         var currentUri = Uri.parse(candidate);
@@ -980,7 +1137,7 @@ class SubscriptionService {
           final location = resp.headers
               .value(HttpHeaders.locationHeader)
               ?.trim();
-          await resp.drain<void>().catchError((_) {});
+          await discardResponseBody(resp);
           if (location == null || location.isEmpty || hop >= 8) {
             abortedRedirect = true;
             break;

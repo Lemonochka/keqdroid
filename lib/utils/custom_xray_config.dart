@@ -653,10 +653,34 @@ class CustomXrayConfig {
       tail.add(server);
     }
 
-    if (tail.isEmpty) return author;
+    final fallbackHosts = fallback['hosts'];
+    final authorHosts = author['hosts'];
+    Map<String, dynamic>? mergedHosts;
+    if (fallbackHosts is Map && fallbackHosts.isNotEmpty) {
+      final existingLower = <String>{
+        if (authorHosts is Map)
+          for (final k in authorHosts.keys) k.toString().toLowerCase(),
+      };
+      final added = <String, dynamic>{
+        for (final entry in fallbackHosts.entries)
+          if (!existingLower.contains(entry.key.toString().toLowerCase()))
+            entry.key.toString(): entry.value,
+      };
+      if (added.isNotEmpty) {
+        mergedHosts = <String, dynamic>{
+          ...added,
+          if (authorHosts is Map)
+            for (final entry in authorHosts.entries)
+              entry.key.toString(): entry.value,
+        };
+      }
+    }
+
+    if (tail.isEmpty && mergedHosts == null) return author;
     return <String, dynamic>{
       ...author,
-      'servers': [...authorServers, ...tail],
+      'hosts': ?mergedHosts,
+      if (tail.isNotEmpty) 'servers': [...authorServers, ...tail],
     };
   }
 

@@ -1071,11 +1071,16 @@ void KeqdroidShutdownTunnelChannel() {
   InternetSetOptionW(nullptr, INTERNET_OPTION_SETTINGS_CHANGED, nullptr, 0);
   InternetSetOptionW(nullptr, INTERNET_OPTION_REFRESH, nullptr, 0);
   InternetSetOptionW(nullptr, INTERNET_OPTION_PROXY_SETTINGS_CHANGED, nullptr, 0);
-  // SendNotifyMessageW не ждёт зависшие чужие окна, в отличие от SendMessageTimeoutW по 5 с
-  SendNotifyMessageW(HWND_BROADCAST, WM_SETTINGCHANGE, 0,
-                     reinterpret_cast<LPARAM>(const_cast<wchar_t*>(L"InternetSettings")));
-  SendNotifyMessageW(HWND_BROADCAST, WM_SETTINGCHANGE, 0,
-                     reinterpret_cast<LPARAM>(const_cast<wchar_t*>(L"ProxyEnable")));
+  // WM_SETTINGCHANGE со строкой в lParam требует синхронного маршалинга: SendNotifyMessageW даёт ошибку 1159
+  DWORD_PTR broadcast_result = 0;
+  SendMessageTimeoutW(
+      HWND_BROADCAST, WM_SETTINGCHANGE, 0,
+      reinterpret_cast<LPARAM>(const_cast<wchar_t*>(L"InternetSettings")),
+      SMTO_ABORTIFHUNG | SMTO_NOTIMEOUTIFNOTHUNG, 200, &broadcast_result);
+  SendMessageTimeoutW(
+      HWND_BROADCAST, WM_SETTINGCHANGE, 0,
+      reinterpret_cast<LPARAM>(const_cast<wchar_t*>(L"ProxyEnable")),
+      SMTO_ABORTIFHUNG | SMTO_NOTIMEOUTIFNOTHUNG, 200, &broadcast_result);
 }
 
 namespace {

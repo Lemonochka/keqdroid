@@ -38,9 +38,11 @@ abstract final class ProxyLink {
     final beforeHash = hashIdx >= 0 ? rest.substring(0, hashIdx) : rest;
     final queryIdx = beforeHash.indexOf('?');
     final query = queryIdx >= 0 ? beforeHash.substring(queryIdx) : '';
-    final body = (queryIdx >= 0 ? beforeHash.substring(0, queryIdx) : beforeHash)
-        .replaceAll('/', '')
+    var body = (queryIdx >= 0 ? beforeHash.substring(0, queryIdx) : beforeHash)
         .trim();
+    while (body.endsWith('/')) {
+      body = body.substring(0, body.length - 1).trimRight();
+    }
     if (body.isEmpty || body.contains('@')) return trimmed;
     try {
       final padded = base64.normalize(
@@ -54,7 +56,16 @@ abstract final class ProxyLink {
           .encode(utf8.encode(decoded.substring(0, at)))
           .replaceAll('=', '');
       final hostPort = decoded.substring(at + 1).trim();
-      if (hostPort.isEmpty || !hostPort.contains(':')) return trimmed;
+      final portColon = hostPort.lastIndexOf(':');
+      final portNum = portColon > 0
+          ? int.tryParse(hostPort.substring(portColon + 1))
+          : null;
+      if (hostPort.isEmpty ||
+          portNum == null ||
+          portNum <= 0 ||
+          portNum > 65535) {
+        return trimmed;
+      }
       return 'ss://$creds@$hostPort$query$fragment';
     } catch (_) {
       return trimmed;
@@ -149,15 +160,19 @@ abstract final class ProxyLink {
     return trimmed;
   }
 
-  static String normalizeCertSha256PinsCsv(String raw) {
+  static List<String> normalizedCertSha256Pins(String raw) {
     final trimmed = raw.trim();
-    if (trimmed.isEmpty) return '';
-    return trimmed
-        .split(',')
-        .map(normalizeCertSha256Pin)
-        .where((p) => p.isNotEmpty)
-        .join(',');
+    if (trimmed.isEmpty) return const [];
+    final seen = <String>{};
+    for (final item in trimmed.split(',')) {
+      final pin = normalizeCertSha256Pin(item);
+      if (pin.isNotEmpty) seen.add(pin);
+    }
+    return seen.toList();
   }
+
+  static String normalizeCertSha256PinsCsv(String raw) =>
+      normalizedCertSha256Pins(raw).join(',');
 
   static ({Uri uri, String host, int port})? parseStandardUri(String config) {
     final trimmed = tryNormalizeShadowsocks(config.trim());

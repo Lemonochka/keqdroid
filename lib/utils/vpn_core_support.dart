@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:io';
 
 import '../tunnel/vpn_backend.dart';
@@ -111,7 +112,16 @@ Set<VpnBackend> backendsForLink(String link) {
     return const {VpnBackend.xray};
   }
 
-  return _transportBackends(scheme, param('type'), param('headerType'));
+  final transport = _transportBackends(
+    scheme,
+    param('type'),
+    param('headerType'),
+  );
+  if (transport.contains(VpnBackend.xray) &&
+      _hasMultipleCertPins(scheme, trimmed, uri)) {
+    return const {VpnBackend.xray};
+  }
+  return transport;
 }
 
 Set<VpnBackend> _vmessBackends(String link) {
@@ -120,21 +130,88 @@ Set<VpnBackend> _vmessBackends(String link) {
     if ((decoded['fm']?.toString() ?? '').trim().isNotEmpty) {
       return const {VpnBackend.xray};
     }
-    return _transportBackends(
+    final transport = _transportBackends(
       'vmess',
       decoded['net']?.toString().trim().toLowerCase() ?? '',
       // type в json vmess задаёт заголовок маскировки, а не транспорт
       decoded['type']?.toString().trim().toLowerCase() ?? '',
     );
+    final tls = decoded['tls']?.toString().trim().toLowerCase() ?? '';
+    if (tls == 'tls' &&
+        transport.contains(VpnBackend.xray) &&
+        ProxyLink.normalizedCertSha256Pins(
+              decoded['pcs']?.toString() ?? '',
+            ).length >
+            1) {
+      return const {VpnBackend.xray};
+    }
+    return transport;
   }
   final aead = ProxyLink.tryParseVmessAead(link);
   if (aead != null) {
     String param(String key) =>
         (aead.uri.queryParameters[key] ?? '').trim().toLowerCase();
     if (param('fm').isNotEmpty) return const {VpnBackend.xray};
-    return _transportBackends('vmess', param('type'), param('headerType'));
+    final transport = _transportBackends(
+      'vmess',
+      param('type'),
+      param('headerType'),
+    );
+    if (transport.contains(VpnBackend.xray) &&
+        _hasMultipleCertPins('vmess', link, aead.uri)) {
+      return const {VpnBackend.xray};
+    }
+    return transport;
   }
   return _bothCores;
+}
+
+String _rawQueryParam(Uri uri, String key) {
+  for (final pair in uri.query.split('&')) {
+    final eq = pair.indexOf('=');
+    if (eq <= 0) continue;
+    try {
+      if (Uri.decodeComponent(pair.substring(0, eq)) != key) continue;
+      final value = Uri.decodeComponent(pair.substring(eq + 1)).trim();
+      if (value.isNotEmpty) return value;
+    } catch (_) {}
+  }
+  return '';
+}
+
+bool _hasMultipleCertPins(String scheme, String rawLink, Uri uri) {
+  final security = (uri.queryParameters['security'] ?? '').trim().toLowerCase();
+  if (security == 'reality') return false;
+  if (scheme == 'hysteria' && HysteriaLinkParams.isV1(rawLink)) return false;
+
+  final pins = <String>{};
+  if (scheme == 'hysteria' || scheme == 'hysteria2' || scheme == 'hy2') {
+    final hy = HysteriaLinkParams.fromConfig(rawLink);
+    pins.addAll(ProxyLink.normalizedCertSha256Pins(hy.pinSha256));
+    pins.addAll(ProxyLink.normalizedCertSha256Pins(_rawQueryParam(uri, 'pcs')));
+    return pins.length > 1;
+  }
+  if (scheme == 'vless' || scheme == 'vmess' || scheme == 'trojan') {
+    if (scheme != 'trojan' && security != 'tls') return false;
+    pins.addAll(ProxyLink.normalizedCertSha256Pins(_rawQueryParam(uri, 'pcs')));
+    if (pins.length > 1) return true;
+    final extraRaw = _rawQueryParam(uri, 'extra');
+    if (extraRaw.isNotEmpty) {
+      try {
+        final extra = jsonDecode(extraRaw);
+        final ds = extra is Map ? extra['downloadSettings'] : null;
+        final dsSec = ds is Map
+            ? ds['security']?.toString().trim().toLowerCase() ?? ''
+            : '';
+        final tls = ds is Map && dsSec == 'tls' ? ds['tlsSettings'] : null;
+        final dlPins = tls is Map
+            ? tls['pinnedPeerCertSha256']?.toString() ?? ''
+            : '';
+        if (ProxyLink.normalizedCertSha256Pins(dlPins).length > 1) return true;
+      } catch (_) {}
+    }
+  }
+  return false;
 }
 
 // сверено по adapter/outbound/*.go mihomo 1.19.30 и infra/conf xray 26.7.28; если поля под транспорт нет,

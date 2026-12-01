@@ -519,8 +519,15 @@ class ServersNotifier extends Notifier<ServersState> {
     );
     final testUrl = PingTestConfig.resolveTestUrl(settings);
 
-    Future<String?> resolveServerIp(ServerItem server) =>
-        _resolveFirstAddress(server.address);
+    final activeProxyPort = _activeLocalHttpProxyPort(
+      ref,
+      ref.read(storageProvider),
+    );
+    Future<String?> resolveServerIp(ServerItem server) => _resolveFirstAddress(
+      server.address,
+      settings: settings,
+      localHttpProxyPort: activeProxyPort,
+    );
 
     final anySpeed = servers.any(
       (s) => PingService.effectivePingType(s, pingType) == PingType.speed,
@@ -720,7 +727,14 @@ class ServersNotifier extends Notifier<ServersState> {
       String? serverIp;
       final effectiveType = PingService.effectivePingType(server, pingType);
       if (effectiveType == PingType.url || effectiveType == PingType.speed) {
-        serverIp = await _resolveFirstAddress(server.address);
+        serverIp = await _resolveFirstAddress(
+          server.address,
+          settings: settings,
+          localHttpProxyPort: _activeLocalHttpProxyPort(
+            ref,
+            ref.read(storageProvider),
+          ),
+        );
       }
       if (!ref.mounted) return;
       final result = await PingService.ping(

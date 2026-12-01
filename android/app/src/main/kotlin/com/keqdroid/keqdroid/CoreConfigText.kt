@@ -242,3 +242,6 @@ internal fun mihomoConfigWithPhysicalDns(text: String, physicalDns: List<String>
     root.put("dns", dns)
     return yamlSafeJson(root.toString())
 }
+
+internal fun shouldApplyMihomoHandoverConfig(lastApplied: String?, nextFinal: String): Boolean =
+    lastApplied != nextFinal

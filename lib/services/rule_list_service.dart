@@ -10,6 +10,7 @@ import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 
 import '../core/app_logger.dart';
+import '../core/exceptions.dart';
 import '../models/app_settings.dart';
 import '../utils/local_vpn_proxy.dart';
 import '../utils/rule_lists.dart';
@@ -144,19 +145,19 @@ class RuleListService {
       ..connectionTimeout = const Duration(seconds: 15)
       ..userAgent = 'keqdroid';
     final resolver = _localProxyPort;
-    if (resolver != null) configureHttpClientForLocalVpnProxy(client, resolver);
+    if (!allowPlainHttp) {
+      SubscriptionService.configureHttpClientWithSafePinning(
+        client,
+        localProxyPort: resolver,
+      );
+    } else if (resolver != null) {
+      configureHttpClientForLocalVpnProxy(client, resolver);
+    }
     var currentUri = initialUri!;
     try {
       late HttpClientResponse response;
       const redirectCodes = {301, 302, 303, 307, 308};
       for (var hop = 0; ; hop++) {
-        if (!allowPlainHttp &&
-            _localProxyPort?.call() == null &&
-            await SubscriptionService.hostResolvesToDisallowedIp(
-              currentUri.host,
-            )) {
-          return _saveFailure(previous, RuleListFailure.insecure);
-        }
         final request = await client
             .getUrl(currentUri)
             .timeout(const Duration(seconds: 20));
@@ -166,7 +167,7 @@ class RuleListService {
         final location = response.headers
             .value(HttpHeaders.locationHeader)
             ?.trim();
-        await response.drain<void>().catchError((_) {});
+        await SubscriptionService.discardResponseBody(response);
         if (location == null || location.isEmpty || hop >= 8) {
           return _saveFailure(
             previous,
@@ -182,7 +183,7 @@ class RuleListService {
       }
       final uri = currentUri;
       if (response.statusCode != HttpStatus.ok) {
-        await response.drain<void>().catchError((_) {});
+        await SubscriptionService.discardResponseBody(response);
         return _saveFailure(
           previous,
           RuleListFailure.http,
@@ -221,6 +222,11 @@ class RuleListService {
         'Rule list updated: ${uri.host} (${domains.length} domains)',
       );
       return next;
+    } on SubscriptionFetchException catch (e) {
+      AppLogger.instance.warn(
+        'Rule list blocked as insecure: ${currentUri.host}: $e',
+      );
+      return _saveFailure(previous, RuleListFailure.insecure);
     } catch (e) {
       AppLogger.instance.warn(
         'Rule list download failed: ${currentUri.host}: $e',

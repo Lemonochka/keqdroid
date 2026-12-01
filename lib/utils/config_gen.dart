@@ -120,11 +120,6 @@ class ConfigGeneratorV2 {
     );
     if (outboundInterface != null) {
       _bindToInterface(config, outboundInterface);
-      final existingDns = config['dns'];
-      final existingHosts = existingDns is Map && existingDns['hosts'] is Map
-          ? Map<String, String>.from(existingDns['hosts'] as Map)
-          : const <String, String>{};
-      config['dns'] = _pingDns(hosts: existingHosts);
     }
     return jsonEncode(config);
   }

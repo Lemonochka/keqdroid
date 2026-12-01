@@ -1237,9 +1237,7 @@ class MihomoConfigGen {
       // пин и имя проверки свои: сертификат тут другой
       'fingerprint': reality
           ? ''
-          : ProxyLink.normalizeCertSha256Pin(
-              single(str(tls, 'pinnedPeerCertSha256')),
-            ),
+          : (_singleCertPin(str(tls, 'pinnedPeerCertSha256')) ?? ''),
       'name-cert-verify': reality
           ? ''
           : single(str(tls, 'verifyPeerCertByName')),
@@ -1263,15 +1261,30 @@ class MihomoConfigGen {
     return out;
   }
 
-  // name-cert-verify повторяет verifyPeerCertByName, без него сертификат сверяется с маскировочным sni;
-  // переносим только одно значение, чужой отпечаток наугад закрыл бы соединение
+  // name-cert-verify повторяет verifyPeerCertByName, без него сертификат сверяется с маскировочным sni
   static void _applyCertPinning(Map<String, dynamic> out, Uri uri) {
-    final names = _csv(_param(uri, 'vcn'));
+    final names = _csv(_param(uri, 'vcn')).toSet().toList();
     if (names.length == 1) out['name-cert-verify'] = names.first;
-    final pins = _csv(_rawParam(uri, 'pcs'));
-    if (pins.length == 1) {
-      out['fingerprint'] = ProxyLink.normalizeCertSha256Pin(pins.first);
+    _assignCertPin(out, _rawParam(uri, 'pcs'));
+  }
+
+  static String? _singleCertPin(String raw) {
+    final pins = ProxyLink.normalizedCertSha256Pins(raw);
+    if (pins.isEmpty) return null;
+    if (pins.length > 1) {
+      throw ArgumentError('mihomo supports only one certificate SHA-256 pin');
     }
+    return pins.single;
+  }
+
+  static void _assignCertPin(Map<String, dynamic> out, String raw) {
+    final pin = _singleCertPin(raw);
+    if (pin == null) return;
+    final existing = out['fingerprint'];
+    if (existing is String && existing.isNotEmpty && existing != pin) {
+      throw ArgumentError('mihomo supports only one certificate SHA-256 pin');
+    }
+    out['fingerprint'] = pin;
   }
 
   static List<String> _csv(String raw) =>
@@ -1394,12 +1407,9 @@ class MihomoConfigGen {
       if (alpn != null) out['alpn'] = alpn;
       final ech = _echOpts(s('ech'));
       if (ech != null) out['ech-opts'] = ech;
-      final names = _csv(s('vcn'));
+      final names = _csv(s('vcn')).toSet().toList();
       if (names.length == 1) out['name-cert-verify'] = names.first;
-      final pins = _csv(s('pcs'));
-      if (pins.length == 1) {
-        out['fingerprint'] = ProxyLink.normalizeCertSha256Pin(pins.first);
-      }
+      _assignCertPin(out, s('pcs'));
     }
 
     final net = s('net', 'tcp');
@@ -1660,10 +1670,7 @@ class MihomoConfigGen {
     }
     _applyCertPinning(out, uri);
     // fingerprint тут отпечаток сертификата, а не uTLS
-    final hyPins = _csv(params.pinSha256);
-    if (hyPins.length == 1) {
-      out['fingerprint'] = ProxyLink.normalizeCertSha256Pin(hyPins.first);
-    }
+    _assignCertPin(out, params.pinSha256);
     return out;
   }
 
@@ -1761,10 +1768,7 @@ class MihomoConfigGen {
     if (alpn != null) out['alpn'] = alpn;
     _applyCertPinning(out, uri);
     // hpkp хранит пин сертификата, у ядра поле называется fingerprint
-    final hpkpPins = _csv(_rawParam(uri, 'hpkp'));
-    if (hpkpPins.length == 1) {
-      out['fingerprint'] = ProxyLink.normalizeCertSha256Pin(hpkpPins.first);
-    }
+    _assignCertPin(out, _rawParam(uri, 'hpkp'));
     final ech = _echOpts(_rawParam(uri, 'ech'));
     if (ech != null) out['ech-opts'] = ech;
     return out;

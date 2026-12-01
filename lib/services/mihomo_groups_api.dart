@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -86,27 +87,35 @@ class MihomoGroupsApi {
   static Future<bool> unfix(String group) async =>
       await _call('DELETE', '/proxies/${Uri.encodeComponent(group)}') != null;
 
-  // старые сокеты на прежнем узле группы иначе висели бы до своего закрытия
-  static Future<int> closeConnectionsThrough(String group) async {
+  // снимок id берём до смены группы, иначе в закрытие попали бы уже открытые на новом узле соединения
+  static Future<List<String>> connectionIdsThrough(String group) async {
     final target = group.trim();
-    if (target.isEmpty) return 0;
+    if (target.isEmpty) return const [];
     final body = await _call('GET', '/connections');
-    if (body == null) return 0;
+    if (body == null) return const [];
     final Object? json;
     try {
       json = jsonDecode(body);
     } on FormatException {
-      return 0;
+      return const [];
     }
     final list = json is Map ? json['connections'] : null;
-    if (list is! List) return 0;
-    var closed = 0;
+    if (list is! List) return const [];
+    final ids = <String>[];
     for (final item in list) {
       if (item is! Map) continue;
       final id = item['id']?.toString() ?? '';
       final chains = item['chains'];
       if (id.isEmpty || chains is! List) continue;
-      if (!chains.any((c) => c?.toString() == target)) continue;
+      if (chains.any((c) => c?.toString() == target)) ids.add(id);
+    }
+    return ids;
+  }
+
+  static Future<int> closeConnectionIds(Iterable<String> ids) async {
+    var closed = 0;
+    for (final id in ids) {
+      if (id.isEmpty) continue;
       if (await _call('DELETE', '/connections/${Uri.encodeComponent(id)}') !=
           null) {
         closed++;
@@ -114,6 +123,24 @@ class MihomoGroupsApi {
     }
     return closed;
   }
+
+  static Future<bool> switchGroupAndCloseStale(
+    String group, {
+    String? member,
+  }) async {
+    final staleIds = await connectionIdsThrough(group);
+    final switched = member != null
+        ? await select(group, member)
+        : await unfix(group);
+    if (switched && staleIds.isNotEmpty) {
+      unawaited(closeConnectionIds(staleIds));
+    }
+    return switched;
+  }
+
+  // старые сокеты на прежнем узле группы иначе висели бы до своего закрытия
+  static Future<int> closeConnectionsThrough(String group) async =>
+      closeConnectionIds(await connectionIdsThrough(group));
 
   static Future<String?> _call(
     String method,
