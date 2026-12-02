@@ -77,6 +77,32 @@ void main() {
       expect('$base.exe', endsWith(WindowsInstall.setupSuffix));
       expect(base, startsWith('keqdroid-windows-x64-'));
     });
+
+    test(
+      'после установки приложение стартует без прав админа, а раннер пропускает ярлык через UIPI',
+      () {
+        final runLine = RegExp(
+          r'^Filename:\s*"\{app\}\\keqdroid\.exe".+$',
+          multiLine: true,
+        ).firstMatch(iss)!.group(0)!;
+        expect(runLine, contains('runasoriginaluser'));
+
+        final mainCpp = File('windows/runner/main.cpp').readAsStringSync();
+        expect(mainCpp, contains('S:(ML;;NW;;;ME)'));
+        expect(mainCpp, contains('ERROR_ACCESS_DENIED'));
+        expect(mainCpp, contains('kActivateWindowMsg'));
+
+        final winCpp = File(
+          'windows/runner/flutter_window.cpp',
+        ).readAsStringSync();
+        expect(
+          winCpp,
+          contains(
+            'ChangeWindowMessageFilterEx(GetHandle(), kActivateWindowMsg',
+          ),
+        );
+      },
+    );
   });
 
   group('скрипт тихой установки', () {

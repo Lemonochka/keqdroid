@@ -82,7 +82,7 @@ class _DesktopHomeScreenState extends ConsumerState<DesktopHomeScreen>
       // при автозапуске в трей окно не показывалось, и сказать об этом раннер мог только до подписки
       unawaited(
         WindowsDesktopService.isHiddenInTray().then((hidden) {
-          if (hidden) _onWindowVisibility(false);
+          _onWindowVisibility(!hidden);
         }),
       );
     }

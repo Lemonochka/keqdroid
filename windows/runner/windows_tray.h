@@ -12,6 +12,7 @@ HWND WindowsTrayGetMainHwnd();
 bool WindowsTrayActivateMainWindow();
 // автозапуск в трей: окно ни разу не показывали, и разворот из сохранённых границ ждёт первого показа
 void WindowsTrayStartHidden(int first_show_command);
+void WindowsTrayCancelStartHidden();
 bool WindowsTrayIsHiddenInTray();
 bool WindowsTrayRestoreMainWindow();
 bool WindowsTrayToggleMainWindow();

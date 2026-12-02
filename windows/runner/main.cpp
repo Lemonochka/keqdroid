@@ -2,6 +2,9 @@
 #include <flutter/flutter_view_controller.h>
 #include <windows.h>
 
+#include <sddl.h>
+#include <string>
+
 #include "deep_link.h"
 #include "flutter_window.h"
 #include "single_instance.h"
@@ -22,9 +25,135 @@ constexpr wchar_t kAutostartFlag[] = L"--autostart";
 // зовёт установщик (windows/installer/keqdroid.iss), окно не создаётся
 constexpr wchar_t kUninstallCleanupFlag[] = L"--uninstall-cleanup";
 constexpr wchar_t kAdoptAutostartFlag[] = L"--adopt-autostart";
-constexpr UINT kAutostartConnectMsg = WM_APP + 100;
 
 HANDLE g_instance_mutex = nullptr;
+
+std::wstring CurrentUserSidString() {
+  HANDLE token = nullptr;
+  if (!::OpenProcessToken(::GetCurrentProcess(), TOKEN_QUERY, &token)) {
+    return std::wstring();
+  }
+  DWORD size = 0;
+  ::GetTokenInformation(token, TokenUser, nullptr, 0, &size);
+  std::wstring sid;
+  if (size > 0) {
+    auto* user = static_cast<TOKEN_USER*>(::LocalAlloc(LPTR, size));
+    if (user != nullptr) {
+      if (::GetTokenInformation(token, TokenUser, user, size, &size)) {
+        wchar_t* text = nullptr;
+        if (::ConvertSidToStringSidW(user->User.Sid, &text) &&
+            text != nullptr) {
+          sid = text;
+          ::LocalFree(text);
+        }
+      }
+      ::LocalFree(user);
+    }
+  }
+  ::CloseHandle(token);
+  return sid;
+}
+
+// процесс из планировщика идёт с правами: без метки ME обычный ярлык получает ACCESS_DENIED на мьютексе
+HANDLE CreateSingleInstanceMutex(DWORD* out_error) {
+  PSECURITY_DESCRIPTOR sd = nullptr;
+  SECURITY_ATTRIBUTES sa = {sizeof(sa), nullptr, FALSE};
+  SECURITY_ATTRIBUTES* sa_ptr = nullptr;
+  const std::wstring sid = CurrentUserSidString();
+  if (!sid.empty()) {
+    const std::wstring sddl =
+        L"D:(A;;GA;;;SY)(A;;GA;;;BA)(A;;GA;;;" + sid + L")S:(ML;;NW;;;ME)";
+    if (::ConvertStringSecurityDescriptorToSecurityDescriptorW(
+            sddl.c_str(), SDDL_REVISION_1, &sd, nullptr)) {
+      sa.lpSecurityDescriptor = sd;
+      sa_ptr = &sa;
+    }
+  }
+  ::SetLastError(ERROR_SUCCESS);
+  HANDLE handle = ::CreateMutexW(sa_ptr, TRUE, kSingleInstanceMutex);
+  DWORD err = ::GetLastError();
+  if (handle == nullptr && sa_ptr != nullptr && err != ERROR_ACCESS_DENIED) {
+    ::SetLastError(ERROR_SUCCESS);
+    handle = ::CreateMutexW(nullptr, TRUE, kSingleInstanceMutex);
+    err = ::GetLastError();
+  }
+  if (sd != nullptr) {
+    ::LocalFree(sd);
+  }
+  if (out_error != nullptr) {
+    *out_error = err;
+  }
+  return handle;
+}
+
+bool FileExistsAt(const std::wstring& path) {
+  const DWORD attrs = ::GetFileAttributesW(path.c_str());
+  return attrs != INVALID_FILE_ATTRIBUTES &&
+         (attrs & FILE_ATTRIBUTE_DIRECTORY) == 0;
+}
+
+std::wstring CurrentExecutableDir() {
+  std::wstring buf(MAX_PATH, L'\0');
+  while (buf.size() <= 32768) {
+    const DWORD len =
+        ::GetModuleFileNameW(nullptr, buf.data(), static_cast<DWORD>(buf.size()));
+    if (len == 0) {
+      return std::wstring();
+    }
+    if (len < buf.size()) {
+      buf.resize(len);
+      const auto slash = buf.find_last_of(L"\\/");
+      if (slash == std::wstring::npos) {
+        return std::wstring();
+      }
+      buf.resize(slash);
+      return buf;
+    }
+    buf.resize(buf.size() * 2, L'\0');
+  }
+  return std::wstring();
+}
+
+void ReportWindowCreateFailure() {
+  const std::wstring dir = CurrentExecutableDir();
+  bool missing_data = false;
+  if (!dir.empty()) {
+    const bool has_icu = FileExistsAt(dir + L"\\data\\icudtl.dat");
+    const bool has_code =
+        FileExistsAt(dir + L"\\data\\app.so") ||
+        FileExistsAt(dir + L"\\data\\flutter_assets\\kernel_blob.bin");
+    missing_data = !has_icu || !has_code;
+  }
+
+  const bool ru = PRIMARYLANGID(::GetUserDefaultUILanguage()) == LANG_RUSSIAN;
+  const wchar_t* text = nullptr;
+  if (missing_data) {
+    text = ru
+               ? L"Не удалось запустить keqdroid: рядом с keqdroid.exe "
+                 L"отсутствуют или заблокированы файлы в папке data "
+                 L"(например, data\\app.so).\n\n"
+                 L"Проверьте Журнал защиты Windows (антивирус мог поместить "
+                 L"файл в карантин), распакуйте архив целиком в отдельную "
+                 L"папку или переустановите приложение. Ваши подписки и "
+                 L"настройки сохранены."
+               : L"keqdroid could not start because required files in the "
+                 L"\"data\" folder next to keqdroid.exe are missing or "
+                 L"blocked (for example, data\\app.so).\n\n"
+                 L"Check Windows Security protection history, extract the "
+                 L"full archive into its own folder, or reinstall the app. "
+                 L"Your subscriptions and settings are preserved.";
+  } else {
+    text = ru
+               ? L"keqdroid не смог создать главное окно или графический "
+                 L"контекст.\n\n"
+                 L"Попробуйте перезагрузить компьютер или переустановить "
+                 L"приложение."
+               : L"keqdroid could not initialize its main window or graphics "
+                 L"context.\n\n"
+                 L"Try restarting your computer or reinstalling the app.";
+  }
+  ::MessageBoxW(nullptr, text, L"keqdroid", MB_OK | MB_ICONERROR);
+}
 
 bool HasCommandLineFlag(const wchar_t* flag) {
   int argc = 0;
@@ -51,13 +180,6 @@ bool HasAutostartFlag() {
   return HasCommandLineFlag(kAutostartFlag);
 }
 
-void NotifyExistingInstanceAutostart() {
-  HWND existing = ::FindWindowW(kWindowClassName, kWindowTitle);
-  if (existing != nullptr) {
-    ::PostMessageW(existing, kAutostartConnectMsg, 0, 0);
-  }
-}
-
 // мьютекс держится с первой строки, а окно появляется чуть позже, и вторая ссылка сразу за первой не нашла бы, кому отдаться
 HWND WaitForExistingWindow() {
   for (int attempt = 0; attempt < 30; ++attempt) {
@@ -70,18 +192,41 @@ HWND WaitForExistingWindow() {
   return nullptr;
 }
 
-bool ActivateExistingInstance() {
-  HWND existing = ::FindWindowW(kWindowClassName, kWindowTitle);
+void NotifyExistingInstanceAutostart(HWND existing) {
+  if (existing == nullptr) {
+    existing = WaitForExistingWindow();
+  }
+  if (existing != nullptr) {
+    ::PostMessageW(existing, kAutostartConnectMsg, 0, 0);
+  }
+}
+
+void GrantForegroundToWindow(HWND existing) {
+  if (existing == nullptr) {
+    return;
+  }
+  DWORD owner_pid = 0;
+  ::GetWindowThreadProcessId(existing, &owner_pid);
+  if (owner_pid != 0) {
+    ::AllowSetForegroundWindow(owner_pid);
+  }
+}
+
+bool ActivateExistingInstance(HWND existing) {
+  if (existing == nullptr) {
+    existing = WaitForExistingWindow();
+  }
   if (existing == nullptr) {
     return WindowsTrayActivateMainWindow();
   }
-  if (::IsIconic(existing)) {
-    ::ShowWindow(existing, SW_RESTORE);
-  } else if (!::IsWindowVisible(existing)) {
-    ::ShowWindow(existing, SW_SHOW);
-  } else {
-    ::ShowWindow(existing, SW_SHOW);
+  GrantForegroundToWindow(existing);
+  DWORD_PTR handled = 0;
+  if (::SendMessageTimeoutW(existing, kActivateWindowMsg, 0, 0,
+                            SMTO_ABORTIFHUNG, 3000, &handled) != 0 &&
+      handled != 0) {
+    return true;
   }
+  ::ShowWindowAsync(existing, ::IsIconic(existing) ? SW_RESTORE : SW_SHOW);
   ::SetForegroundWindow(existing);
   return true;
 }
@@ -136,10 +281,11 @@ int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
 
   if (admin_restart) {
     for (int attempt = 0; attempt < 100; ++attempt) {
-      g_instance_mutex =
-          ::CreateMutexW(nullptr, TRUE, kSingleInstanceMutex);
+      DWORD mutex_err = ERROR_SUCCESS;
+      g_instance_mutex = CreateSingleInstanceMutex(&mutex_err);
       if (g_instance_mutex != nullptr &&
-          ::GetLastError() != ERROR_ALREADY_EXISTS) {
+          mutex_err != ERROR_ALREADY_EXISTS &&
+          mutex_err != ERROR_ACCESS_DENIED) {
         break;
       }
       if (g_instance_mutex != nullptr) {
@@ -149,27 +295,31 @@ int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
       ::Sleep(100);
     }
     if (g_instance_mutex == nullptr) {
-      g_instance_mutex =
-          ::CreateMutexW(nullptr, TRUE, kSingleInstanceMutex);
+      g_instance_mutex = CreateSingleInstanceMutex(nullptr);
     }
   } else {
-    g_instance_mutex =
-        ::CreateMutexW(nullptr, TRUE, kSingleInstanceMutex);
-    if (g_instance_mutex != nullptr &&
-        ::GetLastError() == ERROR_ALREADY_EXISTS) {
+    DWORD mutex_err = ERROR_SUCCESS;
+    g_instance_mutex = CreateSingleInstanceMutex(&mutex_err);
+    if (mutex_err == ERROR_ALREADY_EXISTS || mutex_err == ERROR_ACCESS_DENIED) {
+      HWND existing = WaitForExistingWindow();
+      bool activated_via_link = false;
       if (!deep_link.empty()) {
-        KeqdroidForwardDeepLinkToRunningInstance(WaitForExistingWindow(),
-                                                 deep_link);
+        GrantForegroundToWindow(existing);
+        activated_via_link =
+            KeqdroidForwardDeepLinkToRunningInstance(existing, deep_link);
       }
       if (HasAutostartFlag()) {
-        NotifyExistingInstanceAutostart();
+        NotifyExistingInstanceAutostart(existing);
       }
       // Run и задача планировщика могут сработать обе, и вторая подняла бы окно из трея
-      if (!start_in_tray) {
-        ActivateExistingInstance();
+      if (!start_in_tray && !activated_via_link) {
+        ActivateExistingInstance(existing);
       }
-      ::CloseHandle(g_instance_mutex);
-      g_instance_mutex = nullptr;
+      if (g_instance_mutex != nullptr) {
+        ::CloseHandle(g_instance_mutex);
+        g_instance_mutex = nullptr;
+      }
+      ::CoUninitialize();
       return EXIT_SUCCESS;
     }
   }
@@ -182,18 +332,26 @@ int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
 
   FlutterWindow window(project);
   window.SetShowOnFirstFrame(!start_in_tray);
+  if (start_in_tray) {
+    WindowsTrayStartHidden(SW_SHOWNORMAL);
+  }
   const Win32Window::Size size(920, 720);
   const Win32Window::Point origin = Win32Window::ComputeCenteredOrigin(size);
   if (!window.Create(L"keqdroid", origin, size)) {
+    if (!start_in_tray) {
+      ReportWindowCreateFailure();
+    }
+    RunnerReleaseSingleInstanceMutex();
+    ::CoUninitialize();
     return EXIT_FAILURE;
   }
   bool restore_maximized = false;
   if (KeqdroidRestoreWindowPlacement(window.GetHandle(), &restore_maximized) &&
       restore_maximized) {
     window.SetPreferredShowCommand(SW_SHOWMAXIMIZED);
-  }
-  if (start_in_tray) {
-    WindowsTrayStartHidden(restore_maximized ? SW_SHOWMAXIMIZED : SW_SHOWNORMAL);
+    if (WindowsTrayIsHiddenInTray()) {
+      WindowsTrayStartHidden(SW_SHOWMAXIMIZED);
+    }
   }
   window.SetQuitOnClose(true);
 
@@ -203,10 +361,7 @@ int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
     ::DispatchMessage(&msg);
   }
 
+  RunnerReleaseSingleInstanceMutex();
   ::CoUninitialize();
-  if (g_instance_mutex != nullptr) {
-    ::CloseHandle(g_instance_mutex);
-    g_instance_mutex = nullptr;
-  }
   return EXIT_SUCCESS;
 }

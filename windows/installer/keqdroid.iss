@@ -70,7 +70,7 @@ Name: "{autoprograms}\keqdroid"; Filename: "{app}\keqdroid.exe"
 Name: "{autodesktop}\keqdroid"; Filename: "{app}\keqdroid.exe"; Tasks: desktopicon
 
 [Run]
-Filename: "{app}\keqdroid.exe"; Description: "{cm:LaunchProgram,keqdroid}"; Flags: nowait postinstall skipifsilent
+Filename: "{app}\keqdroid.exe"; Description: "{cm:LaunchProgram,keqdroid}"; Flags: nowait postinstall skipifsilent runasoriginaluser
 
 [UninstallDelete]
 Type: dirifempty; Name: "{app}"

@@ -7,6 +7,7 @@
 #include "flutter/generated_plugin_registrant.h"
 
 #include "deep_link.h"
+#include "single_instance.h"
 #include "tunnel_channel_handler.h"
 #include "windows_tun_service_client.h"
 #include "windows_hotkeys.h"
@@ -15,7 +16,6 @@
 #include <string>
 
 namespace {
-constexpr UINT kAutostartConnectMsg = WM_APP + 100;
 
 // окно показывается по первому кадру, без кадра остаётся процесс без окна и трея;
 // id не единица, её первой берёт window_manager, который сабклассит это окно
@@ -77,6 +77,8 @@ bool FlutterWindow::OnCreate() {
     ::KillTimer(GetHandle(), kStartupWatchdogTimerId);
     if (show_on_first_frame_) {
       this->Show();
+      ::SetForegroundWindow(GetHandle());
+      KeqdroidNotifyWindowVisibility(true);
     }
   });
   ::SetTimer(GetHandle(), kStartupWatchdogTimerId, kStartupWatchdogMs,
@@ -89,6 +91,10 @@ bool FlutterWindow::OnCreate() {
 
   WindowsTrayInit(GetHandle());
   KeqdroidAllowDeepLinkMessages(GetHandle());
+  ::ChangeWindowMessageFilterEx(GetHandle(), kAutostartConnectMsg, MSGFLT_ALLOW,
+                                nullptr);
+  ::ChangeWindowMessageFilterEx(GetHandle(), kActivateWindowMsg, MSGFLT_ALLOW,
+                                nullptr);
 
   return true;
 }
@@ -162,11 +168,24 @@ FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
     case kAutostartConnectMsg:
       KeqdroidRequestAutostartConnect();
       return 0;
+    case kActivateWindowMsg:
+      if (!first_frame_seen_) {
+        show_on_first_frame_ = true;
+        WindowsTrayCancelStartHidden();
+      } else {
+        WindowsTrayActivateMainWindow();
+      }
+      return 1;
     case WM_COPYDATA: {
       std::string url;
       if (KeqdroidDeepLinkFromCopyData(lparam, &url)) {
         // из трея поднимаемся сами: только этот процесс знает, спрятано ли окно, а итог импорта должно быть видно
-        WindowsTrayActivateMainWindow();
+        if (!first_frame_seen_) {
+          show_on_first_frame_ = true;
+          WindowsTrayCancelStartHidden();
+        } else {
+          WindowsTrayActivateMainWindow();
+        }
         KeqdroidRequestDeepLink(url);
         return TRUE;
       }

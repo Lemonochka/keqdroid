@@ -94,6 +94,12 @@ void WindowsTrayStartHidden(int first_show_command) {
   g_first_show_command = first_show_command;
 }
 
+void WindowsTrayCancelStartHidden() {
+  g_window_hidden_in_tray = false;
+  g_first_show_command = 0;
+  KeqdroidNotifyWindowVisibility(true);
+}
+
 bool WindowsTrayIsHiddenInTray() {
   return g_window_hidden_in_tray;
 }
