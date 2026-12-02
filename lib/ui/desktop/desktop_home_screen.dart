@@ -249,6 +249,7 @@ class _DesktopHomeScreenState extends ConsumerState<DesktopHomeScreen>
       return;
     }
     await ref.read(subscriptionsProvider.notifier).releaseMainGroup(best);
+    if (!mounted) return;
     final subs = ref.read(subscriptionsProvider).value ?? const [];
     if (subs.any((s) => s.autoSelect)) {
       unawaited(
@@ -257,6 +258,7 @@ class _DesktopHomeScreenState extends ConsumerState<DesktopHomeScreen>
     }
     if (best.id != serversState.activeServerId) {
       await ref.read(serversProvider.notifier).setActive(best);
+      if (!mounted) return;
     }
     final status = ref.read(vpnStateProvider).value?.status;
     if (status == VpnStatus.connected || status == VpnStatus.connecting) {

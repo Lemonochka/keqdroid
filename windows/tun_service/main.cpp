@@ -341,10 +341,16 @@ std::vector<std::string> SplitLines(const std::string& s, size_t max_parts) {
   return parts;
 }
 
+// ядро одно на всю службу, подключений может быть несколько: приложение спрашивает версию и при работающем ядре
+std::atomic<bool> g_core_busy{false};
+std::atomic<int> g_clients{0};
+
 struct CoreRun {
   HANDLE process = nullptr;
   HANDLE job = nullptr;
   HANDLE stdin_write = nullptr;
+  std::shared_ptr<std::atomic<bool>> holds_busy =
+      std::make_shared<std::atomic<bool>>(false);
   std::thread output;
   std::thread waiter;
 };
@@ -579,10 +585,13 @@ std::string StartCore(HANDLE pipe_handle, Pipe* pipe, const StartRequest& req,
     ::CloseHandle(out_read);
   });
   HANDLE process = pi.hProcess;
-  run->waiter = std::thread([pipe, process]() {
+  auto holds_busy = run->holds_busy;
+  run->waiter = std::thread([pipe, process, holds_busy]() {
     ::WaitForSingleObject(process, INFINITE);
     DWORD code = 1;
     ::GetExitCodeProcess(process, &code);
+    // сбрасываем до отправки exit: по нему клиент сразу переподключается новой сессией
+    if (holds_busy->exchange(false)) g_core_busy = false;
     pipe->Write("exit\n" + std::to_string(static_cast<int>(code)));
   });
   return std::string();
@@ -622,10 +631,6 @@ std::vector<std::wstring> AdapterIds(const std::string& payload) {
   return ids;
 }
 
-// ядро одно на всю службу, подключений может быть несколько: приложение спрашивает версию и при работающем ядре
-std::atomic<bool> g_core_busy{false};
-std::atomic<int> g_clients{0};
-
 void ServeClient(HANDLE handle) {
   Pipe pipe(handle);
   bool owns_core = false;
@@ -649,12 +654,13 @@ void ServeClient(HANDLE handle) {
         pipe.Write("error\nthe core is already running");
       } else {
         owns_core = true;
+        run.holds_busy->store(true);
         const std::string error = StartCore(handle, &pipe, req, &run);
         if (!error.empty()) {
           pipe.Write("error\n" + error);
           ReleaseCore(&run);
           owns_core = false;
-          g_core_busy = false;
+          if (run.holds_busy->exchange(false)) g_core_busy = false;
         }
       }
     } else if (frame == "stop") {
@@ -668,7 +674,7 @@ void ServeClient(HANDLE handle) {
   StopCore(&run, false);
   ::DisconnectNamedPipe(handle);
   ReleaseCore(&run);
-  if (owns_core) g_core_busy = false;
+  if (owns_core && run.holds_busy->exchange(false)) g_core_busy = false;
 }
 
 void PipeLoop() {

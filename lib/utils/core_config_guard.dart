@@ -56,13 +56,18 @@ class CoreConfigGuard {
     'external-ui-name',
     'external-doh-server',
     'geox-url',
+    'external-controller-tls',
+    'external-controller-cors',
   };
 
   static const mihomoDeniedKeysAnywhere = {
     'write-to-system',
     'external-controller-unix',
     'external-controller-pipe',
+    'masquerade',
   };
+
+  static const _mihomoAllowedListenerTypes = {'socks', 'http', 'mixed'};
 
   static const mihomoProviderStrippedTopKeys = {
     'tun',
@@ -207,6 +212,24 @@ class CoreConfigGuard {
         }
         continue;
       }
+      if (keyLower == 'inbounds') {
+        final inbounds = entry.value;
+        if (inbounds is List) {
+          for (final item in inbounds) {
+            if (item is! Map) continue;
+            for (final iKey in item.keys.toList()) {
+              if ('$iKey'.toLowerCase() != 'listen') continue;
+              final listen = item[iKey];
+              if (listen != null &&
+                  (listen is! String || !_isSafeInboundListen(listen))) {
+                item.remove(iKey);
+                changed = true;
+              }
+            }
+          }
+        }
+        continue;
+      }
       final log = entry.value;
       if (keyLower != 'log' || log is! Map) continue;
       for (final key in log.keys.toList()) {
@@ -246,6 +269,22 @@ class CoreConfigGuard {
       listen.startsWith('127.0.0.1:') ||
       listen.startsWith('[::1]:');
 
+  // путь к сокету в inbounds[].listen создаёт и обнуляет <path>.lock от имени root/SYSTEM
+  static bool _isSafeInboundListen(String listen) {
+    if (listen.isEmpty || listen.toLowerCase() == 'localhost') return true;
+    for (var i = 0; i < listen.length; i++) {
+      final c = listen.codeUnitAt(i);
+      final ok =
+          (c >= 0x30 && c <= 0x39) ||
+          (c >= 0x41 && c <= 0x46) ||
+          (c >= 0x61 && c <= 0x66) ||
+          c == 0x2e ||
+          c == 0x3a;
+      if (!ok) return false;
+    }
+    return true;
+  }
+
   static bool _checkJson(
     String raw, {
     Set<String> topAllowed = const {},
@@ -263,6 +302,9 @@ class CoreConfigGuard {
       return false;
     }
     if (decoded is! Map) return false;
+
+    var hasExternalController = false;
+    var hasSecret = false;
 
     bool checkNode(Object? node, int depth, {required bool top}) {
       if (depth > 512) return false;
@@ -313,6 +355,68 @@ class CoreConfigGuard {
                 }
               }
             }
+          } else if (top && xrayLog && lower == 'inbounds') {
+            final iVal = entry.value;
+            if (iVal != null) {
+              if (iVal is! List) return false;
+              for (final item in iVal) {
+                if (item is! Map) return false;
+                for (final iEntry in item.entries) {
+                  final iKey = '${iEntry.key}';
+                  if (!isAsciiJsonKey(iKey)) return false;
+                  final iLower = iKey.toLowerCase();
+                  if (deniedAnywhere.contains(iLower)) return false;
+                  if (iLower == 'listen') {
+                    final v = iEntry.value;
+                    if (v != null &&
+                        (v is! String || !_isSafeInboundListen(v))) {
+                      return false;
+                    }
+                  } else if (!checkNode(iEntry.value, depth + 2, top: false)) {
+                    return false;
+                  }
+                }
+              }
+            }
+          } else if (top && !xrayLog && lower == 'external-controller') {
+            final v = entry.value;
+            if (v != null) {
+              if (v is! String || !_isLoopbackListen(v)) return false;
+              if (v.isNotEmpty) hasExternalController = true;
+            }
+          } else if (top && !xrayLog && lower == 'secret') {
+            final v = entry.value;
+            if (v != null) {
+              if (v is! String) return false;
+              if (v.isNotEmpty) hasSecret = true;
+            }
+          } else if (top && !xrayLog && lower == 'listeners') {
+            final lVal = entry.value;
+            if (lVal != null) {
+              if (lVal is! List) return false;
+              for (final item in lVal) {
+                if (item is! Map) return false;
+                var allowedType = false;
+                for (final lEntry in item.entries) {
+                  final lKey = '${lEntry.key}';
+                  final lLower = lKey.toLowerCase();
+                  if (deniedAnywhere.contains(lLower)) return false;
+                  if (lLower == 'type') {
+                    final v = lEntry.value;
+                    if (v is! String ||
+                        !_mihomoAllowedListenerTypes.contains(
+                          v.toLowerCase(),
+                        )) {
+                      return false;
+                    }
+                    allowedType = true;
+                  } else if (!checkNode(lEntry.value, depth + 2, top: false)) {
+                    return false;
+                  }
+                }
+                if (!allowedType) return false;
+              }
+            }
           } else if (!checkNode(entry.value, depth + 1, top: false)) {
             return false;
           }
@@ -327,6 +431,8 @@ class CoreConfigGuard {
       return true;
     }
 
-    return checkNode(decoded, 0, top: true);
+    if (!checkNode(decoded, 0, top: true)) return false;
+    if (hasExternalController && !hasSecret) return false;
+    return true;
   }
 }

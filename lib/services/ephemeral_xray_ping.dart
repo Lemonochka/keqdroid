@@ -658,7 +658,12 @@ class EphemeralXrayPing {
       raw.setOption(SocketOption.tcpNoDelay, true);
       reader = HttpProbeResponseReader(raw);
 
-      raw.write('CONNECT $host:$port HTTP/1.1\r\nHost: $host:$port\r\n\r\n');
+      final bracketedHost = host.contains(':') ? '[$host]' : host;
+      final hostHeader = port == 443 ? bracketedHost : '$bracketedHost:$port';
+      raw.write(
+        'CONNECT $bracketedHost:$port HTTP/1.1\r\n'
+        'Host: $bracketedHost:$port\r\n\r\n',
+      );
       await raw.flush();
       final tunnel = await reader.readResponse(
         DateTime.now().add(readTimeout),
@@ -693,7 +698,7 @@ class EphemeralXrayPing {
           // всегда GET: на HEAD не отвечали как раз gstatic и Microsoft
           tls.write(
             'GET $path HTTP/1.1\r\n'
-            'Host: $host\r\n'
+            'Host: $hostHeader\r\n'
             'User-Agent: KEQDIS/1.0\r\n'
             'Accept: */*\r\n'
             'Connection: keep-alive\r\n\r\n',

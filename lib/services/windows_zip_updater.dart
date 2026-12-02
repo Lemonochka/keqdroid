@@ -127,16 +127,13 @@ class WindowsZipUpdater {
   static String _escapePsSingleQuoted(String value) =>
       value.replaceAll("'", "''");
 
-  // вне нашего дерева процессов, чтобы пережил exit
+  // DETACHED_PROCESS напрямую без cmd.exe, чтобы & и скобки в путях папок не разбирались оболочкой
   static Future<void> _launchDetachedUpdater(List<String> psArgs) {
-    return Process.start('cmd.exe', [
-      '/c',
-      'start',
-      '""',
-      '/min',
+    return Process.start(
       'powershell.exe',
-      ...psArgs,
-    ], mode: ProcessStartMode.detached);
+      psArgs,
+      mode: ProcessStartMode.detached,
+    );
   }
 
   @visibleForTesting

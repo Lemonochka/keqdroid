@@ -34,7 +34,9 @@ class CardMedia(private val context: Context, messenger: BinaryMessenger) :
     private val channel = MethodChannel(messenger, CHANNEL)
     private val worker = Executors.newSingleThreadExecutor()
     private val main = Handler(Looper.getMainLooper())
+    private val lock = Any()
     private val encoders = HashMap<Int, FrameEncoder>()
+    private val transformers = HashSet<Transformer>()
     private var nextId = 1
     @Volatile private var closed = false
 
@@ -46,8 +48,13 @@ class CardMedia(private val context: Context, messenger: BinaryMessenger) :
         if (closed) return
         closed = true
         channel.setMethodCallHandler(null)
-        val open = ArrayList(encoders.values)
-        encoders.clear()
+        transformers.forEach { runCatching { it.cancel() } }
+        transformers.clear()
+        val open = synchronized(lock) {
+            val copy = ArrayList(encoders.values)
+            encoders.clear()
+            copy
+        }
         worker.execute {
             open.forEach { runCatching { it.release() } }
         }
@@ -65,18 +72,19 @@ class CardMedia(private val context: Context, messenger: BinaryMessenger) :
                 val id = nextId++
                 background(result) {
                     val encoder = FrameEncoder(path, width, height, fps)
-                    main.post {
+                    synchronized(lock) {
                         if (closed) {
-                            worker.runCatching { encoder.release() }
-                        } else {
-                            encoders[id] = encoder
+                            runCatching { encoder.release() }
+                            error("closed")
                         }
+                        encoders[id] = encoder
                     }
                     id
                 }
             }
             "frame" -> {
-                val encoder = encoders[call.argument<Int>("id")!!]
+                val id = call.argument<Int>("id")!!
+                val encoder = synchronized(lock) { encoders[id] }
                     ?: return result.error("encoder", "unknown encoder", null)
                 val rgba = call.argument<ByteArray>("rgba")!!
                 val stride = call.argument<Int>("stride")!!
@@ -84,12 +92,14 @@ class CardMedia(private val context: Context, messenger: BinaryMessenger) :
                 background(result) { encoder.frame(rgba, stride, pts); null }
             }
             "finish" -> {
-                val encoder = encoders.remove(call.argument<Int>("id")!!)
+                val id = call.argument<Int>("id")!!
+                val encoder = synchronized(lock) { encoders.remove(id) }
                     ?: return result.error("encoder", "unknown encoder", null)
                 background(result) { encoder.finish(); null }
             }
             "cancel" -> {
-                val encoder = encoders.remove(call.argument<Int>("id")!!)
+                val id = call.argument<Int>("id")!!
+                val encoder = synchronized(lock) { encoders.remove(id) }
                 background(result) { encoder?.release(); null }
             }
             "probe" -> {
@@ -184,11 +194,13 @@ class CardMedia(private val context: Context, messenger: BinaryMessenger) :
                 ),
             )
             .build()
-        val transformer = Transformer.Builder(context)
+        lateinit var transformer: Transformer
+        transformer = Transformer.Builder(context)
             .setVideoMimeType(MimeTypes.VIDEO_H264)
             .addListener(object : Transformer.Listener {
                 override fun onCompleted(composition: Composition, exportResult: ExportResult) {
-                    result.success(true)
+                    transformers.remove(transformer)
+                    if (!closed) result.success(true)
                 }
 
                 override fun onError(
@@ -196,11 +208,13 @@ class CardMedia(private val context: Context, messenger: BinaryMessenger) :
                     exportResult: ExportResult,
                     exportException: ExportException,
                 ) {
+                    transformers.remove(transformer)
                     File(output).delete()
-                    result.error("media", exportException.message, null)
+                    if (!closed) result.error("media", exportException.message, null)
                 }
             })
             .build()
+        transformers.add(transformer)
         transformer.start(edited, output)
     }
 
@@ -209,7 +223,9 @@ class CardMedia(private val context: Context, messenger: BinaryMessenger) :
     }
 }
 
-private class FrameEncoder(path: String, private val width: Int, private val height: Int, fps: Int) {
+private class FrameEncoder(path: String, rawWidth: Int, rawHeight: Int, fps: Int) {
+    private val width = (rawWidth and -2).coerceAtLeast(2)
+    private val height = (rawHeight and -2).coerceAtLeast(2)
     private val codec = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_VIDEO_AVC)
     private val muxer = MediaMuxer(path, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
     private val info = MediaCodec.BufferInfo()
@@ -239,50 +255,57 @@ private class FrameEncoder(path: String, private val width: Int, private val hei
 
     fun frame(rgba: ByteArray, stride: Int, pts: Long) {
         val index = dequeueInput()
+        // у аппаратных кодеров rowStride и sliceHeight шире кадра: передаём реальную ёмкость буфера
+        val bufferCapacity = codec.getInputBuffer(index)?.capacity() ?: (width * height * 3 / 2)
         val image = codec.getInputImage(index) ?: error("no input image")
-        val y = image.planes[0]
-        val u = image.planes[1]
-        val v = image.planes[2]
-        val yBuf = y.buffer
-        for (row in 0 until height) {
-            var src = row * stride
-            val dst = row * y.rowStride
-            for (col in 0 until width) {
-                val r = rgba[src].toInt() and 0xff
-                val g = rgba[src + 1].toInt() and 0xff
-                val b = rgba[src + 2].toInt() and 0xff
-                yBuf.put(dst + col * y.pixelStride, (((66 * r + 129 * g + 25 * b + 128) shr 8) + 16).toByte())
-                src += 4
-            }
-        }
-        for (row in 0 until height / 2) {
-            for (col in 0 until width / 2) {
-                var r = 0
-                var g = 0
-                var b = 0
-                for (dy in 0..1) {
-                    var src = (row * 2 + dy) * stride + col * 8
-                    for (dx in 0..1) {
-                        r += rgba[src].toInt() and 0xff
-                        g += rgba[src + 1].toInt() and 0xff
-                        b += rgba[src + 2].toInt() and 0xff
-                        src += 4
-                    }
+        image.use {
+            val y = it.planes[0]
+            val u = it.planes[1]
+            val v = it.planes[2]
+            val yBuf = y.buffer
+            for (row in 0 until height) {
+                var src = row * stride
+                val dst = row * y.rowStride
+                for (col in 0 until width) {
+                    val r = rgba[src].toInt() and 0xff
+                    val g = rgba[src + 1].toInt() and 0xff
+                    val b = rgba[src + 2].toInt() and 0xff
+                    yBuf.put(
+                        dst + col * y.pixelStride,
+                        (((66 * r + 129 * g + 25 * b + 128) shr 8) + 16).toByte(),
+                    )
+                    src += 4
                 }
-                r /= 4
-                g /= 4
-                b /= 4
-                u.buffer.put(
-                    row * u.rowStride + col * u.pixelStride,
-                    (((-38 * r - 74 * g + 112 * b + 128) shr 8) + 128).toByte(),
-                )
-                v.buffer.put(
-                    row * v.rowStride + col * v.pixelStride,
-                    (((112 * r - 94 * g - 18 * b + 128) shr 8) + 128).toByte(),
-                )
+            }
+            for (row in 0 until height / 2) {
+                for (col in 0 until width / 2) {
+                    var r = 0
+                    var g = 0
+                    var b = 0
+                    for (dy in 0..1) {
+                        var src = (row * 2 + dy) * stride + col * 8
+                        for (dx in 0..1) {
+                            r += rgba[src].toInt() and 0xff
+                            g += rgba[src + 1].toInt() and 0xff
+                            b += rgba[src + 2].toInt() and 0xff
+                            src += 4
+                        }
+                    }
+                    r /= 4
+                    g /= 4
+                    b /= 4
+                    u.buffer.put(
+                        row * u.rowStride + col * u.pixelStride,
+                        (((-38 * r - 74 * g + 112 * b + 128) shr 8) + 128).toByte(),
+                    )
+                    v.buffer.put(
+                        row * v.rowStride + col * v.pixelStride,
+                        (((112 * r - 94 * g - 18 * b + 128) shr 8) + 128).toByte(),
+                    )
+                }
             }
         }
-        codec.queueInputBuffer(index, 0, width * height * 3 / 2, pts, 0)
+        codec.queueInputBuffer(index, 0, bufferCapacity, pts, 0)
         lastPts = pts
         drain(false)
     }

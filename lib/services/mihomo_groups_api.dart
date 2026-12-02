@@ -166,7 +166,10 @@ class MihomoGroupsApi {
         req.write(body);
       }
       final resp = await req.close().timeout(const Duration(seconds: 3));
-      final text = await resp.transform(utf8.decoder).join();
+      final text = await resp
+          .transform(utf8.decoder)
+          .join()
+          .timeout(const Duration(seconds: 3));
       if (resp.statusCode >= 200 && resp.statusCode < 300) return text;
       AppLogger.instance.debug(
         'Mihomo groups API $method $path returned HTTP ${resp.statusCode}',

@@ -29,12 +29,32 @@ var mihomoPolicy = configPolicy{
 		"iptables", "tuic-server", "tunnels", "ss-config", "vmess-config",
 		"external-ui", "external-ui-url", "external-ui-name",
 		"external-doh-server", "geox-url",
+		"external-controller-tls", "external-controller-cors",
 	),
 	deniedAnywhere: setOf(
 		"write-to-system",
 		"external-controller-unix",
 		"external-controller-pipe",
+		"masquerade",
 	),
+}
+
+func isLoopbackListen(v string) bool {
+	return v == "" || strings.HasPrefix(v, "127.0.0.1:") || strings.HasPrefix(v, "[::1]:")
+}
+
+func isSafeInboundListen(v string) bool {
+	if v == "" || v == "localhost" {
+		return true
+	}
+	for i := 0; i < len(v); i++ {
+		c := v[i]
+		ok := (c >= '0' && c <= '9') || (c >= 'A' && c <= 'F') || (c >= 'a' && c <= 'f') || c == '.' || c == ':'
+		if !ok {
+			return false
+		}
+	}
+	return true
 }
 
 func setOf(items ...string) map[string]struct{} {
@@ -63,9 +83,11 @@ func withoutBOM(s string) string {
 }
 
 type scanner struct {
-	s      string
-	policy configPolicy
-	i      int
+	s                     string
+	policy                configPolicy
+	i                     int
+	hasExternalController bool
+	hasSecret             bool
 }
 
 func (sc *scanner) check() bool {
@@ -77,6 +99,9 @@ func (sc *scanner) check() bool {
 		return false
 	}
 	sc.skipSpace()
+	if sc.hasExternalController && !sc.hasSecret {
+		return false
+	}
 	return sc.i == len(sc.s)
 }
 
@@ -116,6 +141,14 @@ func (sc *scanner) object(depth int, top bool) bool {
 			ok = sc.logValue(depth + 1)
 		} else if top && sc.policy.xrayLog && name == "metrics" {
 			ok = sc.metricsValue(depth + 1)
+		} else if top && sc.policy.xrayLog && name == "inbounds" {
+			ok = sc.inboundsValue(depth + 1)
+		} else if top && !sc.policy.xrayLog && name == "external-controller" {
+			ok = sc.externalControllerValue()
+		} else if top && !sc.policy.xrayLog && name == "secret" {
+			ok = sc.secretValue()
+		} else if top && !sc.policy.xrayLog && name == "listeners" {
+			ok = sc.listenersValue(depth + 1)
 		} else {
 			ok = sc.value(depth + 1)
 		}
@@ -210,7 +243,7 @@ func (sc *scanner) metricsValue(depth int) bool {
 				}
 			} else {
 				val, _, ok := sc.readString()
-				if !ok || (val != "" && !strings.HasPrefix(val, "127.0.0.1:") && !strings.HasPrefix(val, "[::1]:")) {
+				if !ok || !isLoopbackListen(val) {
 					return false
 				}
 			}
@@ -223,6 +256,172 @@ func (sc *scanner) metricsValue(depth int) bool {
 			continue
 		}
 		return sc.consume('}')
+	}
+}
+
+func (sc *scanner) inboundsValue(depth int) bool {
+	if sc.peek() == 'n' {
+		return sc.literal("null")
+	}
+	if !sc.consume('[') {
+		return false
+	}
+	sc.skipSpace()
+	if sc.consume(']') {
+		return true
+	}
+	for {
+		if !sc.inboundObject(depth + 1) {
+			return false
+		}
+		sc.skipSpace()
+		if sc.consume(',') {
+			sc.skipSpace()
+			continue
+		}
+		return sc.consume(']')
+	}
+}
+
+func (sc *scanner) inboundObject(depth int) bool {
+	if depth > 512 || !sc.consume('{') {
+		return false
+	}
+	sc.skipSpace()
+	if sc.consume('}') {
+		return true
+	}
+	for {
+		key, ascii, ok := sc.readString()
+		if !ok || !ascii {
+			return false
+		}
+		name := asciiLower(key)
+		if _, denied := sc.policy.deniedAnywhere[name]; denied {
+			return false
+		}
+		sc.skipSpace()
+		if !sc.consume(':') {
+			return false
+		}
+		sc.skipSpace()
+		if name == "listen" {
+			if sc.peek() == 'n' {
+				if !sc.literal("null") {
+					return false
+				}
+			} else {
+				val, _, ok := sc.readString()
+				if !ok || !isSafeInboundListen(asciiLower(val)) {
+					return false
+				}
+			}
+		} else if !sc.value(depth + 1) {
+			return false
+		}
+		sc.skipSpace()
+		if sc.consume(',') {
+			sc.skipSpace()
+			continue
+		}
+		return sc.consume('}')
+	}
+}
+
+func (sc *scanner) externalControllerValue() bool {
+	if sc.peek() == 'n' {
+		return sc.literal("null")
+	}
+	val, _, ok := sc.readString()
+	if !ok || !isLoopbackListen(val) {
+		return false
+	}
+	if val != "" {
+		sc.hasExternalController = true
+	}
+	return true
+}
+
+func (sc *scanner) secretValue() bool {
+	if sc.peek() == 'n' {
+		return sc.literal("null")
+	}
+	val, _, ok := sc.readString()
+	if !ok {
+		return false
+	}
+	if val != "" {
+		sc.hasSecret = true
+	}
+	return true
+}
+
+func (sc *scanner) listenersValue(depth int) bool {
+	if sc.peek() == 'n' {
+		return sc.literal("null")
+	}
+	if !sc.consume('[') {
+		return false
+	}
+	sc.skipSpace()
+	if sc.consume(']') {
+		return true
+	}
+	for {
+		if !sc.listenerObject(depth + 1) {
+			return false
+		}
+		sc.skipSpace()
+		if sc.consume(',') {
+			sc.skipSpace()
+			continue
+		}
+		return sc.consume(']')
+	}
+}
+
+func (sc *scanner) listenerObject(depth int) bool {
+	if depth > 512 || !sc.consume('{') {
+		return false
+	}
+	sc.skipSpace()
+	if sc.consume('}') {
+		return false
+	}
+	allowedType := false
+	for {
+		key, _, ok := sc.readString()
+		if !ok {
+			return false
+		}
+		name := asciiLower(key)
+		if _, denied := sc.policy.deniedAnywhere[name]; denied {
+			return false
+		}
+		sc.skipSpace()
+		if !sc.consume(':') {
+			return false
+		}
+		sc.skipSpace()
+		if name == "type" {
+			val, _, ok := sc.readString()
+			if !ok {
+				return false
+			}
+			t := asciiLower(val)
+			if t != "socks" && t != "http" && t != "mixed" {
+				return false
+			}
+			allowedType = true
+		} else if !sc.value(depth + 1) {
+			return false
+		}
+		sc.skipSpace()
+		if sc.consume(',') {
+			sc.skipSpace()
+			continue
+		}
+		return sc.consume('}') && allowedType
 	}
 }
 

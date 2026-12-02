@@ -933,7 +933,11 @@ class VpnStateNotifier extends AsyncNotifier<VpnState> {
         await _resolveFirstAddress(
           server.address,
           settings: settings,
-          localHttpProxyPort: reuse?.ports?.httpPort,
+          localHttpProxyPort: reuse != null
+              ? (reuse.ports?.httpPort ??
+                    ActiveLocalPorts().httpPort ??
+                    reuse.request.httpPort)
+              : null,
         ) ??
         server.address;
 
@@ -1318,8 +1322,11 @@ class VpnStateNotifier extends AsyncNotifier<VpnState> {
       }
     } finally {
       _serverSwitchInProgress = false;
-      ref.read(vpnServerSwitchInProgressProvider.notifier).set(false);
+      if (ref.mounted) {
+        ref.read(vpnServerSwitchInProgressProvider.notifier).set(false);
+      }
     }
+    if (!ref.mounted) return;
     await _followSelectionIfMoved();
   }
 

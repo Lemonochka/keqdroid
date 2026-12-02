@@ -443,7 +443,7 @@ class SubscriptionsNotifier extends AsyncNotifier<List<Subscription>> {
 
   // выбор ложится в конфиг при каждом подключении, а в идущую сессию уходит через API ядра
   Future<void> chooseInGroup(String id, String group, String member) async {
-    if (!await _saveGroupChoice(id, group, member)) return;
+    if (!await _saveGroupChoice(id, group, member) || !ref.mounted) return;
     if (!_templateRunsLive(id)) return;
     if (!await MihomoGroupsApi.switchGroupAndCloseStale(
       group,
@@ -451,17 +451,17 @@ class SubscriptionsNotifier extends AsyncNotifier<List<Subscription>> {
     )) {
       AppLogger.instance.warn('Template group switch not applied live: $group');
     }
-    ref.invalidate(liveTemplateGroupsProvider(id));
+    if (ref.mounted) ref.invalidate(liveTemplateGroupsProvider(id));
   }
 
   // «Automatically» в url-test: закрепление снимается и в ядре, иначе оно держалось бы до переподключения
   Future<void> unpinGroup(String id, String group) async {
-    if (!await _saveGroupChoice(id, group, null)) return;
+    if (!await _saveGroupChoice(id, group, null) || !ref.mounted) return;
     if (!_templateRunsLive(id)) return;
     if (!await MihomoGroupsApi.switchGroupAndCloseStale(group)) {
       AppLogger.instance.warn('Template group unpin not applied live: $group');
     }
-    ref.invalidate(liveTemplateGroupsProvider(id));
+    if (ref.mounted) ref.invalidate(liveTemplateGroupsProvider(id));
   }
 
   // нажатый сервер снова ведёт главную группу: Public и прочие группы в ней отпускаем
@@ -479,6 +479,7 @@ class SubscriptionsNotifier extends AsyncNotifier<List<Subscription>> {
     if (template == null || sub == null) return false;
     if (template.mainChoice(sub.groupChoices) == null) return false;
     await _saveGroupChoice(id, template.mainGroup, null);
+    if (!ref.mounted) return true;
     final node = template.nodeFor(server);
     if (node != null &&
         _templateRunsLive(id) &&
@@ -487,7 +488,7 @@ class SubscriptionsNotifier extends AsyncNotifier<List<Subscription>> {
         template.mainGroup,
         member: node,
       );
-      ref.invalidate(liveTemplateGroupsProvider(id));
+      if (ref.mounted) ref.invalidate(liveTemplateGroupsProvider(id));
     }
     return true;
   }

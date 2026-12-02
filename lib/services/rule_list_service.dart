@@ -88,13 +88,16 @@ class RuleListStatus {
 class RuleListService {
   RuleListService({
     LocalProxyPortResolver? localProxyPort,
+    AppSettings? Function()? settingsResolver,
     Future<Directory> Function()? root,
     @visibleForTesting this.allowPlainHttp = false,
     @visibleForTesting this.maxBytes = defaultMaxBytes,
   }) : _localProxyPort = localProxyPort,
+       _settingsResolver = settingsResolver,
        _root = root ?? getApplicationSupportDirectory;
 
   final LocalProxyPortResolver? _localProxyPort;
+  final AppSettings? Function()? _settingsResolver;
   final Future<Directory> Function() _root;
   final bool allowPlainHttp;
   final int maxBytes;
@@ -149,6 +152,7 @@ class RuleListService {
       SubscriptionService.configureHttpClientWithSafePinning(
         client,
         localProxyPort: resolver,
+        settingsResolver: _settingsResolver,
       );
     } else if (resolver != null) {
       configureHttpClientForLocalVpnProxy(client, resolver);

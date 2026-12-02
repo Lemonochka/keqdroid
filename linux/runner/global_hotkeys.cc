@@ -474,6 +474,10 @@ void keqdroid_global_hotkeys_shutdown() {
     g_activated_subscription = 0;
   }
   CloseSession();
+  g_clear_object(&g_portal_call);
+  g_clear_object(&g_queued_call);
+  g_portal_busy = false;
+  g_queued = false;
   if (g_channel != nullptr) {
     fl_method_channel_set_method_call_handler(g_channel, nullptr, nullptr,
                                               nullptr);

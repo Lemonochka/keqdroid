@@ -4,6 +4,7 @@ final ruleListServiceProvider = Provider<RuleListService>((ref) {
   final storage = ref.read(storageProvider);
   return RuleListService(
     localProxyPort: () => _activeLocalHttpProxyPort(ref, storage),
+    settingsResolver: () => storage.cachedSettings,
   );
 });
 

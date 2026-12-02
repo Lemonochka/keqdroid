@@ -441,7 +441,9 @@ class _AutoSelectMonitor {
     }
 
     final second = await _second();
+    if (!_validRound(generation)) return;
     final failures = await _dialFailures();
+    if (!_validRound(generation)) return;
     var newFailures = 0;
     if (failures != null) {
       final previous = _seenFailures;

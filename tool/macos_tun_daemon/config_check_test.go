@@ -27,6 +27,8 @@ func TestXrayConfigIsSafe(t *testing.T) {
 		{"log access file", `{"log": {"access": "/tmp/a.log"}}`},
 		{"log error file", `{"log": {"Error": "/etc/shadow"}}`},
 		{"metrics non-loopback", `{"metrics": {"listen": "0.0.0.0:11111"}}`},
+		{"inbound unix socket", `{"inbounds": [{"tag": "in", "protocol": "socks", "listen": "/etc/foo,0666"}]}`},
+		{"inbound abstract socket", `{"inbounds": [{"tag": "in", "protocol": "socks", "listen": "@x"}]}`},
 		{"top-level env", `{"env": {"XRAY_LOCATION_ASSET": "/etc"}}`},
 		{"top-level api", `{"api": {"tag": "api"}}`},
 		{"top-level geodata", `{"geodata": {"file": "/tmp/x"}}`},
@@ -51,6 +53,9 @@ func TestMihomoConfigIsSafe(t *testing.T) {
 	valid := `{
 		"socks-port": 2080,
 		"port": 2081,
+		"external-controller": "127.0.0.1:9090",
+		"secret": "s3cr3t",
+		"listeners": [{"name": "lan", "type": "socks", "listen": "0.0.0.0", "port": "2080"}],
 		"tun": {"enable": true, "device": "utun99", "stack": "gvisor", "dns-mode": "hijack"},
 		"proxies": [{"name": "Тест узел", "type": "vless"}]
 	}`
@@ -62,6 +67,11 @@ func TestMihomoConfigIsSafe(t *testing.T) {
 		`{"ntp": {"write-to-system": true}}`,
 		`{"external-controller-unix": "/var/run/x.sock"}`,
 		`{"External-Controller-Pipe": "\\\\.\\pipe\\x"}`,
+		`{"external-controller": "0.0.0.0:9090", "secret": "s"}`,
+		`{"external-controller": "127.0.0.1:9090"}`,
+		`{"external-controller-tls": "127.0.0.1:9443", "secret": "s"}`,
+		`{"listeners": [{"name": "hy2", "type": "hysteria2", "masquerade": "file:///"}]}`,
+		`{"listeners": [{"name": "tun", "type": "tunnel", "target": "127.0.0.1:22"}]}`,
 		`{"\u0077rite-to-system": true}`,
 	} {
 		if MihomoConfigIsSafe(bad) {

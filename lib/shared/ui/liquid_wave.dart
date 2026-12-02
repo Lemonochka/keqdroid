@@ -507,7 +507,12 @@ class _LiquidPainter extends CustomPainter {
 
   @override
   void paint(Canvas canvas, Size size) {
-    if (size.width <= 0 || size.height <= 0) return;
+    if (!size.width.isFinite ||
+        !size.height.isFinite ||
+        size.width <= 0 ||
+        size.height <= state.widget.overhang) {
+      return;
+    }
     final sim = state.sim;
     final w = size.width;
     final h = size.height - state.widget.overhang;

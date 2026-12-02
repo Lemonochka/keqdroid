@@ -15,6 +15,7 @@ import 'package:package_info_plus/package_info_plus.dart';
 import 'package:uuid/uuid.dart';
 
 import '../core/app_logger.dart';
+import '../models/app_settings.dart';
 import '../models/server_item.dart';
 import '../models/subscription.dart';
 import '../services/auto_select_home.dart';
@@ -245,7 +246,12 @@ class SubscriptionService {
   }) : _localProxyPort = localProxyPort,
        _httpClientFactory = httpClientFactory ?? HttpClient.new,
        _usesRealNetwork = dio == null && httpClientFactory == null,
-       _dio = dio ?? _buildDio(localProxyPort: localProxyPort) {
+       _dio =
+           dio ??
+           _buildDio(
+             localProxyPort: localProxyPort,
+             settingsResolver: () => _storage.cachedSettings,
+           ) {
     final adapter = _dio.httpClientAdapter;
     if (adapter is! _BoundedSubscriptionAdapter) {
       _dio.httpClientAdapter = _BoundedSubscriptionAdapter(adapter);
@@ -331,7 +337,10 @@ class SubscriptionService {
   }
 
   // при включённом VPN только через локальный инбаунд: пакет приложения исключён из TUN
-  static Dio _buildDio({LocalProxyPortResolver? localProxyPort}) {
+  static Dio _buildDio({
+    LocalProxyPortResolver? localProxyPort,
+    AppSettings? Function()? settingsResolver,
+  }) {
     final dio = Dio(
       BaseOptions(
         connectTimeout: const Duration(seconds: 15),
@@ -350,6 +359,7 @@ class SubscriptionService {
         configureHttpClientWithSafePinning(
           client,
           localProxyPort: localProxyPort,
+          settingsResolver: settingsResolver,
         );
         return client;
       },
@@ -366,9 +376,12 @@ class SubscriptionService {
   static void configureHttpClientWithSafePinning(
     HttpClient client, {
     LocalProxyPortResolver? localProxyPort,
+    AppSettings? Function()? settingsResolver,
   }) {
     if (localProxyPort != null) {
       configureHttpClientForLocalVpnProxy(client, localProxyPort);
+    } else {
+      client.findProxy = (_) => 'DIRECT';
     }
     client.connectionFactory =
         (Uri uri, String? proxyHost, int? proxyPort) async {
@@ -383,8 +396,8 @@ class SubscriptionService {
               final blocked = await DohLookup.hostResolvesToDisallowedViaProxy(
                 uri.host,
                 proxyPort: proxyPort,
-                isDisallowed: (a) =>
-                    !_isSingboxFakeIpv6(a) && isDisallowedAddress(a),
+                isDisallowed: isDisallowedAddress,
+                settings: settingsResolver?.call(),
               );
               if (blocked) {
                 throw _UnsafeUrlException('Forbidden URL', url: url);
@@ -1135,6 +1148,7 @@ class SubscriptionService {
           configureHttpClientWithSafePinning(
             client,
             localProxyPort: resolveProxy,
+            settingsResolver: () => _storage.cachedSettings,
           );
         } else if (resolveProxy != null) {
           configureHttpClientForLocalVpnProxy(client, resolveProxy);
@@ -1819,7 +1833,7 @@ class SubscriptionService {
     }
     final key = '${sub.id}\n${sub.url}\n${sub.userAgent}';
     var entry = _inFlight[key];
-    if (entry == null) {
+    if (entry == null || entry.sharedToken.isCancelled) {
       final created = _InFlightUpdate();
       _inFlight[key] = created;
       created.future = _update(sub, cancelToken: created.sharedToken)
@@ -1830,14 +1844,20 @@ class SubscriptionService {
           });
       entry = created;
     }
-    entry.waiters++;
+    final activeEntry = entry;
+    activeEntry.waiters++;
     var released = false;
     void release({bool fromCancel = false}) {
       if (released) return;
       released = true;
-      entry!.waiters--;
-      if (fromCancel && entry.waiters <= 0 && !entry.sharedToken.isCancelled) {
-        entry.sharedToken.cancel(cancelToken?.cancelError);
+      activeEntry.waiters--;
+      if (fromCancel &&
+          activeEntry.waiters <= 0 &&
+          !activeEntry.sharedToken.isCancelled) {
+        if (identical(_inFlight[key], activeEntry)) {
+          _inFlight.remove(key);
+        }
+        activeEntry.sharedToken.cancel(cancelToken?.cancelError);
       }
     }
 

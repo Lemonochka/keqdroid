@@ -127,14 +127,19 @@ class TvSubscriptionOffer {
   };
 
   static TvSubscriptionOffer? fromJson(Map<Object?, Object?> json) {
-    final url = (json['url'] as String?)?.trim() ?? '';
+    final rawUrl = json['url'];
+    final rawName = json['name'];
+    if (rawUrl is! String || (rawName != null && rawName is! String)) {
+      return null;
+    }
+    final url = rawUrl.trim();
     final uri = Uri.tryParse(url);
     if (uri == null ||
         (uri.scheme != 'http' && uri.scheme != 'https') ||
         uri.host.isEmpty) {
       return null;
     }
-    var name = (json['name'] as String?)?.trim();
+    var name = rawName is String ? rawName.trim() : null;
     if (name != null && name.isEmpty) name = null;
     if (name != null && name.length > 200) name = name.substring(0, 200);
     return TvSubscriptionOffer(
@@ -276,9 +281,14 @@ Future<void> sendToTv(
     request.headers.contentType = ContentType.json;
     request.write(jsonEncode({'t': tv.token, ...offer.toJson()}));
     final response = await request.close().timeout(timeout);
-    final body = await const Utf8Decoder(
+    final rawBytes = BytesBuilder(copy: false);
+    await for (final chunk in response.timeout(timeout)) {
+      rawBytes.add(chunk);
+      if (rawBytes.length > TvReceiveServer.maxBodyBytes) break;
+    }
+    final body = const Utf8Decoder(
       allowMalformed: true,
-    ).bind(response).join().timeout(timeout);
+    ).convert(rawBytes.takeBytes());
     if (response.statusCode == HttpStatus.ok) return;
     if (response.statusCode == HttpStatus.forbidden) {
       throw const TvSendException(TvSendFailure.expired);

@@ -5,6 +5,7 @@ import 'dart:typed_data';
 import 'package:flutter/foundation.dart' show visibleForTesting;
 
 import '../models/app_settings.dart';
+import '../models/tun_settings.dart';
 import '../models/xray_core_settings.dart';
 import 'config_gen.dart';
 import 'local_vpn_proxy.dart';
@@ -64,14 +65,35 @@ class DohLookup {
     final plan = _planForHost(trimmed, settings);
     if (plan.letCoreResolve) return null;
 
+    final allowIpv6 =
+        settings == null ||
+        settings.tun.ipv6 != TunSettings.ipv6Close ||
+        settings.xrayCore.dnsQueryStrategy != 'UseIPv4';
+
     if (plan.endpoints.isNotEmpty) {
+      var proxyTransportFailed = false;
       final viaDoh = await _tryDoh(
         trimmed,
         endpoints: plan.endpoints,
         localHttpProxyPort: localHttpProxyPort,
         useSharedCooldown: plan.isDefaultPublic && localHttpProxyPort == null,
+        allowIpv6: allowIpv6,
+        onAllTransportFailed: localHttpProxyPort != null
+            ? () => proxyTransportFailed = true
+            : null,
       );
       if (viaDoh != null) return viaDoh;
+      // при смене упавшего сервера на ходу прокси старого туннеля мёртв: пробуем прямой DoH мимо TUN
+      if (localHttpProxyPort != null && proxyTransportFailed) {
+        final directDoh = await _tryDoh(
+          trimmed,
+          endpoints: plan.endpoints,
+          localHttpProxyPort: null,
+          useSharedCooldown: plan.isDefaultPublic,
+          allowIpv6: allowIpv6,
+        );
+        if (directDoh != null) return directDoh;
+      }
     }
 
     // на Android пакет приложения исключён из TUN: при живом VPN системный getaddrinfo ушёл бы мимо туннеля
@@ -104,6 +126,7 @@ class DohLookup {
     required int proxyPort,
     required bool Function(InternetAddress) isDisallowed,
     Iterable<String> extraDohServers = const [],
+    AppSettings? settings,
   }) async {
     if (host.contains('%')) return true;
     var clean =
@@ -122,7 +145,12 @@ class DohLookup {
     final wireAAAA = encodeQuery(clean, qtype: 28);
     if (wireA == null || wireAAAA == null) return true;
 
+    final customForHost = settings != null
+        ? _planForHost(clean, settings)
+        : null;
     final endpoints = <String>{
+      if (customForHost != null && !customForHost.isDefaultPublic)
+        ...customForHost.endpoints,
       ..._ipLiteralDohUrls(extraDohServers),
       ..._proxyGuardEndpoints,
     }.toList();
@@ -146,7 +174,8 @@ class DohLookup {
 
     var resolvedCount = 0;
     for (final bytes in responses) {
-      if (bytes == null) continue;
+      // обычный IPv4-only домен отдаёт пустой NOERROR, а null озн. отказ всех резолверов (окно для AAAA SSRF)
+      if (bytes == null) return true;
       final addrs = decodeAddresses(bytes);
       if (addrs.any(isDisallowed)) return true;
       resolvedCount += addrs.length;
@@ -316,7 +345,8 @@ class DohLookup {
           uri.host.startsWith('[') && uri.host.endsWith(']')
           ? uri.host.substring(1, uri.host.length - 1)
           : uri.host;
-      if (InternetAddress.tryParse(cleanHost) == null) continue;
+      // dart:_http снимает скобки с IPv6 в CONNECT host:port, поэтому оставляем только публичный IPv4
+      if (!ConfigGeneratorV2.isUsableResolvedServerIpv4(cleanHost)) continue;
       final normalized = uri.path.isEmpty || uri.path == '/'
           ? uri.replace(path: '/dns-query').toString()
           : uri.toString();
@@ -330,6 +360,8 @@ class DohLookup {
     required List<String> endpoints,
     required int? localHttpProxyPort,
     required bool useSharedCooldown,
+    bool allowIpv6 = false,
+    void Function()? onAllTransportFailed,
   }) async {
     final transportOverride = debugDohTransport;
     if (transportOverride != null) {
@@ -345,12 +377,16 @@ class DohLookup {
           endpoints: endpoints,
           localHttpProxyPort: localHttpProxyPort,
         );
-        if (ip != null && ConfigGeneratorV2.isUsableResolvedServerIpv4(ip)) {
+        final usable = allowIpv6
+            ? ConfigGeneratorV2.isUsableResolvedServerIp(ip)
+            : ConfigGeneratorV2.isUsableResolvedServerIpv4(ip);
+        if (ip != null && usable) {
           if (useSharedCooldown) _dohDeadUntil = null;
           return ip;
         }
         return null;
       } catch (_) {
+        onAllTransportFailed?.call();
         if (useSharedCooldown) {
           _dohDeadUntil = DateTime.now().add(_deadCooldown);
         }
@@ -368,12 +404,16 @@ class DohLookup {
       }
       try {
         final ip = await override(host);
-        if (ip != null && ConfigGeneratorV2.isUsableResolvedServerIpv4(ip)) {
+        final usable = allowIpv6
+            ? ConfigGeneratorV2.isUsableResolvedServerIp(ip)
+            : ConfigGeneratorV2.isUsableResolvedServerIpv4(ip);
+        if (ip != null && usable) {
           if (useSharedCooldown) _dohDeadUntil = null;
           return ip;
         }
         return null;
       } catch (_) {
+        onAllTransportFailed?.call();
         if (useSharedCooldown) {
           _dohDeadUntil = DateTime.now().add(_deadCooldown);
         }
@@ -396,13 +436,32 @@ class DohLookup {
       wire,
       endpoints: endpoints,
       localHttpProxyPort: localHttpProxyPort,
-      onAllTransportFailed: useSharedCooldown
-          ? () => _dohDeadUntil = DateTime.now().add(_deadCooldown)
-          : null,
+      onAllTransportFailed: () {
+        onAllTransportFailed?.call();
+        if (useSharedCooldown) {
+          _dohDeadUntil = DateTime.now().add(_deadCooldown);
+        }
+      },
     );
     if (bytes == null) return null;
     if (useSharedCooldown) _dohDeadUntil = null;
-    return decodeAResponse(bytes);
+    final v4 = decodeAResponse(bytes);
+    if (v4 != null || !allowIpv6) return v4;
+
+    final wire6 = encodeQuery(host, qtype: 28);
+    if (wire6 == null) return null;
+    final bytes6 = await _postWireToFirstReachable(
+      wire6,
+      endpoints: endpoints,
+      localHttpProxyPort: localHttpProxyPort,
+    );
+    if (bytes6 == null) return null;
+    for (final addr in decodeAddresses(bytes6)) {
+      if (ConfigGeneratorV2.isUsableResolvedServerIp(addr.address)) {
+        return addr.address;
+      }
+    }
+    return null;
   }
 
   static bool _isUsableDnsResponse(Uint8List b, {bool allowNxdomain = false}) {

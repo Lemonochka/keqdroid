@@ -145,6 +145,7 @@ final serverSortModesProvider =
     );
 
 int? _activeLocalHttpProxyPort(Ref ref, StorageService storage) {
+  if (!ref.mounted) return null;
   final vpnConnected =
       ref.read(vpnStateProvider).value?.status == VpnStatus.connected;
   if (!vpnConnected) return null;

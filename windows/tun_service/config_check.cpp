@@ -31,11 +31,28 @@ const Policy kMihomo = {
     {},
     {"iptables", "tuic-server", "tunnels", "ss-config", "vmess-config",
      "external-ui", "external-ui-url", "external-ui-name",
-     "external-doh-server", "geox-url"},
-    {"write-to-system", "external-controller-unix", "external-controller-pipe"},
+     "external-doh-server", "geox-url", "external-controller-tls",
+     "external-controller-cors"},
+    {"write-to-system", "external-controller-unix", "external-controller-pipe",
+     "masquerade"},
     false,
     false,
 };
+
+bool IsLoopbackListen(const std::string& v) {
+  return v.empty() || v.rfind("127.0.0.1:", 0) == 0 ||
+         v.rfind("[::1]:", 0) == 0;
+}
+
+bool IsSafeInboundListen(const std::string& v) {
+  if (v.empty() || v == "localhost") return true;
+  for (unsigned char c : v) {
+    const bool ok = (c >= '0' && c <= '9') || (c >= 'A' && c <= 'F') ||
+                    (c >= 'a' && c <= 'f') || c == '.' || c == ':';
+    if (!ok) return false;
+  }
+  return true;
+}
 
 class Scanner {
  public:
@@ -47,6 +64,7 @@ class Scanner {
     if (Peek() != '{') return false;
     if (!Object(0, true)) return false;
     SkipSpace();
+    if (has_external_controller_ && !has_secret_) return false;
     return i_ == s_.size();
   }
 
@@ -70,11 +88,22 @@ class Scanner {
       SkipSpace();
       if (!Consume(':')) return false;
       SkipSpace();
-      const bool ok = top && policy_.xray_log && name == "log"
-                          ? LogValue(depth + 1)
-                          : top && policy_.xray_log && name == "metrics"
-                                ? MetricsValue(depth + 1)
-                                : Value(depth + 1);
+      bool ok = false;
+      if (top && policy_.xray_log && name == "log") {
+        ok = LogValue(depth + 1);
+      } else if (top && policy_.xray_log && name == "metrics") {
+        ok = MetricsValue(depth + 1);
+      } else if (top && policy_.xray_log && name == "inbounds") {
+        ok = InboundsValue(depth + 1);
+      } else if (top && !policy_.xray_log && name == "external-controller") {
+        ok = ExternalControllerValue();
+      } else if (top && !policy_.xray_log && name == "secret") {
+        ok = SecretValue();
+      } else if (top && !policy_.xray_log && name == "listeners") {
+        ok = ListenersValue(depth + 1);
+      } else {
+        ok = Value(depth + 1);
+      }
       if (!ok) return false;
       SkipSpace();
       if (Consume(',')) {
@@ -144,8 +173,7 @@ class Scanner {
           std::string value;
           bool value_ascii = true;
           if (!String(&value, &value_ascii)) return false;
-          if (!value.empty() && value.rfind("127.0.0.1:", 0) != 0 &&
-              value.rfind("[::1]:", 0) != 0) {
+          if (!IsLoopbackListen(value)) {
             return false;
           }
         }
@@ -158,6 +186,124 @@ class Scanner {
         continue;
       }
       return Consume('}');
+    }
+  }
+
+  bool InboundsValue(int depth) {
+    if (Peek() == 'n') return Literal("null");
+    if (!Consume('[')) return false;
+    SkipSpace();
+    if (Consume(']')) return true;
+    while (true) {
+      if (!InboundObject(depth + 1)) return false;
+      SkipSpace();
+      if (Consume(',')) {
+        SkipSpace();
+        continue;
+      }
+      return Consume(']');
+    }
+  }
+
+  bool InboundObject(int depth) {
+    if (depth > 512 || !Consume('{')) return false;
+    SkipSpace();
+    if (Consume('}')) return true;
+    while (true) {
+      std::string key;
+      bool ascii = true;
+      if (!String(&key, &ascii) || !ascii) return false;
+      const std::string name = Lower(key);
+      if (Listed(policy_.denied_anywhere, name)) return false;
+      SkipSpace();
+      if (!Consume(':')) return false;
+      SkipSpace();
+      if (name == "listen") {
+        if (Peek() == 'n') {
+          if (!Literal("null")) return false;
+        } else {
+          std::string value;
+          bool value_ascii = true;
+          if (!String(&value, &value_ascii)) return false;
+          if (!IsSafeInboundListen(Lower(value))) return false;
+        }
+      } else if (!Value(depth + 1)) {
+        return false;
+      }
+      SkipSpace();
+      if (Consume(',')) {
+        SkipSpace();
+        continue;
+      }
+      return Consume('}');
+    }
+  }
+
+  bool ExternalControllerValue() {
+    if (Peek() == 'n') return Literal("null");
+    std::string value;
+    bool ascii = true;
+    if (!String(&value, &ascii)) return false;
+    if (!IsLoopbackListen(value)) return false;
+    if (!value.empty()) has_external_controller_ = true;
+    return true;
+  }
+
+  bool SecretValue() {
+    if (Peek() == 'n') return Literal("null");
+    std::string value;
+    bool ascii = true;
+    if (!String(&value, &ascii)) return false;
+    if (!value.empty()) has_secret_ = true;
+    return true;
+  }
+
+  bool ListenersValue(int depth) {
+    if (Peek() == 'n') return Literal("null");
+    if (!Consume('[')) return false;
+    SkipSpace();
+    if (Consume(']')) return true;
+    while (true) {
+      if (!ListenerObject(depth + 1)) return false;
+      SkipSpace();
+      if (Consume(',')) {
+        SkipSpace();
+        continue;
+      }
+      return Consume(']');
+    }
+  }
+
+  bool ListenerObject(int depth) {
+    if (depth > 512 || !Consume('{')) return false;
+    SkipSpace();
+    if (Consume('}')) return false;
+    bool allowed_type = false;
+    while (true) {
+      std::string key;
+      bool ascii = true;
+      if (!String(&key, &ascii)) return false;
+      const std::string name = Lower(key);
+      if (Listed(policy_.denied_anywhere, name)) return false;
+      SkipSpace();
+      if (!Consume(':')) return false;
+      SkipSpace();
+      if (name == "type") {
+        std::string value;
+        bool value_ascii = true;
+        if (!String(&value, &value_ascii)) return false;
+        const std::string t = Lower(value);
+        if (t != "socks" && t != "http" && t != "mixed") return false;
+        allowed_type = true;
+      } else if (!Value(depth + 1)) {
+        return false;
+      }
+      SkipSpace();
+      if (Consume(',')) {
+        SkipSpace();
+        continue;
+      }
+      return Consume('}') && allowed_type;
     }
   }
 
@@ -314,6 +460,8 @@ class Scanner {
   const std::string& s_;
   const Policy& policy_;
   std::size_t i_ = 0;
+  bool has_external_controller_ = false;
+  bool has_secret_ = false;
 };
 
 std::string WithoutBom(const std::string& json) {
