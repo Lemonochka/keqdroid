@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import '../core/app_logger.dart';
+import '../core/exceptions.dart';
 import '../utils/core_config_guard.dart';
 
 // PUT /configs?force=true (hub/route/configs.go): payload разбирается как файл, ApplyConfig не пересоздаёт TUN
@@ -12,7 +13,10 @@ Future<bool> putMihomoConfig({
   required String secret,
   required String config,
 }) async {
-  if (!CoreConfigGuard.mihomoConfigIsSafe(config)) {
+  final String safeConfig;
+  try {
+    safeConfig = CoreConfigGuard.assertSafeMihomoForElevated(config);
+  } on VpnStartException {
     AppLogger.instance.warn('mihomo reload refused: unsafe config');
     return false;
   }
@@ -27,7 +31,7 @@ Future<bool> putMihomoConfig({
     if (secret.isNotEmpty) {
       put.headers.set(HttpHeaders.authorizationHeader, 'Bearer $secret');
     }
-    put.add(utf8.encode(jsonEncode({'payload': config})));
+    put.add(utf8.encode(jsonEncode({'payload': safeConfig})));
     // разбор правил и провайдеров на большом конфиге занимает секунды
     final response = await put.close().timeout(const Duration(seconds: 15));
     final body = await response

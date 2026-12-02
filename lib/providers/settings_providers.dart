@@ -169,7 +169,7 @@ final activeVpnBackendProvider = Provider<VpnBackend>((ref) {
       (a) => a.value?.vpnCore ?? AppSettings.vpnCoreXray,
     ),
   );
-  final server = ref.watch(serversProvider).activeServer;
+  final server = ref.watch(serversProvider.select((s) => s.activeServer));
   if (server == null) {
     return preference == AppSettings.vpnCoreMihomo && mihomoShipsHere
         ? VpnBackend.mihomo

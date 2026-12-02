@@ -132,6 +132,14 @@ FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
     ApplyMinWindowSize(hwnd, reinterpret_cast<MINMAXINFO*>(lparam));
   }
 
+  if (message == WM_SIZE) {
+    if (wparam == SIZE_MINIMIZED) {
+      WindowsTrayNoteWindowMinimized();
+    } else if (wparam == SIZE_RESTORED || wparam == SIZE_MAXIMIZED) {
+      WindowsTrayNoteWindowRestored();
+    }
+  }
+
   // Give Flutter, including plugins, an opportunity to handle window messages.
   if (flutter_controller_) {
     std::optional<LRESULT> result =

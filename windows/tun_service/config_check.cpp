@@ -64,7 +64,9 @@ class Scanner {
     if (Peek() != '{') return false;
     if (!Object(0, true)) return false;
     SkipSpace();
-    if (has_external_controller_ && !has_secret_) return false;
+    if (has_external_controller_ && (!has_secret_ || invalid_secret_)) {
+      return false;
+    }
     return i_ == s_.size();
   }
 
@@ -96,8 +98,10 @@ class Scanner {
       } else if (top && policy_.xray_log && name == "inbounds") {
         ok = InboundsValue(depth + 1);
       } else if (top && !policy_.xray_log && name == "external-controller") {
+        if (key != "external-controller") return false;
         ok = ExternalControllerValue();
       } else if (top && !policy_.xray_log && name == "secret") {
+        if (key != "secret") return false;
         ok = SecretValue();
       } else if (top && !policy_.xray_log && name == "listeners") {
         ok = ListenersValue(depth + 1);
@@ -250,11 +254,18 @@ class Scanner {
   }
 
   bool SecretValue() {
-    if (Peek() == 'n') return Literal("null");
+    if (Peek() == 'n') {
+      invalid_secret_ = true;
+      return Literal("null");
+    }
     std::string value;
     bool ascii = true;
     if (!String(&value, &ascii)) return false;
-    if (!value.empty()) has_secret_ = true;
+    if (value.empty()) {
+      invalid_secret_ = true;
+    } else {
+      has_secret_ = true;
+    }
     return true;
   }
 
@@ -462,6 +473,7 @@ class Scanner {
   std::size_t i_ = 0;
   bool has_external_controller_ = false;
   bool has_secret_ = false;
+  bool invalid_secret_ = false;
 };
 
 std::string WithoutBom(const std::string& json) {

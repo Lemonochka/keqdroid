@@ -8,7 +8,6 @@ import 'package:path/path.dart' as p;
 import '../core/app_logger.dart';
 import '../core/exceptions.dart';
 import '../services/xray_route_decisions.dart';
-import '../utils/xray_session_log.dart';
 import '../services/debug_log_service.dart';
 import '../services/windows_desktop_service.dart';
 import '../services/windows_tun_service.dart';
@@ -259,27 +258,28 @@ class WindowsTunnelBackend
     }
 
     final metricsPort = await freeLoopbackPort();
-    final xrayLog = XraySessionLog.raise(request.xrayConfig);
-    xrayLogThreshold = xrayLog.threshold;
+    final useService = _viaService && isTun;
+    final prepared = await prepareXrayDesktopSessionAsync(
+      request.xrayConfig,
+      metricsPort: metricsPort,
+      processLog: !isTun && request.processLog,
+      tunName: isTun ? tunName : null,
+      sanitizeForElevated: useService,
+      assertSafeForElevated: useService,
+    );
+    xrayLogThreshold = prepared.threshold;
     mihomoLogFilter = false;
     final configFile = File('${_sessionDir!.path}/xray.json');
     await configFile.writeAsString(
-      withXrayDesktopSession(
-        xrayLog.config,
-        metricsPort: metricsPort,
-        processLog: !isTun && request.processLog,
-        tunName: isTun ? tunName : null,
-      ),
+      useService ? prepared.elevatedConfig : prepared.config,
     );
     _xrayMetricsPort = metricsPort;
     xrayStarted = false;
 
-    if (_viaService && isTun) {
+    if (useService) {
       _xrayProcess = await WindowsTunService.startCore(
         kind: 'xray',
-        config: WindowsTunService.xrayForService(
-          await configFile.readAsString(),
-        ),
+        config: prepared.elevatedConfig,
         geoDir: await WindowsCorePaths.geoAssetDir(),
         adapterIds: ourWintunInstanceIds(),
       );
@@ -365,7 +365,10 @@ class WindowsTunnelBackend
       await ensureLocalPortsFree(request);
     }
 
-    final mihomoLog = XraySessionLog.raiseMihomo(config);
+    final mihomoLog = await prepareMihomoDesktopSessionAsync(
+      config,
+      assertSafeForElevated: _viaService && isTun,
+    );
     xrayLogThreshold = mihomoLog.threshold;
     mihomoLogFilter = true;
 
@@ -471,7 +474,7 @@ class WindowsTunnelBackend
     TunnelSessionRequest request,
   ) async {
     final wintun = File(p.join(p.dirname(binPath), 'wintun.dll'));
-    if (!wintun.existsSync()) {
+    if (!await wintun.exists()) {
       throw VpnStartException(
         'wintun.dll is missing next to ${p.basename(binPath)} (${wintun.path}). '
         'TUN mode cannot create the network adapter without it — antivirus '
@@ -578,7 +581,10 @@ class WindowsTunnelBackend
         request.mode != _activeMode) {
       return false;
     }
-    final mihomoLog = XraySessionLog.raiseMihomo(config);
+    final mihomoLog = await prepareMihomoDesktopSessionAsync(
+      config,
+      assertSafeForElevated: _viaService && _activeMode == ConnectionMode.tun,
+    );
     if (!await putMihomoConfig(
       port: port,
       secret: api.secret,

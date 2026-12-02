@@ -15,6 +15,8 @@ void WindowsTrayStartHidden(int first_show_command);
 bool WindowsTrayIsHiddenInTray();
 bool WindowsTrayRestoreMainWindow();
 bool WindowsTrayToggleMainWindow();
+void WindowsTrayNoteWindowMinimized();
+void WindowsTrayNoteWindowRestored();
 void WindowsTrayExitApplication(HWND hwnd);
 bool WindowsTrayHandleMessage(HWND hwnd,
                               UINT message,

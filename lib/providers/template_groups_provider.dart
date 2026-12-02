@@ -30,10 +30,11 @@ final liveTemplateGroupsProvider = FutureProvider.autoDispose
       final connected = ref.watch(
         vpnStateProvider.select((a) => a.value?.status == VpnStatus.connected),
       );
+      if (!connected) return null;
       final activeSub = ref.watch(
         serversProvider.select((s) => s.activeServer?.subscriptionId),
       );
-      if (!connected || activeSub != subscriptionId) return null;
+      if (activeSub != subscriptionId) return null;
       return MihomoGroupsApi.fetch();
     });
 

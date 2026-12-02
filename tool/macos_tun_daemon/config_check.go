@@ -88,6 +88,7 @@ type scanner struct {
 	i                     int
 	hasExternalController bool
 	hasSecret             bool
+	invalidSecret         bool
 }
 
 func (sc *scanner) check() bool {
@@ -99,7 +100,7 @@ func (sc *scanner) check() bool {
 		return false
 	}
 	sc.skipSpace()
-	if sc.hasExternalController && !sc.hasSecret {
+	if sc.hasExternalController && (!sc.hasSecret || sc.invalidSecret) {
 		return false
 	}
 	return sc.i == len(sc.s)
@@ -144,8 +145,14 @@ func (sc *scanner) object(depth int, top bool) bool {
 		} else if top && sc.policy.xrayLog && name == "inbounds" {
 			ok = sc.inboundsValue(depth + 1)
 		} else if top && !sc.policy.xrayLog && name == "external-controller" {
+			if key != "external-controller" {
+				return false
+			}
 			ok = sc.externalControllerValue()
 		} else if top && !sc.policy.xrayLog && name == "secret" {
+			if key != "secret" {
+				return false
+			}
 			ok = sc.secretValue()
 		} else if top && !sc.policy.xrayLog && name == "listeners" {
 			ok = sc.listenersValue(depth + 1)
@@ -344,13 +351,16 @@ func (sc *scanner) externalControllerValue() bool {
 
 func (sc *scanner) secretValue() bool {
 	if sc.peek() == 'n' {
+		sc.invalidSecret = true
 		return sc.literal("null")
 	}
 	val, _, ok := sc.readString()
 	if !ok {
 		return false
 	}
-	if val != "" {
+	if val == "" {
+		sc.invalidSecret = true
+	} else {
 		sc.hasSecret = true
 	}
 	return true

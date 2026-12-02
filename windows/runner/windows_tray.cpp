@@ -13,10 +13,35 @@ HWND g_tray_hwnd = nullptr;
 bool g_window_hidden_in_tray = false;
 
 int g_first_show_command = 0;
+ULONGLONG g_minimized_since_ms = 0;
+ULONGLONG g_unfocused_since_ms = 0;
+
+constexpr ULONGLONG kMinimizedPrefetchThresholdMs = 60000;
+constexpr ULONGLONG kUnfocusedPrefetchThresholdMs = 180000;
+
+void ResetBackgroundTimestamps() {
+  g_minimized_since_ms = 0;
+  g_unfocused_since_ms = 0;
+}
+
+void MaybePrefetchAfterBackground() {
+  const ULONGLONG now = ::GetTickCount64();
+  const bool long_min =
+      g_minimized_since_ms != 0 &&
+      (now - g_minimized_since_ms) >= kMinimizedPrefetchThresholdMs;
+  const bool long_unfocused =
+      g_unfocused_since_ms != 0 &&
+      (now - g_unfocused_since_ms) >= kUnfocusedPrefetchThresholdMs;
+  ResetBackgroundTimestamps();
+  if (long_min || long_unfocused) {
+    PrefetchOwnMemory(0);
+  }
+}
 
 void HideWindowToTray(HWND hwnd) {
   g_window_hidden_in_tray = true;
   ::ShowWindow(hwnd, SW_HIDE);
+  ResetBackgroundTimestamps();
   // жизненный цикл Flutter отдаёт SW_HIDE как inactive, и в трее шла бы отрисовка 60 кадров
   KeqdroidNotifyWindowVisibility(false);
 }
@@ -46,6 +71,9 @@ bool WindowsTrayActivateMainWindow() {
   if (g_window_hidden_in_tray || !::IsWindowVisible(g_tray_hwnd)) {
     // дольше не ждём: окно появится, а остаток подтянется в фоне
     PrefetchOwnMemory(150);
+    ResetBackgroundTimestamps();
+  } else {
+    MaybePrefetchAfterBackground();
   }
   KeqdroidNotifyWindowVisibility(true);
   g_window_hidden_in_tray = false;
@@ -86,6 +114,16 @@ bool WindowsTrayToggleMainWindow() {
   return WindowsTrayActivateMainWindow();
 }
 
+void WindowsTrayNoteWindowMinimized() {
+  g_minimized_since_ms = ::GetTickCount64();
+}
+
+void WindowsTrayNoteWindowRestored() {
+  if (g_minimized_since_ms != 0) {
+    MaybePrefetchAfterBackground();
+  }
+}
+
 void WindowsTrayExitApplication(HWND hwnd) {
   KeqdroidSaveWindowPlacement(hwnd);
   if (hwnd != nullptr && ::IsWindow(hwnd)) {
@@ -108,6 +146,9 @@ bool WindowsTrayHandleMessage(HWND hwnd,
 
   if (message == WM_ACTIVATE) {
     if (LOWORD(wparam) == WA_INACTIVE) {
+      if (!g_window_hidden_in_tray && g_unfocused_since_ms == 0) {
+        g_unfocused_since_ms = ::GetTickCount64();
+      }
       return false;
     }
 
@@ -120,6 +161,7 @@ bool WindowsTrayHandleMessage(HWND hwnd,
       }
       return true;
     }
+    MaybePrefetchAfterBackground();
     return false;
   }
 
@@ -133,6 +175,9 @@ bool WindowsTrayHandleMessage(HWND hwnd,
           *result = 0;
         }
         return true;
+      }
+      if (::IsIconic(hwnd)) {
+        MaybePrefetchAfterBackground();
       }
     }
     return false;

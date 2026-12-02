@@ -326,20 +326,21 @@ class _SidebarGroupNavState extends ConsumerState<SidebarGroupNav> {
 
   @override
   Widget build(BuildContext context) {
-    final topology = ref.watch(
-      serversProvider.select(
-        (s) => Object.hashAll(
-          s.servers.map(
-            (e) => Object.hash(e.id, e.subscriptionId, e.protocol == 'chain'),
-          ),
-        ),
-      ),
-    );
-    final activeId = ref.watch(serversProvider.select((s) => s.activeServerId));
+    final topology = ref.watch(serversProvider.select((s) => s.topology));
     final subs = ref.watch(subscriptionsProvider).value ?? const [];
     final connected = ref.watch(
       vpnStateProvider.select((a) => a.value?.status == VpnStatus.connected),
     );
+    final activeGroupKey = connected
+        ? ref.watch(
+            serversProvider.select((s) {
+              final active = s.activeServer;
+              if (active == null) return null;
+              if (active.protocol == 'chain') return kChainsServerGroupKey;
+              return active.subscriptionId ?? kManualServerGroupKey;
+            }),
+          )
+        : null;
 
     if (topology != _groupsTopology || !identical(subs, _groupsSubs)) {
       _groups = buildServerGroups(
@@ -474,9 +475,7 @@ class _SidebarGroupNavState extends ConsumerState<SidebarGroupNav> {
                                         labels: labels,
                                         through:
                                             connected &&
-                                            _groups[i].servers.any(
-                                              (s) => s.id == activeId,
-                                            ),
+                                            _groups[i].key == activeGroupKey,
                                       ),
                                     ),
                                     Material(

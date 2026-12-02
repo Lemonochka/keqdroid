@@ -15,6 +15,7 @@
 #include <mutex>
 #include <string>
 #include <thread>
+#include <unordered_map>
 #include <vector>
 
 #include "tunnel_channel_handler.h"
@@ -59,10 +60,49 @@ std::wstring ExeDir() {
   return slash == std::wstring::npos ? path : path.substr(0, slash);
 }
 
+struct CachedSha256 {
+  DWORD size_high = 0;
+  DWORD size_low = 0;
+  DWORD mtime_high = 0;
+  DWORD mtime_low = 0;
+  std::string digest;
+};
+
+std::mutex g_sha_cache_mutex;
+std::unordered_map<std::wstring, CachedSha256> g_sha_cache;
+
+// GetFileAttributesExW читает метаданные без открытия файла и сканирования ~60 МБ ядер Defender-ом на каждый connect
 std::string FileSha256(const std::wstring& path) {
+  WIN32_FILE_ATTRIBUTE_DATA attr = {};
+  const bool regular_attr =
+      ::GetFileAttributesExW(path.c_str(), GetFileExInfoStandard, &attr) != 0 &&
+      (attr.dwFileAttributes &
+       (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)) == 0;
+  if (regular_attr) {
+    std::lock_guard<std::mutex> lock(g_sha_cache_mutex);
+    const auto it = g_sha_cache.find(path);
+    if (it != g_sha_cache.end() &&
+        it->second.size_high == attr.nFileSizeHigh &&
+        it->second.size_low == attr.nFileSizeLow &&
+        it->second.mtime_high == attr.ftLastWriteTime.dwHighDateTime &&
+        it->second.mtime_low == attr.ftLastWriteTime.dwLowDateTime) {
+      return it->second.digest;
+    }
+  }
+
   HANDLE f = ::CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr,
                            OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
   if (f == INVALID_HANDLE_VALUE) return std::string();
+  BY_HANDLE_FILE_INFORMATION handle_info = {};
+  const bool have_handle_info =
+      ::GetFileType(f) == FILE_TYPE_DISK &&
+      ::GetFileInformationByHandle(f, &handle_info) != 0 &&
+      (handle_info.dwFileAttributes &
+       (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)) == 0;
+  if (!have_handle_info) {
+    ::CloseHandle(f);
+    return std::string();
+  }
   BCRYPT_ALG_HANDLE alg = nullptr;
   BCRYPT_HASH_HANDLE hash = nullptr;
   std::string out;
@@ -70,11 +110,15 @@ std::string FileSha256(const std::wstring& path) {
           &alg, BCRYPT_SHA256_ALGORITHM, nullptr, 0)) &&
       BCRYPT_SUCCESS(::BCryptCreateHash(alg, &hash, nullptr, 0, nullptr, 0, 0))) {
     std::vector<uint8_t> buf(1 << 20);
-    DWORD got = 0;
     bool ok = true;
-    while (::ReadFile(f, buf.data(), static_cast<DWORD>(buf.size()), &got,
-                      nullptr) &&
-           got > 0) {
+    for (;;) {
+      DWORD got = 0;
+      if (!::ReadFile(f, buf.data(), static_cast<DWORD>(buf.size()), &got,
+                      nullptr)) {
+        ok = false;
+        break;
+      }
+      if (got == 0) break;
       if (!BCRYPT_SUCCESS(::BCryptHashData(hash, buf.data(), got, 0))) {
         ok = false;
         break;
@@ -92,6 +136,17 @@ std::string FileSha256(const std::wstring& path) {
   if (hash) ::BCryptDestroyHash(hash);
   if (alg) ::BCryptCloseAlgorithmProvider(alg, 0);
   ::CloseHandle(f);
+
+  if (regular_attr && !out.empty()) {
+    std::lock_guard<std::mutex> lock(g_sha_cache_mutex);
+    g_sha_cache[path] = CachedSha256{
+        handle_info.nFileSizeHigh,
+        handle_info.nFileSizeLow,
+        handle_info.ftLastWriteTime.dwHighDateTime,
+        handle_info.ftLastWriteTime.dwLowDateTime,
+        out,
+    };
+  }
   return out;
 }
 

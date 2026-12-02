@@ -92,14 +92,15 @@ ServerFlag? _groupFlag(
 ) {
   final subId = server.subscriptionId;
   if (subId == null) return null;
-  final template = ref.watch(subscriptionTemplateProvider(subId));
-  if (template == null || template.nodeFor(server) == null) return null;
   final choices = ref.watch(
     subscriptionsProvider.select(
       (a) => a.value?.where((s) => s.id == subId).firstOrNull?.groupChoices,
     ),
   );
-  final chosen = template.mainChoice(choices ?? const {});
+  if (choices == null || choices.isEmpty) return null;
+  final template = ref.watch(subscriptionTemplateProvider(subId));
+  if (template == null || template.nodeFor(server) == null) return null;
+  final chosen = template.mainChoice(choices);
   if (chosen == null) return null;
   final live = ref.watch(liveTemplateGroupsProvider(subId)).value;
   final byNode = _serversByNode(template, [

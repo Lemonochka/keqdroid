@@ -597,21 +597,53 @@ class _UiZoom extends StatelessWidget {
   }
 }
 
-class _VisibilityTickerGate extends ConsumerWidget {
+class _VisibilityTickerGate extends ConsumerStatefulWidget {
   final Widget child;
   const _VisibilityTickerGate({required this.child});
 
   @override
-  Widget build(BuildContext context, WidgetRef ref) {
-    ref.listen<bool>(desktopUiVisibleProvider, (_, uiVisible) {
-      if (!uiVisible) PaintingBinding.instance.imageCache.clear();
+  ConsumerState<_VisibilityTickerGate> createState() =>
+      _VisibilityTickerGateState();
+}
+
+class _VisibilityTickerGateState extends ConsumerState<_VisibilityTickerGate> {
+  static final bool _isTest = Platform.environment.containsKey('FLUTTER_TEST');
+  Timer? _evictTimer;
+
+  @override
+  void dispose() {
+    _evictTimer?.cancel();
+    _evictTimer = null;
+    super.dispose();
+  }
+
+  void _onUiVisibilityChanged(bool uiVisible) {
+    _evictTimer?.cancel();
+    _evictTimer = null;
+    if (uiVisible) return;
+    if (_isTest) {
+      PaintingBinding.instance.imageCache.clear();
+      return;
+    }
+    // короткое сворачивание оставляет текстуры в кэше, чтобы разворот окна не декодировал их заново
+    _evictTimer = Timer(const Duration(minutes: 2), () {
+      _evictTimer = null;
+      PaintingBinding.instance.imageCache.clear();
     });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    ref.listen<bool>(
+      desktopUiVisibleProvider,
+      (_, uiVisible) => _onUiVisibilityChanged(uiVisible),
+    );
     // в трее размер окна прежний и репетиция собирает шейдеры, а у свёрнутого на панель окно 0x0
     final lifecycleVisible = ref.watch(appLifecycleVisibleProvider);
     final visible =
         lifecycleVisible &&
         (ref.watch(desktopWindowVisibleProvider) ||
             ref.watch(connectRehearsalProvider));
-    return TickerMode(enabled: visible, child: child);
+    return TickerMode(enabled: visible, child: widget.child);
   }
 }

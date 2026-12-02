@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:flutter/foundation.dart' show visibleForTesting;
 import 'package:flutter/services.dart';
 
 import '../core/app_logger.dart';
@@ -18,9 +19,58 @@ class WindowsTunService {
 
   static _ServiceCoreProcess? _current;
   static bool _handlerSet = false;
+  static int _stateEpoch = 0;
+  static Future<TunServiceState>? _inFlightState;
+  static TunServiceState? _cachedReadyState;
+  static final Stopwatch _readyClock = Stopwatch()..start();
+  static int? _cachedReadyUntilMs;
+  static const _readyCacheTtlMs = 3000;
+
+  @visibleForTesting
+  static bool forceStateCacheForTest = false;
+
+  static void invalidateStateCache() {
+    _stateEpoch++;
+    _inFlightState = null;
+    _cachedReadyState = null;
+    _cachedReadyUntilMs = null;
+  }
 
   static Future<TunServiceState> state() async {
     if (!Platform.isWindows) return TunServiceState.missing;
+    final useCache =
+        forceStateCacheForTest ||
+        !Platform.environment.containsKey('FLUTTER_TEST');
+    if (useCache &&
+        _cachedReadyState == TunServiceState.ready &&
+        _cachedReadyUntilMs != null &&
+        _readyClock.elapsedMilliseconds < _cachedReadyUntilMs!) {
+      return TunServiceState.ready;
+    }
+    final existing = _inFlightState;
+    if (existing != null) return existing;
+    final epoch = _stateEpoch;
+    final future = _queryState();
+    _inFlightState = future;
+    try {
+      final res = await future;
+      if (epoch == _stateEpoch) {
+        if (useCache && res == TunServiceState.ready) {
+          _cachedReadyState = res;
+          _cachedReadyUntilMs =
+              _readyClock.elapsedMilliseconds + _readyCacheTtlMs;
+        } else {
+          _cachedReadyState = null;
+          _cachedReadyUntilMs = null;
+        }
+      }
+      return res;
+    } finally {
+      if (identical(_inFlightState, future)) _inFlightState = null;
+    }
+  }
+
+  static Future<TunServiceState> _queryState() async {
     try {
       final map = await _channel.invokeMapMethod<String, Object?>('status');
       if (map?['installed'] != true) return TunServiceState.missing;
@@ -41,6 +91,7 @@ class WindowsTunService {
 
   // окно UAC появляется один раз, и при обновлении приложения ещё раз: в службе суммы прежних ядер
   static Future<({bool ok, bool cancelled})> install() async {
+    invalidateStateCache();
     try {
       final map = await _channel.invokeMapMethod<String, Object?>('install');
       final ok = map?['ok'] == true;
@@ -55,6 +106,8 @@ class WindowsTunService {
       return (ok: false, cancelled: false);
     } on MissingPluginException {
       return (ok: false, cancelled: false);
+    } finally {
+      invalidateStateCache();
     }
   }
 
@@ -74,6 +127,7 @@ class WindowsTunService {
         'adapterIds': adapterIds,
       });
     } on PlatformException catch (e) {
+      invalidateStateCache();
       throw ProcessException('keqdroid-tun', [
         kind,
       ], 'TUN service: ${e.message ?? e.code}');

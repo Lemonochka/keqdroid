@@ -317,9 +317,19 @@ class _HeaderLiquid extends ConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) {
     final status = ref.watch(vpnStateProvider.select((s) => s.value?.status));
     final switching = ref.watch(vpnServerSwitchInProgressProvider);
-    final server = ref.watch(serversProvider.select((s) => s.activeServer));
     final settings =
         ref.watch(settingsNotifierProvider).value ?? const AppSettings();
+    final quality = settings.waveLatencyColor
+        ? ref.watch(
+            serversProvider.select((s) {
+              final srv = s.activeServer;
+              final ping = srv?.pingMs;
+              if (srv == null || ping == null || ping <= 0) return null;
+              final type = PingService.pingColorTypeForServer(srv, settings);
+              return PingService.pingLatencyQuality(ping, type);
+            }),
+          )
+        : null;
     final showTraffic = settings.showTrafficStats || settings.showTrafficSplit;
     // вода идёт за трафиком и при скрытом счётчике: скорость приходит всегда
     final bytesPerSec = ref.watch(
@@ -354,7 +364,7 @@ class _HeaderLiquid extends ConsumerWidget {
           phase: phase,
           levels: panel ? _panelLevels : _legacyLevels,
           load: LiquidWaveSim.loadFor(bytesPerSec),
-          color: _latencyColor(context, server, settings),
+          color: _qualityColor(context, quality),
           fade: !panel,
           shapePresets: panel ? panelLiquidShapes : const [],
           liveShapes: panel || halloween ? const [] : legacyLiquidShapes,
@@ -395,20 +405,10 @@ class _HeaderLiquid extends ConsumerWidget {
   }
 }
 
-Color _latencyColor(
-  BuildContext context,
-  ServerItem? server,
-  AppSettings settings,
-) {
-  if (!settings.waveLatencyColor) return AppTheme.accent(context);
-  final ping = server?.pingMs;
-  if (server == null || ping == null || ping <= 0) {
-    return AppTheme.accent(context);
-  }
-  final type = PingService.pingColorTypeForServer(server, settings);
-  return switch (PingService.pingLatencyQuality(ping, type)) {
-    PingLatencyQuality.good => AppTheme.green(context),
-    PingLatencyQuality.fair => AppTheme.orange(context),
-    PingLatencyQuality.poor => AppTheme.red(context),
-  };
-}
+Color _qualityColor(BuildContext context, PingLatencyQuality? quality) =>
+    switch (quality) {
+      PingLatencyQuality.good => AppTheme.green(context),
+      PingLatencyQuality.fair => AppTheme.orange(context),
+      PingLatencyQuality.poor => AppTheme.red(context),
+      null => AppTheme.accent(context),
+    };

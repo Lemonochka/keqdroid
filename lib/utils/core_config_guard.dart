@@ -131,16 +131,18 @@ class CoreConfigGuard {
   }) {
     var changed = false;
     if (node is Map) {
-      final toRemove = <Object?>[];
+      List<Object?>? toRemove;
       for (final key in node.keys) {
         final text = '$key';
         if (denied.contains(text.toLowerCase()) ||
             (asciiKeysOnly && !isAsciiJsonKey(text))) {
-          toRemove.add(key);
+          (toRemove ??= <Object?>[]).add(key);
         }
       }
-      for (final key in toRemove) {
-        node.remove(key);
+      if (toRemove != null) {
+        for (final key in toRemove) {
+          node.remove(key);
+        }
         changed = true;
       }
       for (final value in node.values) {
@@ -172,14 +174,7 @@ class CoreConfigGuard {
     deniedAnywhere: mihomoDeniedKeysAnywhere,
   );
 
-  static String sanitizeXrayForElevated(String xrayConfig) {
-    final Object? json;
-    try {
-      json = jsonDecode(xrayConfig);
-    } on FormatException {
-      return xrayConfig;
-    }
-    if (json is! Map<String, dynamic>) return xrayConfig;
+  static bool sanitizeXrayMapForElevated(Map<String, dynamic> json) {
     var changed = false;
     json.removeWhere((key, _) {
       final drop =
@@ -191,22 +186,21 @@ class CoreConfigGuard {
     if (stripXrayDeniedKeys(json, asciiKeysOnly: true)) {
       changed = true;
     }
-    for (final entry in json.entries.toList()) {
+    List<String>? dropTopKeys;
+    for (final entry in json.entries) {
       final keyLower = entry.key.toLowerCase();
       if (keyLower == 'metrics') {
         final metrics = entry.value;
         if (metrics is! Map) {
-          json.remove(entry.key);
-          changed = true;
+          (dropTopKeys ??= <String>[]).add(entry.key);
           continue;
         }
-        for (final mKey in metrics.keys.toList()) {
-          if ('$mKey'.toLowerCase() != 'listen') continue;
-          final listen = metrics[mKey];
+        for (final mEntry in metrics.entries) {
+          if ('${mEntry.key}'.toLowerCase() != 'listen') continue;
+          final listen = mEntry.value;
           if (listen != null &&
               (listen is! String || !_isLoopbackListen(listen))) {
-            json.remove(entry.key);
-            changed = true;
+            (dropTopKeys ??= <String>[]).add(entry.key);
             break;
           }
         }
@@ -217,14 +211,20 @@ class CoreConfigGuard {
         if (inbounds is List) {
           for (final item in inbounds) {
             if (item is! Map) continue;
-            for (final iKey in item.keys.toList()) {
-              if ('$iKey'.toLowerCase() != 'listen') continue;
-              final listen = item[iKey];
+            List<Object?>? dropListen;
+            for (final iEntry in item.entries) {
+              if ('${iEntry.key}'.toLowerCase() != 'listen') continue;
+              final listen = iEntry.value;
               if (listen != null &&
                   (listen is! String || !_isSafeInboundListen(listen))) {
-                item.remove(iKey);
-                changed = true;
+                (dropListen ??= <Object?>[]).add(iEntry.key);
               }
+            }
+            if (dropListen != null) {
+              for (final k in dropListen) {
+                item.remove(k);
+              }
+              changed = true;
             }
           }
         }
@@ -232,36 +232,119 @@ class CoreConfigGuard {
       }
       final log = entry.value;
       if (keyLower != 'log' || log is! Map) continue;
-      for (final key in log.keys.toList()) {
-        final name = '$key'.toLowerCase();
+      List<Object?>? clearLogKeys;
+      for (final logEntry in log.entries) {
+        final name = '${logEntry.key}'.toLowerCase();
         if (name != 'access' && name != 'error') continue;
-        final value = log[key];
+        final value = logEntry.value;
         if (value == null || value == '' || '$value'.toLowerCase() == 'none') {
           continue;
         }
-        log[key] = '';
+        (clearLogKeys ??= <Object?>[]).add(logEntry.key);
+      }
+      if (clearLogKeys != null) {
+        for (final k in clearLogKeys) {
+          log[k] = '';
+        }
         changed = true;
       }
     }
-    return changed ? jsonEncode(json) : xrayConfig;
+    if (dropTopKeys != null) {
+      for (final k in dropTopKeys) {
+        json.remove(k);
+      }
+      changed = true;
+    }
+    return changed;
+  }
+
+  static bool isDecodedXrayMapSafe(Map<Object?, Object?> decoded) =>
+      _checkDecodedMap(
+        decoded,
+        topAllowed: xrayAllowedTopSections,
+        deniedAnywhere: xrayDeniedKeysAnywhere,
+        xrayLog: true,
+        asciiKeysOnly: true,
+      );
+
+  static String sanitizeXrayForElevated(String xrayConfig) {
+    final hasBom = xrayConfig.startsWith('\uFEFF');
+    final text = hasBom ? xrayConfig.substring(1) : xrayConfig;
+    final Object? json;
+    try {
+      json = jsonDecode(text);
+    } on FormatException {
+      return xrayConfig;
+    }
+    if (json is! Map<String, dynamic>) return xrayConfig;
+    final changed = sanitizeXrayMapForElevated(json);
+    if (changed ||
+        hasBom ||
+        _hasDuplicateJsonKeys(text, caseInsensitiveKeys: true)) {
+      return jsonEncode(json);
+    }
+    return xrayConfig;
   }
 
   static String assertSafeXrayForElevated(String xrayConfig) {
-    final sanitized = sanitizeXrayForElevated(xrayConfig);
-    if (!xrayConfigIsSafe(sanitized)) {
+    final text = xrayConfig.startsWith('\uFEFF')
+        ? xrayConfig.substring(1)
+        : xrayConfig;
+    if (!text.trimLeft().startsWith('{')) {
       throw const VpnStartException(
         'Refusing to start elevated xray with unsafe config.',
       );
     }
-    return sanitized;
+    final Object? json;
+    try {
+      json = jsonDecode(text);
+    } on FormatException {
+      throw const VpnStartException(
+        'Refusing to start elevated xray with unsafe config.',
+      );
+    }
+    if (json is! Map<String, dynamic>) {
+      throw const VpnStartException(
+        'Refusing to start elevated xray with unsafe config.',
+      );
+    }
+    sanitizeXrayMapForElevated(json);
+    if (!isDecodedXrayMapSafe(json)) {
+      throw const VpnStartException(
+        'Refusing to start elevated xray with unsafe config.',
+      );
+    }
+    return jsonEncode(json);
   }
 
-  static void assertSafeMihomoForElevated(String mihomoConfig) {
-    if (!mihomoConfigIsSafe(mihomoConfig)) {
+  static String assertSafeMihomoForElevated(String mihomoConfig) {
+    final text = mihomoConfig.startsWith('\uFEFF')
+        ? mihomoConfig.substring(1)
+        : mihomoConfig;
+    if (!text.trimLeft().startsWith('{')) {
       throw const VpnStartException(
         'Refusing to start elevated mihomo with unsafe config.',
       );
     }
+    final Object? decoded;
+    try {
+      decoded = jsonDecode(text);
+    } on FormatException {
+      throw const VpnStartException(
+        'Refusing to start elevated mihomo with unsafe config.',
+      );
+    }
+    if (decoded is! Map ||
+        !_checkDecodedMap(
+          decoded,
+          topDenied: mihomoDeniedTopSections,
+          deniedAnywhere: mihomoDeniedKeysAnywhere,
+        )) {
+      throw const VpnStartException(
+        'Refusing to start elevated mihomo with unsafe config.',
+      );
+    }
+    return jsonEncode(decoded);
   }
 
   static bool _isLoopbackListen(String listen) =>
@@ -285,6 +368,70 @@ class CoreConfigGuard {
     return true;
   }
 
+  static bool _hasDuplicateJsonKeys(
+    String text, {
+    required bool caseInsensitiveKeys,
+  }) {
+    final stack = <Set<String>?>[];
+    final len = text.length;
+    var i = 0;
+    while (i < len) {
+      final c = text.codeUnitAt(i);
+      if (c == 0x7b) {
+        stack.add(<String>{});
+        i++;
+      } else if (c == 0x7d) {
+        if (stack.isNotEmpty) stack.removeLast();
+        i++;
+      } else if (c == 0x5b) {
+        stack.add(null);
+        i++;
+      } else if (c == 0x5d) {
+        if (stack.isNotEmpty) stack.removeLast();
+        i++;
+      } else if (c == 0x22) {
+        final start = ++i;
+        var hasEscape = false;
+        while (i < len) {
+          final ch = text.codeUnitAt(i);
+          if (ch == 0x5c) {
+            hasEscape = true;
+            i += 2;
+            continue;
+          }
+          if (ch == 0x22) break;
+          i++;
+        }
+        final end = i;
+        if (i < len) i++;
+        while (i < len) {
+          final ws = text.codeUnitAt(i);
+          if (ws == 0x20 || ws == 0x09 || ws == 0x0a || ws == 0x0d) {
+            i++;
+          } else {
+            break;
+          }
+        }
+        if (i < len && text.codeUnitAt(i) == 0x3a) {
+          i++;
+          final keys = stack.isEmpty ? null : stack.last;
+          if (keys != null) {
+            final decodedKey = hasEscape
+                ? (jsonDecode(text.substring(start - 1, end + 1)) as String)
+                : text.substring(start, end);
+            final norm = caseInsensitiveKeys
+                ? decodedKey.toLowerCase()
+                : decodedKey;
+            if (!keys.add(norm)) return true;
+          }
+        }
+      } else {
+        i++;
+      }
+    }
+    return false;
+  }
+
   static bool _checkJson(
     String raw, {
     Set<String> topAllowed = const {},
@@ -302,9 +449,28 @@ class CoreConfigGuard {
       return false;
     }
     if (decoded is! Map) return false;
+    if (_hasDuplicateJsonKeys(text, caseInsensitiveKeys: xrayLog)) return false;
+    return _checkDecodedMap(
+      decoded,
+      topAllowed: topAllowed,
+      topDenied: topDenied,
+      deniedAnywhere: deniedAnywhere,
+      xrayLog: xrayLog,
+      asciiKeysOnly: asciiKeysOnly,
+    );
+  }
 
+  static bool _checkDecodedMap(
+    Map<Object?, Object?> decoded, {
+    Set<String> topAllowed = const {},
+    Set<String> topDenied = const {},
+    required Set<String> deniedAnywhere,
+    bool xrayLog = false,
+    bool asciiKeysOnly = false,
+  }) {
     var hasExternalController = false;
     var hasSecret = false;
+    var invalidSecret = false;
 
     bool checkNode(Object? node, int depth, {required bool top}) {
       if (depth > 512) return false;
@@ -379,16 +545,23 @@ class CoreConfigGuard {
               }
             }
           } else if (top && !xrayLog && lower == 'external-controller') {
+            if (key != 'external-controller') return false;
             final v = entry.value;
             if (v != null) {
               if (v is! String || !_isLoopbackListen(v)) return false;
               if (v.isNotEmpty) hasExternalController = true;
             }
           } else if (top && !xrayLog && lower == 'secret') {
+            if (key != 'secret') return false;
             final v = entry.value;
-            if (v != null) {
-              if (v is! String) return false;
-              if (v.isNotEmpty) hasSecret = true;
+            if (v == null) {
+              invalidSecret = true;
+            } else if (v is! String) {
+              return false;
+            } else if (v.isEmpty) {
+              invalidSecret = true;
+            } else {
+              hasSecret = true;
             }
           } else if (top && !xrayLog && lower == 'listeners') {
             final lVal = entry.value;
@@ -432,7 +605,7 @@ class CoreConfigGuard {
     }
 
     if (!checkNode(decoded, 0, top: true)) return false;
-    if (hasExternalController && !hasSecret) return false;
+    if (hasExternalController && (!hasSecret || invalidSecret)) return false;
     return true;
   }
 }

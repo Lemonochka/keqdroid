@@ -12,7 +12,6 @@ import '../services/xray_route_decisions.dart';
 import '../utils/desktop_tun.dart';
 import '../utils/macos_app_bundle.dart';
 import '../utils/mihomo_api_session.dart';
-import '../utils/xray_session_log.dart';
 import 'connection_mode.dart';
 import 'desktop_core_session.dart';
 import 'desktop_traffic_stats.dart';
@@ -186,25 +185,29 @@ class MacosTunnelBackend
     await ensureLocalPortsFree(request);
 
     final metricsPort = await freeLoopbackPort();
-    final xrayLog = XraySessionLog.raise(request.xrayConfig);
-    xrayLogThreshold = xrayLog.threshold;
-    mihomoLogFilter = false;
-    final sessionConfig = withXrayDesktopSession(
-      xrayLog.config,
+    final useService = _viaService && isTun;
+    final prepared = await prepareXrayDesktopSessionAsync(
+      request.xrayConfig,
       metricsPort: metricsPort,
       processLog: !isTun && request.processLog,
       tunName: isTun ? tunInterfaceName : null,
+      sanitizeForElevated: useService,
+      assertSafeForElevated: useService,
     );
+    xrayLogThreshold = prepared.threshold;
+    mihomoLogFilter = false;
     final configFile = File(p.join(_sessionDir!.path, 'xray.json'));
-    await configFile.writeAsString(sessionConfig);
+    await configFile.writeAsString(
+      useService ? prepared.elevatedConfig : prepared.config,
+    );
     _xrayMetricsPort = metricsPort;
     xrayStarted = false;
 
     final geoDir = await MacosCorePaths.geoAssetDir();
-    if (_viaService && isTun) {
+    if (useService) {
       _xrayProcess = await MacosTunService.startCore(
         kind: 'xray',
-        config: MacosTunService.xrayForService(sessionConfig),
+        config: prepared.elevatedConfig,
         geoDir: geoDir,
       );
     } else {
@@ -271,7 +274,10 @@ class MacosTunnelBackend
 
     await ensureLocalPortsFree(request);
 
-    final mihomoLog = XraySessionLog.raiseMihomo(config);
+    final mihomoLog = await prepareMihomoDesktopSessionAsync(
+      config,
+      assertSafeForElevated: _viaService && isTun,
+    );
     xrayLogThreshold = mihomoLog.threshold;
     mihomoLogFilter = true;
 
@@ -492,7 +498,10 @@ class MacosTunnelBackend
         request.mode != _activeMode) {
       return false;
     }
-    final mihomoLog = XraySessionLog.raiseMihomo(config);
+    final mihomoLog = await prepareMihomoDesktopSessionAsync(
+      config,
+      assertSafeForElevated: _viaService && _activeMode == ConnectionMode.tun,
+    );
     if (!await putMihomoConfig(
       port: port,
       secret: api.secret,

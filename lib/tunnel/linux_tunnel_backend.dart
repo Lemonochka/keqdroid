@@ -10,7 +10,6 @@ import '../core/app_logger.dart';
 import '../core/exceptions.dart';
 import '../services/xray_route_decisions.dart';
 import '../utils/core_config_guard.dart';
-import '../utils/xray_session_log.dart';
 import '../utils/mihomo_api_session.dart';
 import 'mihomo_hot_reload.dart';
 import 'connection_mode.dart';
@@ -233,17 +232,15 @@ class LinuxTunnelBackend
     }
 
     final metricsPort = await freeLoopbackPort();
-    final xrayLog = XraySessionLog.raise(request.xrayConfig);
-    xrayLogThreshold = xrayLog.threshold;
+    final prepared = await prepareXrayDesktopSessionAsync(
+      request.xrayConfig,
+      metricsPort: metricsPort,
+      processLog: request.processLog,
+    );
+    xrayLogThreshold = prepared.threshold;
     mihomoLogFilter = false;
     final configFile = File(p.join(_sessionDir!.path, 'xray.json'));
-    await configFile.writeAsString(
-      withXrayDesktopSession(
-        xrayLog.config,
-        metricsPort: metricsPort,
-        processLog: request.processLog,
-      ),
-    );
+    await configFile.writeAsString(prepared.config);
     _xrayMetricsPort = metricsPort;
 
     await ensureLocalPortsFree(request);
@@ -291,13 +288,16 @@ class LinuxTunnelBackend
     await ensureLocalPortsFree(request);
 
     final metricsPort = await freeLoopbackPort();
-    final xrayLog = XraySessionLog.raise(request.xrayConfig);
-    xrayLogThreshold = xrayLog.threshold;
+    final prepared = await prepareXrayDesktopSessionAsync(
+      request.xrayConfig,
+      metricsPort: metricsPort,
+      sanitizeForElevated: true,
+      assertSafeForElevated: true,
+    );
+    xrayLogThreshold = prepared.threshold;
     mihomoLogFilter = false;
     _xrayMetricsPort = metricsPort;
-    await _runXrayAsRoot(
-      withXrayDesktopSession(xrayLog.config, metricsPort: metricsPort),
-    );
+    await _runXrayAsRoot(prepared.elevatedConfig, alreadyVerified: true);
   }
 
   Future<void> _startMihomoSession(TunnelSessionRequest request) async {
@@ -315,10 +315,10 @@ class LinuxTunnelBackend
     final isTun = request.mode == ConnectionMode.tun;
     await ensureLocalPortsFree(request);
 
-    final mihomoLog = XraySessionLog.raiseMihomo(config);
-    if (isTun) {
-      CoreConfigGuard.assertSafeMihomoForElevated(mihomoLog.config);
-    }
+    final mihomoLog = await prepareMihomoDesktopSessionAsync(
+      config,
+      assertSafeForElevated: isTun,
+    );
     xrayLogThreshold = mihomoLog.threshold;
     mihomoLogFilter = true;
 
@@ -737,7 +737,10 @@ $run''';
   // своё имя, а не xray: pkill -x в _stopRootCore иначе задел бы чужие xray в системе
   static const _rootXrayName = 'keqdroid-xray';
 
-  Future<void> _runXrayAsRoot(String config) async {
+  Future<void> _runXrayAsRoot(
+    String config, {
+    bool alreadyVerified = false,
+  }) async {
     final bin = await LinuxCorePaths.xrayExecutable();
     if (bin == null) {
       throw VpnStartException(
@@ -745,7 +748,9 @@ $run''';
       );
     }
 
-    final safeConfig = CoreConfigGuard.assertSafeXrayForElevated(config);
+    final safeConfig = alreadyVerified
+        ? config
+        : CoreConfigGuard.assertSafeXrayForElevated(config);
     final configFile = File(p.join(_sessionDir!.path, 'xray-tun.json'));
     await configFile.writeAsString(safeConfig);
     final rootGeoDir = await _stageGeoAssetsForRoot();
@@ -1153,7 +1158,10 @@ $run''';
         request.mode != _activeMode) {
       return false;
     }
-    final mihomoLog = XraySessionLog.raiseMihomo(config);
+    final mihomoLog = await prepareMihomoDesktopSessionAsync(
+      config,
+      assertSafeForElevated: _activeMode == ConnectionMode.tun,
+    );
     if (!await putMihomoConfig(
       port: port,
       secret: api.secret,
@@ -1295,10 +1303,12 @@ $run''';
       // обёртка не вышла вовремя: добиваем, чтобы root-ядро не держало TUN (может спросить пароль)
       try {
         final pkexec = LinuxCorePaths.findPkexec() ?? 'pkexec';
-        await Process.run(
-          pkexec,
-          ['pkill', '-TERM', '-x', coreName],
-        ).timeout(const Duration(seconds: 5));
+        await Process.run(pkexec, [
+          'pkill',
+          '-TERM',
+          '-x',
+          coreName,
+        ]).timeout(const Duration(seconds: 5));
       } catch (_) {}
       try {
         proc.kill(ProcessSignal.sigkill);

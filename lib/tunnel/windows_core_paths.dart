@@ -1,5 +1,6 @@
 import 'dart:io';
 
+import 'package:flutter/foundation.dart' show visibleForTesting;
 import 'package:flutter/services.dart';
 import 'package:path/path.dart' as p;
 
@@ -55,23 +56,55 @@ class WindowsCorePaths {
     });
   }
 
-  static Future<String?> xrayExecutable() =>
-      _resolveExecutable(assetXray, 'xray.exe');
+  static String? _cachedXrayExe;
+  static String? _cachedMihomoExe;
+  static String? _cachedGeoDir;
 
-  static Future<String?> mihomoExecutable() =>
-      _resolveExecutable(assetMihomo, 'mihomo.exe');
+  @visibleForTesting
+  static void resetCacheForTests() {
+    _cachedXrayExe = null;
+    _cachedMihomoExe = null;
+    _cachedGeoDir = null;
+  }
+
+  static bool _isBundledPath(String path) {
+    final exeDir = p.dirname(Platform.resolvedExecutable);
+    return p.equals(p.dirname(path), exeDir) || p.isWithin(exeDir, path);
+  }
+
+  static Future<String?> xrayExecutable() async {
+    final cached = _cachedXrayExe;
+    if (cached != null && await File(cached).exists()) return cached;
+    final resolved = await _resolveExecutable(assetXray, 'xray.exe');
+    if (resolved != null && _isBundledPath(resolved)) {
+      _cachedXrayExe = resolved;
+    }
+    return resolved;
+  }
+
+  static Future<String?> mihomoExecutable() async {
+    final cached = _cachedMihomoExe;
+    if (cached != null && await File(cached).exists()) return cached;
+    final resolved = await _resolveExecutable(assetMihomo, 'mihomo.exe');
+    if (resolved != null && _isBundledPath(resolved)) {
+      _cachedMihomoExe = resolved;
+    }
+    return resolved;
+  }
 
   // отдельный дом: ядро создаёт в нём config.yaml и на недоступном для записи каталоге не стартует
   static Future<String> mihomoHomeDir() async {
     final dir = Directory(p.join(_stableExtractRoot(), 'mihomo'));
-    if (!dir.existsSync()) dir.createSync(recursive: true);
+    if (!await dir.exists()) await dir.create(recursive: true);
     final geoDir = await geoAssetDir();
     if (geoDir != null && geoDir != dir.path) {
       for (final name in geoFileNames) {
         final src = File(p.join(geoDir, name));
-        if (!src.existsSync()) continue;
+        if (!await src.exists()) continue;
         final dst = File(p.join(dir.path, name));
-        if (dst.existsSync() && dst.lengthSync() == src.lengthSync()) continue;
+        if (await dst.exists() && await dst.length() == await src.length()) {
+          continue;
+        }
         try {
           await src.copy(dst.path);
         } catch (e) {
@@ -83,20 +116,26 @@ class WindowsCorePaths {
   }
 
   static Future<String?> geoAssetDir() async {
-    final exeDir = p.dirname(Platform.resolvedExecutable);
-    if (_dirHasGeoFiles(exeDir)) return exeDir;
+    final cached = _cachedGeoDir;
+    if (cached != null && await _dirHasGeoFilesAsync(cached)) return cached;
 
-    final besideAssets = _geoDirBesideFlutterAssets();
-    if (besideAssets != null) return besideAssets;
+    final exeDir = p.dirname(Platform.resolvedExecutable);
+    if (await _dirHasGeoFilesAsync(exeDir)) return _cachedGeoDir = exeDir;
+
+    final besideAssets = await _geoDirBesideFlutterAssetsAsync();
+    if (besideAssets != null) return _cachedGeoDir = besideAssets;
 
     return _extractGeoFiles();
   }
 
-  static bool _dirHasGeoFiles(String dir) {
-    return geoFileNames.every((f) => File(p.join(dir, f)).existsSync());
+  static Future<bool> _dirHasGeoFilesAsync(String dir) async {
+    for (final f in geoFileNames) {
+      if (!await File(p.join(dir, f)).exists()) return false;
+    }
+    return true;
   }
 
-  static String? _geoDirBesideFlutterAssets() {
+  static Future<String?> _geoDirBesideFlutterAssetsAsync() async {
     final dir = p.join(
       p.dirname(Platform.resolvedExecutable),
       'data',
@@ -105,13 +144,13 @@ class WindowsCorePaths {
       'bin',
       'windows',
     );
-    return _dirHasGeoFiles(dir) ? dir : null;
+    return await _dirHasGeoFilesAsync(dir) ? dir : null;
   }
 
   static Future<String?> _extractGeoFiles() async {
     try {
       final outDir = Directory(p.join(_stableExtractRoot(), 'geo'));
-      if (!outDir.existsSync()) outDir.createSync(recursive: true);
+      if (!await outDir.exists()) await outDir.create(recursive: true);
 
       var extracted = false;
       for (final entry in {
@@ -125,7 +164,8 @@ class WindowsCorePaths {
             data.lengthInBytes,
           );
           final outFile = File(p.join(outDir.path, entry.value));
-          if (!outFile.existsSync() || outFile.lengthSync() != bytes.length) {
+          if (!await outFile.exists() ||
+              await outFile.length() != bytes.length) {
             await outFile.writeAsBytes(bytes, flush: true);
           }
           extracted = true;
@@ -146,11 +186,11 @@ class WindowsCorePaths {
     String assetKey,
     String fileName,
   ) async {
-    final fromFlutterBundle = _pathBesideFlutterAssets(fileName);
+    final fromFlutterBundle = await _pathBesideFlutterAssets(fileName);
     if (fromFlutterBundle != null) return fromFlutterBundle;
 
     final besideExe = p.join(p.dirname(Platform.resolvedExecutable), fileName);
-    if (File(besideExe).existsSync()) return besideExe;
+    if (await File(besideExe).exists()) return besideExe;
 
     final fromAsset = await _extractAssetToStableDir(assetKey, fileName);
     if (fromAsset != null) return fromAsset;
@@ -158,7 +198,7 @@ class WindowsCorePaths {
     return _which(fileName);
   }
 
-  static String? _pathBesideFlutterAssets(String fileName) {
+  static Future<String?> _pathBesideFlutterAssets(String fileName) async {
     final path = p.join(
       p.dirname(Platform.resolvedExecutable),
       'data',
@@ -168,7 +208,7 @@ class WindowsCorePaths {
       'windows',
       fileName,
     );
-    return File(path).existsSync() ? path : null;
+    return await File(path).exists() ? path : null;
   }
 
   static Future<String?> _extractAssetToStableDir(
@@ -182,15 +222,15 @@ class WindowsCorePaths {
         data.lengthInBytes,
       );
       final outDir = Directory(p.join(_stableExtractRoot(), 'cores'));
-      if (!outDir.existsSync()) outDir.createSync(recursive: true);
+      if (!await outDir.exists()) await outDir.create(recursive: true);
       final outFile = File(p.join(outDir.path, fileName));
-      if (outFile.existsSync() && outFile.lengthSync() == bytes.length) {
+      if (await outFile.exists() && await outFile.length() == bytes.length) {
         return outFile.path;
       }
       try {
         await outFile.writeAsBytes(bytes, flush: true);
       } on FileSystemException {
-        if (outFile.existsSync()) return outFile.path;
+        if (await outFile.exists()) return outFile.path;
         rethrow;
       }
       return outFile.path;
@@ -199,12 +239,14 @@ class WindowsCorePaths {
     }
   }
 
-  static String? _which(String name) {
+  static Future<String?> _which(String name) async {
     final pathEnv = Platform.environment['PATH'];
     if (pathEnv == null) return null;
     for (final dir in pathEnv.split(';')) {
-      final candidate = p.join(dir.trim(), name);
-      if (File(candidate).existsSync()) return candidate;
+      final trimmed = dir.trim();
+      if (trimmed.isEmpty) continue;
+      final candidate = p.join(trimmed, name);
+      if (await File(candidate).exists()) return candidate;
     }
     return null;
   }
