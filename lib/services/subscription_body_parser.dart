@@ -94,7 +94,8 @@ abstract final class SubscriptionBodyParser {
     if (body.startsWith('[') || body.startsWith('{')) {
       final xray = CustomXrayConfig.extractConfigs(
         body,
-      ).where(_isUsableCustomConfig).toList();
+        where: _isUsableParsedXray,
+      );
       if (xray.isNotEmpty) return xray;
       final singbox = SingboxOutbounds.translate(
         body,
@@ -132,8 +133,23 @@ abstract final class SubscriptionBodyParser {
     return links.where((c) => !_isMetadataConfig(c)).toList();
   }
 
+  static bool _isBase64Whitespace(int c) =>
+      c == 0x20 ||
+      (c >= 0x09 && c <= 0x0d) ||
+      c == 0x85 ||
+      c == 0xa0 ||
+      c == 0x1680 ||
+      (c >= 0x2000 && c <= 0x200a) ||
+      c == 0x2028 ||
+      c == 0x2029 ||
+      c == 0x202f ||
+      c == 0x205f ||
+      c == 0x3000 ||
+      c == 0xfeff;
+
   static bool _isBase64Text(String text) {
-    for (final c in text.codeUnits) {
+    for (var i = 0; i < text.length; i++) {
+      final c = text.codeUnitAt(i);
       final ok =
           (c >= 0x41 && c <= 0x5a) ||
           (c >= 0x61 && c <= 0x7a) ||
@@ -143,18 +159,23 @@ abstract final class SubscriptionBodyParser {
           c == 0x3d ||
           c == 0x2d ||
           c == 0x5f ||
-          c == 0x0a ||
-          c == 0x0d ||
-          c == 0x20;
+          _isBase64Whitespace(c);
       if (!ok) return false;
     }
-    return true;
+    return text.isNotEmpty;
   }
 
   static List<String> _extractCustomConfigs(String content) {
-    final whole = CustomXrayConfig.extractConfigs(content);
-    if (whole.isNotEmpty) {
-      return whole.where(_isUsableCustomConfig).toList();
+    var sawWhole = false;
+    final whole = CustomXrayConfig.extractConfigs(
+      content,
+      where: (c) {
+        sawWhole = true;
+        return _isUsableParsedXray(c);
+      },
+    );
+    if (sawWhole) {
+      return whole;
     }
 
     final out = <String>[];
@@ -162,35 +183,31 @@ abstract final class SubscriptionBodyParser {
       final line = raw.trim();
       if (line.isEmpty || _isValidConfig(line)) continue;
       if (CustomXrayConfig.looksLikeJson(line)) {
-        out.addAll(CustomXrayConfig.extractConfigs(line));
+        out.addAll(
+          CustomXrayConfig.extractConfigs(line, where: _isUsableParsedXray),
+        );
         continue;
       }
       if (line.length < 40 || !_base64Line.hasMatch(line)) continue;
       final decoded = tryDecodeBase64Flexible(line);
       if (decoded == null) continue;
-      out.addAll(CustomXrayConfig.extractConfigs(decoded));
+      out.addAll(
+        CustomXrayConfig.extractConfigs(decoded, where: _isUsableParsedXray),
+      );
     }
-    return out.where(_isUsableCustomConfig).toList();
+    return out;
   }
 
-  static List<String> _extractClashConfigs(String content) {
-    final whole = CustomClashConfig.extractConfigs(content);
-    return whole.where(_isUsableClashConfig).toList();
-  }
+  static List<String> _extractClashConfigs(String content) =>
+      CustomClashConfig.extractConfigs(content, where: _isUsableParsedClash);
 
   // профиль на proxy-providers без адресов, узлы ядро скачает само
-  static bool _isUsableClashConfig(String config) {
-    final clash = CustomClashConfig.tryParse(config);
-    if (clash == null) return false;
-    return clash.address.isNotEmpty || clash.usesProviders;
-  }
+  static bool _isUsableParsedClash(CustomClashConfig clash) =>
+      clash.address.isNotEmpty || clash.usesProviders;
 
   // без адреса сервера перед нами заглушка панели (истёкшая подписка, непривязанный HWID)
-  static bool _isUsableCustomConfig(String config) {
-    if (_isMetadataConfig(config)) return false;
-    final custom = CustomXrayConfig.tryParse(config);
-    return custom != null && custom.address.isNotEmpty;
-  }
+  static bool _isUsableParsedXray(CustomXrayConfig custom) =>
+      custom.address.isNotEmpty && !_isMetadataRemark(custom.remarks);
 
   static final _base64Line = RegExp(r'^[A-Za-z0-9+/_=-]+$');
 
@@ -254,6 +271,7 @@ abstract final class SubscriptionBodyParser {
   }
 
   static String? tryDecodeBase64Flexible(String input) {
+    if (!_isBase64Text(input)) return null;
     final compact = input
         .replaceAll(RegExp(r'\s+'), '')
         .replaceAll('-', '+')
@@ -1410,6 +1428,10 @@ abstract final class SubscriptionBodyParser {
     }
 
     final name = _extractConfigName(raw);
+    return _isMetadataRemark(name);
+  }
+
+  static bool _isMetadataRemark(String? name) {
     if (name == null || name.isEmpty) return false;
     final n = name.toLowerCase();
 
@@ -1571,10 +1593,9 @@ abstract final class SubscriptionBodyParser {
     }
 
     for (final candidate in candidates) {
-      for (final line in LineSplitter.split(
-        candidate,
-      ).map((e) => e.trim()).where((e) => e.isNotEmpty)) {
-        if (!_isValidConfig(line)) continue;
+      for (final rawLine in LineSplitter.split(candidate)) {
+        final line = rawLine.trim();
+        if (line.isEmpty || !_isValidConfig(line)) continue;
         final name = _extractConfigName(line);
         if (name != null && name.isNotEmpty) remarks.add(name);
       }

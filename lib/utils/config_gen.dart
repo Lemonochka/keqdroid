@@ -357,7 +357,7 @@ class ConfigGeneratorV2 {
     final parsedCustom = chain == null
         ? CustomXrayConfig.tryParse(trimmed)
         : null;
-    final custom = settings.ignoreProviderRules
+    final custom = pingSocksPort == null && settings.ignoreProviderRules
         ? parsedCustom?.withoutProviderRules()
         : parsedCustom;
     final Map<String, dynamic> config;
@@ -380,7 +380,7 @@ class ConfigGeneratorV2 {
       config = _buildCustomConfig(
         custom,
         settings,
-        providerExit: settings.ignoreProviderRules
+        providerExit: pingSocksPort == null && settings.ignoreProviderRules
             ? parsedCustom?.providerExit
             : null,
         pingExitTag:

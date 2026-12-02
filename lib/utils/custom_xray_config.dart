@@ -75,7 +75,10 @@ class CustomXrayConfig {
   static bool _isXrayOutbound(Map<String, dynamic> outbound) =>
       outbound.containsKey('protocol') && !outbound.containsKey('type');
 
-  static List<String> extractConfigs(String raw) {
+  static List<String> extractConfigs(
+    String raw, {
+    bool Function(CustomXrayConfig)? where,
+  }) {
     final text = raw.trim();
     if (text.isEmpty) return const [];
     Object? decoded;
@@ -90,14 +93,17 @@ class CustomXrayConfig {
     }
     if (decoded is Map) {
       final config = _fromMap(_asStringMap(decoded));
-      return config == null ? const [] : [config.encode()];
+      if (config == null || (where != null && !where(config))) return const [];
+      return [config.encode()];
     }
     if (decoded is List) {
       final out = <String>[];
       for (final item in decoded) {
         if (item is! Map) continue;
         final config = _fromMap(_asStringMap(item));
-        if (config != null) out.add(config.encode());
+        if (config != null && (where == null || where(config))) {
+          out.add(config.encode());
+        }
       }
       return out;
     }
@@ -319,7 +325,9 @@ class CustomXrayConfig {
   // в пинге burstObservatory ещё не успел опросить узлы и leastLoad сваливается на мёртвый fallbackTag;
   // разбираем selector и штрафы costs сами (weight.go), чтобы мерить живые выходы в порядке приоритета
   List<String> pingExitTags({int maxCandidates = 6}) {
-    final outbounds = _outboundsOf(_deepCopy(json));
+    final outbounds = [
+      for (final o in _outboundsOf(json)) Map<String, dynamic>.of(o),
+    ];
     _ensurePrimaryTag(outbounds);
     final nonLocalTags = <String>[];
     final localTags = <String>{};
@@ -781,7 +789,7 @@ class CustomXrayConfig {
     String domainStrategy = 'UseIPv4',
   }) {
     final outbounds = [
-      for (final o in _outboundsOf(_deepCopy(json)))
+      for (final o in _outboundsOf(json))
         (() {
           final cleaned = _withoutReverse(o);
           _ensureOutboundDomainStrategy(cleaned, domainStrategy);

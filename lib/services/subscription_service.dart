@@ -10,7 +10,7 @@ import '../platform/windows_cert_trust.dart';
 import '../utils/doh_lookup.dart';
 import '../utils/local_vpn_proxy.dart';
 import '../utils/off_ui_isolate.dart';
-import 'package:flutter/foundation.dart' show compute, visibleForTesting;
+import 'package:flutter/foundation.dart' show visibleForTesting;
 import 'package:flutter/services.dart';
 import 'package:package_info_plus/package_info_plus.dart';
 import 'package:uuid/uuid.dart';
@@ -157,6 +157,16 @@ class SubscriptionFetchResult {
   });
 }
 
+typedef _ParsedSubscriptionPayload = ({
+  List<String> configs,
+  String? skippedSummary,
+  ({int? usedBytes, int? totalBytes, DateTime? expiresAt})? meta,
+  SubscriptionProfileHeaders profile,
+  ProviderRouting? bodyRouting,
+  String? clashTemplate,
+  String? templateError,
+});
+
 class UpdateResult {
   final bool success;
   final int serverCount;
@@ -209,6 +219,7 @@ class _BoundedSubscriptionAdapter implements HttpClientAdapter {
 class SubscriptionService {
   final StorageService _storage;
   final Dio _dio;
+  final bool _ownsDio;
 
   final LocalProxyPortResolver? _localProxyPort;
   final HttpClient Function() _httpClientFactory;
@@ -245,7 +256,8 @@ class SubscriptionService {
     Dio? dio,
     LocalProxyPortResolver? localProxyPort,
     HttpClient Function()? httpClientFactory,
-  }) : _localProxyPort = localProxyPort,
+  }) : _ownsDio = dio == null,
+       _localProxyPort = localProxyPort,
        _httpClientFactory = httpClientFactory ?? HttpClient.new,
        _usesRealNetwork = dio == null && httpClientFactory == null,
        _dio =
@@ -258,6 +270,10 @@ class SubscriptionService {
     if (adapter is! _BoundedSubscriptionAdapter) {
       _dio.httpClientAdapter = _BoundedSubscriptionAdapter(adapter);
     }
+  }
+
+  void close() {
+    if (_ownsDio) _dio.close(force: true);
   }
 
   static const _redirectCodes = {301, 302, 303, 307, 308};
@@ -919,55 +935,69 @@ class SubscriptionService {
         usedUserAgent = initialUa;
       }
 
-      List<String> configs;
+      final needMeta =
+          usedBytes == null || totalBytes == null || expiresAt == null;
+      final _ParsedSubscriptionPayload payload;
       if (looksLikeHtml) {
-        configs =
+        var htmlConfigs =
             SubscriptionBodyParser.extractConfigsFromHtml(effectiveBody) ??
             const [];
-        if (configs.isEmpty) {
-          configs = await _crawlHtmlForSubscriptionConfigs(
+        if (htmlConfigs.isEmpty) {
+          htmlConfigs = await _crawlHtmlForSubscriptionConfigs(
             html: effectiveBody,
             pageUrl: url,
             cancelToken: cancelToken,
           );
         }
-        if (configs.isEmpty) {
+        if (htmlConfigs.isEmpty) {
           throw SubscriptionFetchException(
             'Server returned an HTML page and no subscription payload was found in it. '
             'Use a direct subscription URL (base64/plain URI list).',
             url: url,
           );
         }
+        payload = await _enrichHtmlPayloadOffThread(
+          effectiveBody,
+          configs: htmlConfigs,
+          headerProfile: profile,
+          needMeta: needMeta,
+        );
       } else {
-        configs = await _parseBodyOffThread(effectiveBody);
-      }
-      final summary = SubscriptionBodyParser.skippedNodesSummary(
-        CustomClashConfig.looksLikeClash(effectiveBody)
-            ? SubscriptionBodyParser.unsupportedClashNodes(effectiveBody)
-            : SingboxOutbounds.translate(effectiveBody).skipped,
-      );
-      if (summary != null) {
-        AppLogger.instance.warn(
-          'Subscription: skipped nodes this client cannot run: $summary',
+        payload = await _parsePayloadOffThread(
+          effectiveBody,
+          headerProfile: profile,
+          needMeta: needMeta,
+          includeSkippedSummary: true,
         );
       }
-
-      if (usedBytes == null || totalBytes == null || expiresAt == null) {
-        final meta = SubscriptionBodyParser.extractMetaFromBody(effectiveBody);
+      if (payload.skippedSummary != null) {
+        AppLogger.instance.warn(
+          'Subscription: skipped nodes this client cannot run: ${payload.skippedSummary}',
+        );
+      }
+      if (payload.templateError != null) {
+        AppLogger.instance.warn(
+          'Clash template not parsed: ${payload.templateError}',
+        );
+      }
+      final meta = payload.meta;
+      if (meta != null) {
         usedBytes ??= meta.usedBytes;
         totalBytes ??= meta.totalBytes;
         expiresAt ??= meta.expiresAt;
       }
 
       return SubscriptionFetchResult(
-        configs: configs,
+        configs: payload.configs,
         usedBytes: usedBytes,
         totalBytes: totalBytes,
         expiresAt: expiresAt,
         usedUserAgent: usedUserAgent,
-        profile: profile.withBody(effectiveBody),
-        routing: _routingOf(response.headers, effectiveBody),
-        clashTemplate: await _templateOffThread(effectiveBody),
+        profile: payload.profile,
+        routing:
+            payload.bodyRouting ??
+            providerRoutingFromHeaders((name) => response.headers.value(name)),
+        clashTemplate: payload.clashTemplate,
       );
     } on DioException catch (e) {
       // бывает не-200 (502), а в теле уже валидный payload
@@ -1060,20 +1090,32 @@ class SubscriptionService {
     }
 
     try {
-      final configs = await _parseBodyOffThread(body);
-      if (configs.isEmpty) {
+      final headerMeta = _parseUserInfoHeader(response.headers);
+      final payload = await _parsePayloadOffThread(
+        body,
+        headerProfile: _parseProfileHeaders(response.headers),
+        needMeta: false,
+        includeSkippedSummary: false,
+      );
+      if (payload.configs.isEmpty) {
         return null;
       }
-      final headerMeta = _parseUserInfoHeader(response.headers);
+      if (payload.templateError != null) {
+        AppLogger.instance.warn(
+          'Clash template not parsed: ${payload.templateError}',
+        );
+      }
       return SubscriptionFetchResult(
-        configs: configs,
+        configs: payload.configs,
         usedBytes: headerMeta.usedBytes,
         totalBytes: headerMeta.totalBytes,
         expiresAt: headerMeta.expiresAt,
         usedUserAgent: null,
-        profile: _parseProfileHeaders(response.headers).withBody(body),
-        routing: _routingOf(response.headers, body),
-        clashTemplate: await _templateOffThread(body),
+        profile: payload.profile,
+        routing:
+            payload.bodyRouting ??
+            providerRoutingFromHeaders((name) => response.headers.value(name)),
+        clashTemplate: payload.clashTemplate,
       );
     } on Object {
       return null;
@@ -1102,27 +1144,42 @@ class SubscriptionService {
     final body = response.data ?? '';
     _throwIfBodyTooLarge(body, url: url);
 
-    List<String> configs;
+    final headerMeta = _parseUserInfoHeader(response.headers);
+    final needMeta =
+        headerMeta.usedBytes == null ||
+        headerMeta.totalBytes == null ||
+        headerMeta.expiresAt == null;
+    final _ParsedSubscriptionPayload payload;
     try {
-      configs = await _parseBodyOffThread(body);
+      payload = await _parsePayloadOffThread(
+        body,
+        headerProfile: _parseProfileHeaders(response.headers),
+        needMeta: needMeta,
+        includeSkippedSummary: false,
+      );
     } on FormatException {
       return null;
     }
-    if (configs.isEmpty) {
+    if (payload.configs.isEmpty) {
       return null;
     }
-
-    final headerMeta = _parseUserInfoHeader(response.headers);
-    final bodyMeta = SubscriptionBodyParser.extractMetaFromBody(body);
+    if (payload.templateError != null) {
+      AppLogger.instance.warn(
+        'Clash template not parsed: ${payload.templateError}',
+      );
+    }
+    final bodyMeta = payload.meta;
     return SubscriptionFetchResult(
-      configs: configs,
-      usedBytes: headerMeta.usedBytes ?? bodyMeta.usedBytes,
-      totalBytes: headerMeta.totalBytes ?? bodyMeta.totalBytes,
-      expiresAt: headerMeta.expiresAt ?? bodyMeta.expiresAt,
+      configs: payload.configs,
+      usedBytes: headerMeta.usedBytes ?? bodyMeta?.usedBytes,
+      totalBytes: headerMeta.totalBytes ?? bodyMeta?.totalBytes,
+      expiresAt: headerMeta.expiresAt ?? bodyMeta?.expiresAt,
       usedUserAgent: response.requestOptions.headers['User-Agent'] as String?,
-      profile: _parseProfileHeaders(response.headers).withBody(body),
-      routing: _routingOf(response.headers, body),
-      clashTemplate: await _templateOffThread(body),
+      profile: payload.profile,
+      routing:
+          payload.bodyRouting ??
+          providerRoutingFromHeaders((name) => response.headers.value(name)),
+      clashTemplate: payload.clashTemplate,
     );
   }
 
@@ -1224,37 +1281,68 @@ class SubscriptionService {
           continue;
         }
 
-        List<String> configs;
+        final headerMeta = _parseUserInfoHeader(dioLikeHeaders);
+        final needMeta =
+            headerMeta.usedBytes == null ||
+            headerMeta.totalBytes == null ||
+            headerMeta.expiresAt == null;
+        final headerProfile = _parseProfileHeaders(dioLikeHeaders);
+        _ParsedSubscriptionPayload? payload;
         if (looksLikeHtml) {
-          configs =
+          var htmlConfigs =
               SubscriptionBodyParser.extractConfigsFromHtml(body) ?? const [];
-          if (configs.isEmpty) {
-            configs = await _crawlHtmlForSubscriptionConfigs(
+          if (htmlConfigs.isEmpty) {
+            htmlConfigs = await _crawlHtmlForSubscriptionConfigs(
               html: body,
               pageUrl: candidate,
             );
           }
+          if (htmlConfigs.isNotEmpty) {
+            payload = await _enrichHtmlPayloadOffThread(
+              body,
+              configs: htmlConfigs,
+              headerProfile: headerProfile,
+              needMeta: needMeta,
+            );
+          }
         } else {
           try {
-            configs = await _parseBodyOffThread(body);
+            payload = await _parsePayloadOffThread(
+              body,
+              headerProfile: headerProfile,
+              needMeta: needMeta,
+              includeSkippedSummary: false,
+            );
           } on FormatException {
-            configs =
+            final htmlConfigs =
                 SubscriptionBodyParser.extractConfigsFromHtml(body) ?? const [];
-            if (configs.isEmpty) rethrow;
+            if (htmlConfigs.isEmpty) rethrow;
+            payload = await _enrichHtmlPayloadOffThread(
+              body,
+              configs: htmlConfigs,
+              headerProfile: headerProfile,
+              needMeta: needMeta,
+            );
           }
         }
-        if (configs.isEmpty) continue;
-        final headerMeta = _parseUserInfoHeader(dioLikeHeaders);
-        final bodyMeta = SubscriptionBodyParser.extractMetaFromBody(body);
+        if (payload == null || payload.configs.isEmpty) continue;
+        if (payload.templateError != null) {
+          AppLogger.instance.warn(
+            'Clash template not parsed: ${payload.templateError}',
+          );
+        }
+        final bodyMeta = payload.meta;
         return SubscriptionFetchResult(
-          configs: configs,
-          usedBytes: headerMeta.usedBytes ?? bodyMeta.usedBytes,
-          totalBytes: headerMeta.totalBytes ?? bodyMeta.totalBytes,
-          expiresAt: headerMeta.expiresAt ?? bodyMeta.expiresAt,
+          configs: payload.configs,
+          usedBytes: headerMeta.usedBytes ?? bodyMeta?.usedBytes,
+          totalBytes: headerMeta.totalBytes ?? bodyMeta?.totalBytes,
+          expiresAt: headerMeta.expiresAt ?? bodyMeta?.expiresAt,
           usedUserAgent: null,
-          profile: _parseProfileHeaders(dioLikeHeaders).withBody(body),
-          routing: _routingOf(dioLikeHeaders, body),
-          clashTemplate: await _templateOffThread(body),
+          profile: payload.profile,
+          routing:
+              payload.bodyRouting ??
+              providerRoutingFromHeaders((name) => dioLikeHeaders.value(name)),
+          clashTemplate: payload.clashTemplate,
         );
       } on _ResponseTooLargeException {
         rethrow;
@@ -1553,11 +1641,6 @@ class SubscriptionService {
     Headers headers,
   ) => _parseProfileHeaders(headers);
 
-  // в теле сильнее, чем в заголовке, как у остальных метаданных Happ
-  static ProviderRouting? _routingOf(Headers headers, String body) =>
-      providerRoutingInBody(body) ??
-      providerRoutingFromHeaders((name) => headers.value(name));
-
   static SubscriptionProfileHeaders _parseProfileHeaders(Headers headers) {
     String? pick(List<String> names) {
       for (final n in names) {
@@ -1821,8 +1904,17 @@ class SubscriptionService {
     input,
   ) {
     final oldServers = input.oldServers;
+    final stableKeys = <String, String>{};
+    String stableKeyOf(String raw) =>
+        stableKeys.putIfAbsent(raw, () => _stableKey(raw));
+    final probes = <String, ServerItem>{
+      for (final s in oldServers) s.config: s,
+    };
+    ServerItem probeOf(String raw) =>
+        probes.putIfAbsent(raw, () => ServerItem.fromRaw(raw));
+
     final oldByStableKey = <String, ServerItem>{
-      for (final s in oldServers) _stableKey(s.config): s,
+      for (final s in oldServers) stableKeyOf(s.config): s,
     };
 
     // точный дубль давал два сервера с одним id и duplicate ValueKey в списке;
@@ -1835,14 +1927,19 @@ class SubscriptionService {
       for (final s in oldServers)
         if (s.isPinned || s.customName != null || s.autoSkip) s.config,
     };
-    final sifted = siftProtocols(
-      withoutNameCopies(
-        input.rawConfigs,
-        rank: (c) => c == activeConfig ? 2 : (marked.contains(c) ? 1 : 0),
-      ),
-      input.excludedProtocols,
+    final deduped = withoutNameCopies(
+      input.rawConfigs,
+      rank: (c) => c == activeConfig ? 2 : (marked.contains(c) ? 1 : 0),
     );
-    final uniqueConfigs = sifted.kept;
+    final counts = <String, int>{};
+    final kept = <String>[];
+    for (final config in deduped) {
+      final key = protocolFilterKey(probeOf(config).protocol);
+      counts[key] = (counts[key] ?? 0) + 1;
+      if (!input.excludedProtocols.contains(key)) kept.add(config);
+    }
+    // провайдер прислал одни выключенные: пустая подписка хуже, чем лишние серверы
+    final uniqueConfigs = kept.isEmpty ? deduped : kept;
 
     final oldByExactConfig = <String, List<ServerItem>>{};
     for (final s in oldServers) {
@@ -1859,7 +1956,7 @@ class SubscriptionService {
         }
       }
 
-      final key = _stableKey(config);
+      final key = stableKeyOf(config);
       final stableMatch = oldByStableKey[key];
       if (stableMatch != null && usedOldIds.add(stableMatch.id)) {
         // правленный руками конфиг не затираем, пока сервер тот же
@@ -1873,7 +1970,7 @@ class SubscriptionService {
     // провайдер сменил адрес, uuid или первый выход json-сервера: узнаём по имени и протоколу,
     // иначе сервер приходил новым, без пинга и выбранным сервером переставал быть
     String nameKey(String config) {
-      final probe = ServerItem.fromRaw(config);
+      final probe = probeOf(config);
       return '${probe.protocol}|${probe.derivedName}';
     }
 
@@ -1919,25 +2016,135 @@ class SubscriptionService {
 
     return (
       servers: servers,
-      protocolCounts: sifted.counts,
+      protocolCounts: counts,
       activeConfig: activeConfig,
     );
   }
 
   static Future<List<String>> _parseBodyOffThread(String content) =>
-      compute(SubscriptionBodyParser.parseBody, content);
+      OffUiIsolate.run(
+        SubscriptionBodyParser.parseBody,
+        content,
+        debugName: 'parseSubscriptionBody',
+      );
 
-  static String? _encodeTemplate(String body) =>
-      ClashTemplate.fromBody(body)?.encode();
+  static Future<_ParsedSubscriptionPayload> _parsePayloadOffThread(
+    String body, {
+    required SubscriptionProfileHeaders headerProfile,
+    required bool needMeta,
+    required bool includeSkippedSummary,
+  }) => OffUiIsolate.run(
+    _parsePayloadSync,
+    (
+      body: body,
+      headerProfile: headerProfile,
+      needMeta: needMeta,
+      includeSkippedSummary: includeSkippedSummary,
+    ),
+    debugName: 'parseSubscriptionPayload',
+  );
 
-  static Future<String?> _templateOffThread(String body) async {
-    if (!CustomClashConfig.looksLikeClash(body)) return null;
-    try {
-      return await compute(_encodeTemplate, body);
-    } catch (e) {
-      AppLogger.instance.warn('Clash template not parsed: $e');
-      return null;
+  static Future<_ParsedSubscriptionPayload> _enrichHtmlPayloadOffThread(
+    String body, {
+    required List<String> configs,
+    required SubscriptionProfileHeaders headerProfile,
+    required bool needMeta,
+  }) => OffUiIsolate.run(
+    _enrichHtmlPayloadSync,
+    (
+      body: body,
+      configs: configs,
+      headerProfile: headerProfile,
+      needMeta: needMeta,
+    ),
+    debugName: 'enrichSubscriptionHtmlPayload',
+  );
+
+  // один проход вне UI-изолята: иначе многомегабайтный YAML/JSON разбирался трижды в разных изолятах и на главном потоке
+  static _ParsedSubscriptionPayload _parsePayloadSync(
+    ({
+      String body,
+      SubscriptionProfileHeaders headerProfile,
+      bool needMeta,
+      bool includeSkippedSummary,
+    })
+    input,
+  ) {
+    final body = input.body;
+    final configs = SubscriptionBodyParser.parseBody(body);
+    final isClash = CustomClashConfig.looksLikeClash(body);
+    String? skippedSummary;
+    if (input.includeSkippedSummary) {
+      final isXrayCustom =
+          body.trimLeft().startsWith('{') &&
+          configs.isNotEmpty &&
+          CustomXrayConfig.tryParse(configs.first) != null;
+      skippedSummary = SubscriptionBodyParser.skippedNodesSummary(
+        isClash
+            ? SubscriptionBodyParser.unsupportedClashNodes(body)
+            : (isXrayCustom
+                  ? const <String, int>{}
+                  : SingboxOutbounds.translate(body).skipped),
+      );
     }
+    String? clashTemplate;
+    String? templateError;
+    if (isClash) {
+      try {
+        clashTemplate = ClashTemplate.fromBody(body)?.encode();
+      } catch (e) {
+        templateError = e.toString();
+      }
+    }
+    return (
+      configs: configs,
+      skippedSummary: skippedSummary,
+      meta: input.needMeta
+          ? SubscriptionBodyParser.extractMetaFromBody(body)
+          : null,
+      profile: input.headerProfile.withBody(body),
+      bodyRouting: providerRoutingInBody(body),
+      clashTemplate: clashTemplate,
+      templateError: templateError,
+    );
+  }
+
+  static _ParsedSubscriptionPayload _enrichHtmlPayloadSync(
+    ({
+      String body,
+      List<String> configs,
+      SubscriptionProfileHeaders headerProfile,
+      bool needMeta,
+    })
+    input,
+  ) {
+    final body = input.body;
+    final isClash = CustomClashConfig.looksLikeClash(body);
+    final skippedSummary = SubscriptionBodyParser.skippedNodesSummary(
+      isClash
+          ? SubscriptionBodyParser.unsupportedClashNodes(body)
+          : SingboxOutbounds.translate(body).skipped,
+    );
+    String? clashTemplate;
+    String? templateError;
+    if (isClash) {
+      try {
+        clashTemplate = ClashTemplate.fromBody(body)?.encode();
+      } catch (e) {
+        templateError = e.toString();
+      }
+    }
+    return (
+      configs: input.configs,
+      skippedSummary: skippedSummary,
+      meta: input.needMeta
+          ? SubscriptionBodyParser.extractMetaFromBody(body)
+          : null,
+      profile: input.headerProfile.withBody(body),
+      bodyRouting: providerRoutingInBody(body),
+      clashTemplate: clashTemplate,
+      templateError: templateError,
+    );
   }
 
   Future<List<String>> _crawlHtmlForSubscriptionConfigs({

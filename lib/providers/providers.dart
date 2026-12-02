@@ -164,10 +164,12 @@ int? _activeLocalHttpProxyPort(Ref ref, StorageService storage) {
 final subscriptionServiceProvider = Provider<SubscriptionService>((ref) {
   final storage = ref.read(storageProvider);
   // пакет приложения исключён из TUN, без локального прокси обновление идёт мимо VPN
-  return SubscriptionService(
+  final service = SubscriptionService(
     storage,
     localProxyPort: () => _activeLocalHttpProxyPort(ref, storage),
   );
+  ref.onDispose(service.close);
+  return service;
 });
 
 // Спрашиваем раз на подключение и смену сервера, выход меняется только с ними. Неответ повторяем: новый изолят

@@ -1,5 +1,4 @@
 import 'dart:io';
-import 'dart:isolate';
 import 'dart:typed_data';
 
 import '../models/connection_entry.dart';
@@ -8,6 +7,7 @@ import '../services/xray_access_log_parser.dart';
 import 'app_routes.dart';
 import 'geo_asset_index.dart';
 import 'geo_dat_reader.dart';
+import 'off_ui_isolate.dart';
 import 'process_name_utils.dart';
 import 'routing_entry.dart';
 import 'routing_presets.dart';
@@ -422,30 +422,51 @@ Future<ConnectionInsight> inspectConnection({
   Map<String, bool?> appMatch = const {},
 }) =>
     // коды читаются из базы целиком, поэтому в отдельном изоляте и без кэша в памяти приложения
-    Isolate.run(() async {
-      final codes = geoCodesIn([
-        for (final preset in RoutingPresets.all) ...preset.values,
-        for (final route in routes)
-          if (route.enabled) ...routingEntries(routeEntriesText(route)),
-      ]);
-      final GeoLookup geo = geoDir == null
-          ? const _NoGeo()
-          : await PreloadedGeoLookup.load(
-              geoDir,
-              siteCodes: codes.sites,
-              ipCodes: codes.ips,
-            );
-      return ConnectionInsight(
-        route: explainRoute(
-          entry: entry,
-          routes: routes,
-          ruleInfoAvailable: ruleInfoAvailable,
-          geo: geo,
-          appMatch: appMatch,
-        ),
-        lists: presetMatches(ConnectionTarget.of(entry), geo),
-      );
-    });
+    OffUiIsolate.run(
+      _inspectConnectionSync,
+      (
+        entry: entry,
+        routes: routes,
+        ruleInfoAvailable: ruleInfoAvailable,
+        geoDir: geoDir,
+        appMatch: appMatch,
+      ),
+      debugName: 'inspectConnection',
+    );
+
+Future<ConnectionInsight> _inspectConnectionSync(
+  ({
+    ConnectionEntry entry,
+    List<TrafficRoute> routes,
+    bool ruleInfoAvailable,
+    String? geoDir,
+    Map<String, bool?> appMatch,
+  })
+  input,
+) async {
+  final codes = geoCodesIn([
+    for (final preset in RoutingPresets.all) ...preset.values,
+    for (final route in input.routes)
+      if (route.enabled) ...routingEntries(routeEntriesText(route)),
+  ]);
+  final GeoLookup geo = input.geoDir == null
+      ? const _NoGeo()
+      : await PreloadedGeoLookup.load(
+          input.geoDir!,
+          siteCodes: codes.sites,
+          ipCodes: codes.ips,
+        );
+  return ConnectionInsight(
+    route: explainRoute(
+      entry: input.entry,
+      routes: input.routes,
+      ruleInfoAvailable: input.ruleInfoAvailable,
+      geo: geo,
+      appMatch: input.appMatch,
+    ),
+    lists: presetMatches(ConnectionTarget.of(input.entry), geo),
+  );
+}
 
 class _NoGeo implements GeoLookup {
   const _NoGeo();

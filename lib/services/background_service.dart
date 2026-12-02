@@ -26,6 +26,7 @@ void callbackDispatcher() {
   Workmanager().executeTask((taskName, inputData) async {
     if (taskName != _kTaskName) return true;
 
+    SubscriptionService? service;
     try {
       // в фоновом изоляте без этого StorageService.init() падает с MissingPluginException
       WidgetsFlutterBinding.ensureInitialized();
@@ -42,7 +43,7 @@ void callbackDispatcher() {
       // без пароля инбаунда каждое фоновое обновление при включённом VPN упиралось в 407
       final creds = storage.getActiveLocalHttpCredentials();
       Socks5Credentials().init(creds.username, creds.password);
-      final service = SubscriptionService(storage, localProxyPort: proxyPort);
+      service = SubscriptionService(storage, localProxyPort: proxyPort);
 
       final due = await service.getDueForUpdate(
         defaultInterval: const Duration(hours: 1),
@@ -90,6 +91,8 @@ void callbackDispatcher() {
       await AppLogger.instance.flush();
       // false: workmanager повторит с нарастающей паузой
       return false;
+    } finally {
+      service?.close();
     }
   });
 }

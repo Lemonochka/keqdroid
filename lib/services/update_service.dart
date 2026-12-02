@@ -210,19 +210,23 @@ class UpdateService {
     required int httpPort,
   }) async {
     final dio = _buildDio(viaLocalProxy: viaLocalProxy, httpPort: httpPort);
-    final currentVersion = await _getCurrentVersion();
-    final linuxKind = Platform.isLinux ? await LinuxInstall.detect() : null;
-    final windowsInstalled = await WindowsInstall.isInstalledCopy();
-    final releases = await fetchReleases(dio);
-    if (releases.isEmpty) {
-      throw StateError('Could not fetch releases from GitHub');
+    try {
+      final currentVersion = await _getCurrentVersion();
+      final linuxKind = Platform.isLinux ? await LinuxInstall.detect() : null;
+      final windowsInstalled = await WindowsInstall.isInstalledCopy();
+      final releases = await fetchReleases(dio);
+      if (releases.isEmpty) {
+        throw StateError('Could not fetch releases from GitHub');
+      }
+      return buildUpdateInfo(
+        releases,
+        currentVersion,
+        linuxKind: linuxKind,
+        windowsInstalled: windowsInstalled,
+      );
+    } finally {
+      dio.close(force: true);
     }
-    return buildUpdateInfo(
-      releases,
-      currentVersion,
-      linuxKind: linuxKind,
-      windowsInstalled: windowsInstalled,
-    );
   }
 
   @visibleForTesting
@@ -638,55 +642,61 @@ class UpdateService {
     Future<void> Function()? beforeRestart,
     Future<void> Function()? beforeInstaller,
   }) async {
-    final dio = _buildDio(viaLocalProxy: viaLocalProxy, httpPort: httpPort);
     if (info.openInBrowser) {
       await _openUrlInBrowser(info.downloadUrl);
       return false;
     }
 
-    final dir = await getTemporaryDirectory();
-    await sweepLeftovers(dir: dir);
-    final ext = extensionFromUrl(info.downloadUrl);
-    final file = File('${dir.path}/$_leftoverPrefix${info.latestVersion}$ext');
-
-    if (await file.exists()) {
-      await file.delete();
-    }
-
-    final assembled =
-        Platform.isAndroid &&
-        ext == '.apk' &&
-        await _assembleFromInstalledApk(dio, info, file, onProgress);
-    if (!assembled) {
-      await _downloadWhole(dio, info, file, onProgress);
-    }
-
-    // непроверенный файл установщику не отдаём
+    final dio = _buildDio(viaLocalProxy: viaLocalProxy, httpPort: httpPort);
+    final File file;
+    final String ext;
     try {
-      await _verifyDownloadedFile(file, info, dio);
-    } on _IntegrityError catch (e) {
+      final dir = await getTemporaryDirectory();
+      await sweepLeftovers(dir: dir);
+      ext = extensionFromUrl(info.downloadUrl);
+      file = File('${dir.path}/$_leftoverPrefix${info.latestVersion}$ext');
+
       if (await file.exists()) {
         await file.delete();
       }
-      if (!assembled) rethrow;
-      AppLogger.instance.warn(
-        'Update assembled from the installed APK failed the checksum, '
-        'downloading it whole: $e',
-      );
-      await _downloadWhole(dio, info, file, onProgress);
+
+      final assembled =
+          Platform.isAndroid &&
+          ext == '.apk' &&
+          await _assembleFromInstalledApk(dio, info, file, onProgress);
+      if (!assembled) {
+        await _downloadWhole(dio, info, file, onProgress);
+      }
+
+      // непроверенный файл установщику не отдаём
       try {
         await _verifyDownloadedFile(file, info, dio);
+      } on _IntegrityError catch (e) {
+        if (await file.exists()) {
+          await file.delete();
+        }
+        if (!assembled) rethrow;
+        AppLogger.instance.warn(
+          'Update assembled from the installed APK failed the checksum, '
+          'downloading it whole: $e',
+        );
+        await _downloadWhole(dio, info, file, onProgress);
+        try {
+          await _verifyDownloadedFile(file, info, dio);
+        } catch (_) {
+          if (await file.exists()) {
+            await file.delete();
+          }
+          rethrow;
+        }
       } catch (_) {
         if (await file.exists()) {
           await file.delete();
         }
         rethrow;
       }
-    } catch (_) {
-      if (await file.exists()) {
-        await file.delete();
-      }
-      rethrow;
+    } finally {
+      dio.close(force: true);
     }
 
     if (Platform.isWindows && ext == '.zip') {

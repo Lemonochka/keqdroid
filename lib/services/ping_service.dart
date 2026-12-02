@@ -15,6 +15,7 @@ import '../services/windows_desktop_service.dart';
 import '../tunnel/macos_tunnel_backend.dart';
 import '../tunnel/vpn_backend.dart';
 import '../tunnel/windows_tunnel_backend.dart';
+import '../utils/awg_profile.dart';
 import '../utils/config_gen.dart';
 import '../utils/custom_clash_config.dart';
 import '../utils/custom_xray_config.dart';
@@ -25,6 +26,7 @@ import '../utils/mihomo_config_gen.dart';
 import '../utils/multi_ping_config.dart';
 import '../utils/off_ui_isolate.dart';
 import '../utils/pooled.dart';
+import '../utils/proxy_chain.dart';
 import '../utils/vpn_core_support.dart';
 
 enum PingType { tcp, url, speed, icmp }
@@ -131,7 +133,7 @@ class PingService {
       );
     } finally {
       try {
-        await socket?.close();
+        socket?.destroy();
       } catch (_) {}
     }
   }
@@ -310,7 +312,7 @@ class PingService {
       );
     } finally {
       try {
-        await socket?.close();
+        socket?.destroy();
       } catch (_) {}
     }
   }
@@ -470,20 +472,34 @@ class PingService {
     final outboundInterface = await _tunBypassInterface(settings);
 
     if (multiPingSupported) {
+      final planInput = (
+        items: [
+          for (final s in servers)
+            (
+              id: s.id,
+              config: s.config,
+              viaTemplate: templateServers.contains(s.id),
+            ),
+        ],
+        settings: settings,
+        mihomoAvailable: mihomoShipsHere,
+      );
+      final planned = servers.length >= 12
+          ? await OffUiIsolate.run(
+              _planMultiPingBatchSync,
+              planInput,
+              debugName: 'planMultiPingBatch',
+            )
+          : _planMultiPingBatchSync(planInput);
       final byCore = <VpnBackend, List<ServerItem>>{};
       final singles = <ServerItem>[];
-      for (final server in servers) {
-        if (mergeableForMultiPing(server.config)) {
-          byCore
-              .putIfAbsent(
-                pingCoreFor(
-                  server.config,
-                  settings,
-                  viaTemplate: templateServers.contains(server.id),
-                ),
-                () => [],
-              )
-              .add(server);
+      final exitsById = <String, List<String?>>{};
+      for (var i = 0; i < servers.length; i++) {
+        final server = servers[i];
+        final item = planned[i];
+        exitsById[server.id] = item.exits;
+        if (item.mergeable) {
+          byCore.putIfAbsent(item.core, () => []).add(server);
         } else {
           singles.add(server);
         }
@@ -515,6 +531,7 @@ class PingService {
             outboundInterface: outboundInterface,
             onResult: onResult,
             templateServers: templateServers,
+            precomputedExits: exitsById,
           ),
         );
         for (final list in measured) {
@@ -619,6 +636,94 @@ class PingService {
     }
   }
 
+  static List<({bool mergeable, VpnBackend core, List<String?> exits})>
+  _planMultiPingBatchSync(
+    ({
+      List<({String id, String config, bool viaTemplate})> items,
+      AppSettings settings,
+      bool mihomoAvailable,
+    })
+    input,
+  ) => [
+    for (final item in input.items)
+      _planMultiPingOne(
+        item.config,
+        input.settings,
+        viaTemplate: item.viaTemplate,
+        mihomoAvailable: input.mihomoAvailable,
+      ),
+  ];
+
+  static ({bool mergeable, VpnBackend core, List<String?> exits})
+  _planMultiPingOne(
+    String serverConfig,
+    AppSettings settings, {
+    required bool viaTemplate,
+    required bool mihomoAvailable,
+  }) {
+    final trimmed = serverConfig.trim();
+    VpnBackend coreOf(String raw) {
+      if (viaTemplate) return VpnBackend.mihomo;
+      final choice = resolveVpnBackend(
+        config: raw,
+        preference: settings.vpnCore,
+        mihomoAvailable: mihomoAvailable,
+      );
+      return choice.backend == VpnBackend.mihomo
+          ? VpnBackend.mihomo
+          : VpnBackend.xray;
+    }
+
+    if (trimmed.isEmpty) {
+      return (
+        mergeable: false,
+        core: viaTemplate ? VpnBackend.mihomo : VpnBackend.xray,
+        exits: const <String?>[null],
+      );
+    }
+    if (ProxyChainConfig.looksLikeChain(trimmed) ||
+        AwgProfile.isAwgConfig(trimmed) ||
+        (!trimmed.startsWith('{') &&
+            !CustomClashConfig.looksLikeClash(trimmed)) ||
+        (!trimmed.startsWith('{') &&
+            detectServerFormat(trimmed) == ServerFormat.link)) {
+      return (
+        mergeable: detectServerFormat(trimmed) != ServerFormat.unknown,
+        core: coreOf(trimmed),
+        exits: const <String?>[null],
+      );
+    }
+    if (CustomClashConfig.looksLikeClash(trimmed)) {
+      final clash = CustomClashConfig.tryParse(trimmed);
+      if (clash != null) {
+        return (
+          mergeable: clash.routeNodes(MihomoConfigGen.proxyName) != null,
+          core: VpnBackend.mihomo,
+          exits: const <String?>[null],
+        );
+      }
+    }
+    if (CustomXrayConfig.looksLikeJson(trimmed)) {
+      final custom = CustomXrayConfig.tryParse(trimmed);
+      if (custom != null) {
+        final core = viaTemplate ? VpnBackend.mihomo : VpnBackend.xray;
+        final tags = core == VpnBackend.xray
+            ? custom.pingExitTags()
+            : const <String>[];
+        return (
+          mergeable: true,
+          core: core,
+          exits: tags.isEmpty ? const <String?>[null] : tags,
+        );
+      }
+    }
+    return (
+      mergeable: false,
+      core: coreOf(trimmed),
+      exits: const <String?>[null],
+    );
+  }
+
   static Future<List<PingResult>> _pingUrlMulti(
     List<ServerItem> servers,
     AppSettings settings, {
@@ -630,6 +735,7 @@ class PingService {
     required String? outboundInterface,
     void Function(PingResult)? onResult,
     Set<String> templateServers = const {},
+    Map<String, List<String?>>? precomputedExits,
   }) async {
     if (servers.isEmpty) return [];
     if (servers.length == 1) {
@@ -648,7 +754,8 @@ class PingService {
     }
 
     final exitsByServer = <String, List<String?>>{
-      for (final s in servers) s.id: _pingExitCandidates(core, s.config),
+      for (final s in servers)
+        s.id: precomputedExits?[s.id] ?? _pingExitCandidates(core, s.config),
     };
     final pass1 = <_MultiCandidate>[
       for (final s in servers)

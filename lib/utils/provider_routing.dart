@@ -232,7 +232,40 @@ Map<String, dynamic>? _jsonObject(String text) {
   }
 }
 
+bool _isBase64Whitespace(int c) =>
+    c == 0x20 ||
+    (c >= 0x09 && c <= 0x0d) ||
+    c == 0x85 ||
+    c == 0xa0 ||
+    c == 0x1680 ||
+    (c >= 0x2000 && c <= 0x200a) ||
+    c == 0x2028 ||
+    c == 0x2029 ||
+    c == 0x202f ||
+    c == 0x205f ||
+    c == 0x3000 ||
+    c == 0xfeff;
+
+bool _looksLikeBase64(String input) {
+  for (var i = 0; i < input.length; i++) {
+    final c = input.codeUnitAt(i);
+    final ok =
+        (c >= 0x41 && c <= 0x5a) ||
+        (c >= 0x61 && c <= 0x7a) ||
+        (c >= 0x30 && c <= 0x39) ||
+        c == 0x2b ||
+        c == 0x2f ||
+        c == 0x3d ||
+        c == 0x2d ||
+        c == 0x5f ||
+        _isBase64Whitespace(c);
+    if (!ok) return false;
+  }
+  return input.isNotEmpty;
+}
+
 String? _decodeText(String input) {
+  if (!_looksLikeBase64(input)) return null;
   final compact = input
       .replaceAll(RegExp(r'\s+'), '')
       .replaceAll('-', '+')

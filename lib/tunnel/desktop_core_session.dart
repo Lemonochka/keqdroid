@@ -168,7 +168,7 @@ mixin DesktopCoreSession {
           port,
           timeout: const Duration(milliseconds: 400),
         );
-        await s.close();
+        s.destroy();
         return true;
       } catch (_) {
         await Future<void>.delayed(const Duration(milliseconds: 300));
@@ -187,7 +187,7 @@ mixin DesktopCoreSession {
         timeout: const Duration(seconds: 5),
       );
       sw.stop();
-      await s.close();
+      s.destroy();
       return sw.elapsedMilliseconds;
     } catch (_) {
       return null;

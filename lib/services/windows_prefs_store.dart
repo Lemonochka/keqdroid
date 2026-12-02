@@ -100,6 +100,8 @@ class WindowsPrefsStore extends SharedPreferencesStorePlatform {
         final backup = _backupFile;
         final bytes = _lastEncodedBytes;
         final snapshot = _lastEncodedSnapshot;
+        _lastEncodedBytes = null;
+        _lastEncodedSnapshot = null;
         if (backup != null &&
             bytes != null &&
             snapshot != null &&
@@ -380,11 +382,17 @@ class WindowsPrefsStore extends SharedPreferencesStorePlatform {
             await file.writeAsBytes(bytes, flush: true);
             await tmp.delete().catchError((_) => tmp);
           }
-          _lastEncodedBytes = bytes;
-          _lastEncodedSnapshot = snapshot;
           if (_shouldRefreshBackup(snapshot, backup)) {
             _deferredThrottledBackup = false;
+            _lastEncodedBytes = null;
+            _lastEncodedSnapshot = null;
             await _enqueueBackupWrite(backup, bytes, snapshot);
+          } else if (_deferredThrottledBackup) {
+            _lastEncodedBytes = bytes;
+            _lastEncodedSnapshot = snapshot;
+          } else {
+            _lastEncodedBytes = null;
+            _lastEncodedSnapshot = null;
           }
           _lastOk = true;
         } catch (_) {

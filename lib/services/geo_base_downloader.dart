@@ -52,47 +52,52 @@ class GeoBaseDownloader {
       throw const GeoBaseDownloadException('geo directory is unknown');
     }
 
+    final ownsDio = client == null;
     final dio =
         client ?? buildDio(viaLocalProxy: viaLocalProxy, httpPort: httpPort);
-    final (url, sumsUrl, signatureUrl) = await _resolveUrls(dio);
-
-    // во временный файл рядом: под работающим ядром базу не подменить, а rename в каталоге атомарный
-    final target = File(p.join(dir, assetName));
-    final temp = File('${target.path}.part');
-    if (temp.existsSync()) await temp.delete();
-
     try {
-      await dio.download(
-        url,
-        temp.path,
-        onReceiveProgress: (received, total) {
-          if (total > 0) onProgress?.call(received / total);
-        },
-      );
+      final (url, sumsUrl, signatureUrl) = await _resolveUrls(dio);
 
-      final expected = await _expectedSha256(dio, sumsUrl, signatureUrl);
-      final actual = (await sha256.bind(temp.openRead()).first).toString();
-      if (expected.toLowerCase() != actual.toLowerCase()) {
-        throw GeoBaseDownloadException(
-          'checksum mismatch: expected $expected, got $actual',
+      // во временный файл рядом: под работающим ядром базу не подменить, а rename в каталоге атомарный
+      final target = File(p.join(dir, assetName));
+      final temp = File('${target.path}.part');
+      if (temp.existsSync()) await temp.delete();
+
+      try {
+        await dio.download(
+          url,
+          temp.path,
+          onReceiveProgress: (received, total) {
+            if (total > 0) onProgress?.call(received / total);
+          },
         );
-      }
 
-      final size = await temp.length();
-      await temp.rename(target.path);
-      // индекс кэшируется на процесс, без сброса правила чистятся по старому списку
-      GeoAssetService.invalidate();
-      AppLogger.instance.info(
-        'Full geoip base installed ($size bytes) from $url',
-      );
-    } catch (e) {
-      if (temp.existsSync()) {
-        try {
-          await temp.delete();
-        } catch (_) {}
+        final expected = await _expectedSha256(dio, sumsUrl, signatureUrl);
+        final actual = (await sha256.bind(temp.openRead()).first).toString();
+        if (expected.toLowerCase() != actual.toLowerCase()) {
+          throw GeoBaseDownloadException(
+            'checksum mismatch: expected $expected, got $actual',
+          );
+        }
+
+        final size = await temp.length();
+        await temp.rename(target.path);
+        // индекс кэшируется на процесс, без сброса правила чистятся по старому списку
+        GeoAssetService.invalidate();
+        AppLogger.instance.info(
+          'Full geoip base installed ($size bytes) from $url',
+        );
+      } catch (e) {
+        if (temp.existsSync()) {
+          try {
+            await temp.delete();
+          } catch (_) {}
+        }
+        if (e is GeoBaseDownloadException) rethrow;
+        throw GeoBaseDownloadException('$e');
       }
-      if (e is GeoBaseDownloadException) rethrow;
-      throw GeoBaseDownloadException('$e');
+    } finally {
+      if (ownsDio) dio.close(force: true);
     }
   }
 

@@ -999,7 +999,8 @@ class EphemeralXrayPing {
           port,
           timeout: const Duration(milliseconds: 200),
         );
-        await s.close();
+        // close без подписки на поток шлёт только FIN и оставляет eventPort с дескриптором ОС навсегда
+        s.destroy();
         return (ready: true, exitCode: null);
       } catch (_) {
         await Future<void>.delayed(delay);

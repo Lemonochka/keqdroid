@@ -206,7 +206,7 @@ class AndroidTunnelBackend implements TunnelBackend {
         timeout: const Duration(seconds: 5),
       );
       sw.stop();
-      await s.close();
+      s.destroy();
       return sw.elapsedMilliseconds;
     } catch (_) {
       AppLogger.instance.debug('TCP ping failed for $address:$port');

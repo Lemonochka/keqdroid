@@ -109,20 +109,26 @@ class CustomClashConfig {
     }
   }
 
-  static List<String> extractConfigs(String raw) {
+  static List<String> extractConfigs(
+    String raw, {
+    bool Function(CustomClashConfig)? where,
+  }) {
     final text = raw.trim();
     if (text.isEmpty) return const [];
     final decoded = _decodeRaw(text);
     if (decoded is Map<String, dynamic>) {
       final config = _fromMap(decoded);
-      return config == null ? const [] : [config.encode()];
+      if (config == null || (where != null && !where(config))) return const [];
+      return [config.encode()];
     }
     if (decoded is List) {
       final out = <String>[];
       for (final item in decoded) {
         if (item is! Map<String, dynamic>) continue;
         final config = _fromMap(item);
-        if (config != null) out.add(config.encode());
+        if (config != null && (where == null || where(config))) {
+          out.add(config.encode());
+        }
       }
       return out;
     }

@@ -5,6 +5,7 @@ import 'dart:ui' as ui show DisplayFeature;
 import 'package:dynamic_color/dynamic_color.dart';
 import 'package:flutter/foundation.dart' show defaultTargetPlatform;
 import 'package:flutter/material.dart';
+import 'package:flutter/scheduler.dart' show SchedulerBinding;
 import 'package:flutter/services.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -625,10 +626,13 @@ class _VisibilityTickerGateState extends ConsumerState<_VisibilityTickerGate> {
       PaintingBinding.instance.imageCache.clear();
       return;
     }
-    // короткое сворачивание оставляет текстуры в кэше, чтобы разворот окна не декодировал их заново
+    // короткое сворачивание оставляет текстуры в кэше, чтобы разворот окна не декодировал их заново;
+    // одиночный кадр после паузы запускает Dart_NotifyIdle в движке и отдаёт пустые страницы OldSpace в трее
     _evictTimer = Timer(const Duration(minutes: 2), () {
       _evictTimer = null;
+      if (!mounted) return;
       PaintingBinding.instance.imageCache.clear();
+      SchedulerBinding.instance.scheduleFrame();
     });
   }
 

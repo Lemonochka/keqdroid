@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:io';
 
+import 'package:flutter/scheduler.dart';
 import 'package:flutter/widgets.dart';
 
 import '../core/app_logger.dart';
@@ -40,6 +41,7 @@ class DesktopBackgroundService {
   static Future<void> runDueUpdates() async {
     if (_running) return;
     _running = true;
+    SubscriptionService? service;
     try {
       WidgetsFlutterBinding.ensureInitialized();
       final storage = await StorageService.init();
@@ -47,7 +49,7 @@ class DesktopBackgroundService {
       final proxyPort = await resolveLocalProxyForBackground(
         storage.getActiveLocalHttpPort(),
       );
-      final service = SubscriptionService(storage, localProxyPort: proxyPort);
+      service = SubscriptionService(storage, localProxyPort: proxyPort);
       final due = await service.getDueForUpdate(
         defaultInterval: const Duration(hours: 1),
       );
@@ -69,6 +71,9 @@ class DesktopBackgroundService {
       AppLogger.instance.info(
         'Desktop background subscription refresh: $ok ok, $failed failed',
       );
+      if (!Platform.environment.containsKey('FLUTTER_TEST')) {
+        SchedulerBinding.instance.scheduleFrame();
+      }
     } catch (e, st) {
       AppLogger.instance.error(
         'Desktop subscription refresh failed',
@@ -76,6 +81,7 @@ class DesktopBackgroundService {
         stackTrace: st,
       );
     } finally {
+      service?.close();
       _running = false;
     }
   }

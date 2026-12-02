@@ -2,11 +2,12 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:math' as math;
 
-import 'package:flutter/foundation.dart' show compute, visibleForTesting;
+import 'package:flutter/foundation.dart' show visibleForTesting;
 
 import '../core/connections_poll_stats.dart';
 import '../models/traffic_split.dart';
 import '../utils/mihomo_config_gen.dart';
+import '../utils/off_ui_isolate.dart';
 
 enum TrafficChannel { vpn, direct, blocked, unknown }
 
@@ -96,7 +97,11 @@ class TrafficSplitSource {
   @visibleForTesting
   static Future<ConnectionsSnapshot?> parseSnapshotAsync(String body) async {
     if (body.length < _offThreadMinChars) return parseSnapshot(body);
-    return compute(parseSnapshot, body);
+    return OffUiIsolate.run(
+      parseSnapshot,
+      body,
+      debugName: 'parseTrafficSnapshot',
+    );
   }
 
   @visibleForTesting

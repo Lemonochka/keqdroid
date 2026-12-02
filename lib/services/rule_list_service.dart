@@ -1,7 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
-import 'dart:isolate';
 import 'dart:typed_data';
 
 import 'package:crypto/crypto.dart';
@@ -13,6 +12,7 @@ import '../core/app_logger.dart';
 import '../core/exceptions.dart';
 import '../models/app_settings.dart';
 import '../utils/local_vpn_proxy.dart';
+import '../utils/off_ui_isolate.dart';
 import '../utils/rule_lists.dart';
 import 'subscription_service.dart';
 
@@ -206,7 +206,11 @@ class RuleListService {
         }
       }
       final body = bytes.takeBytes();
-      final domains = await Isolate.run(() => _parseSorted(body));
+      final domains = await OffUiIsolate.run(
+        _parseSorted,
+        body,
+        debugName: 'parseRuleList',
+      );
       if (domains.isEmpty) {
         return _saveFailure(previous, RuleListFailure.empty);
       }
@@ -255,14 +259,20 @@ class RuleListService {
     final directPaths = paths(direct);
     final proxyPaths = paths(proxy);
     final blockedPaths = paths(blocked);
-    return Isolate.run(
-      () => RuleListDomains(
-        direct: _readMerged(directPaths),
-        proxy: _readMerged(proxyPaths),
-        blocked: _readMerged(blockedPaths),
-      ),
+    return OffUiIsolate.run(
+      _readMergedDomains,
+      (direct: directPaths, proxy: proxyPaths, blocked: blockedPaths),
+      debugName: 'readRuleLists',
     );
   }
+
+  static RuleListDomains _readMergedDomains(
+    ({List<String> direct, List<String> proxy, List<String> blocked}) paths,
+  ) => RuleListDomains(
+    direct: _readMerged(paths.direct),
+    proxy: _readMerged(paths.proxy),
+    blocked: _readMerged(paths.blocked),
+  );
 
   // для маршрутов на другие серверы, у которых своих полей нет
   Future<List<String>> domainsForEntries(String entries) async {
@@ -270,7 +280,11 @@ class RuleListService {
     if (urls.isEmpty) return const [];
     final dir = (await _dir()).path;
     final paths = [for (final url in urls) p.join(dir, '${fileId(url)}.txt')];
-    return Isolate.run(() => _readMerged(paths));
+    return OffUiIsolate.run(
+      _readMerged,
+      paths,
+      debugName: 'readRouteRuleLists',
+    );
   }
 
   Future<void> prune(Set<String> keepUrls) async {
