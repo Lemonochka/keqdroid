@@ -205,7 +205,10 @@ class MihomoConfigGen {
     final proxies = buildProxies(input.trim());
     final addresses = _serverAddresses(proxies);
     final entryAddress = addresses.firstOrNull?.trim() ?? '';
-    final validSessionIp = (tun?.passesIpv6 ?? false)
+    final acceptsIpv6 =
+        (tun?.passesIpv6 ?? false) ||
+        settings.xrayCore.dnsQueryStrategy != 'UseIPv4';
+    final validSessionIp = acceptsIpv6
         ? (usableResolvedServerIp(resolvedServerIp)
               ? resolvedServerIp!.trim()
               : null)
@@ -405,13 +408,15 @@ class MihomoConfigGen {
         if (buildHosts(settings.xrayCore).isNotEmpty ||
             (clash.address.trim().isNotEmpty &&
                 InternetAddress.tryParse(clash.address.trim()) == null &&
-                ((tun?.passesIpv6 ?? false)
+                (((tun?.passesIpv6 ?? false) ||
+                        settings.xrayCore.dnsQueryStrategy != 'UseIPv4')
                     ? usableResolvedServerIp(resolvedServerIp)
                     : usableResolvedServerIpv4(resolvedServerIp))))
           'hosts': {
             if (clash.address.trim().isNotEmpty &&
                 InternetAddress.tryParse(clash.address.trim()) == null &&
-                ((tun?.passesIpv6 ?? false)
+                (((tun?.passesIpv6 ?? false) ||
+                        settings.xrayCore.dnsQueryStrategy != 'UseIPv4')
                     ? usableResolvedServerIp(resolvedServerIp)
                     : usableResolvedServerIpv4(resolvedServerIp)))
               clash.address.trim(): resolvedServerIp!.trim(),

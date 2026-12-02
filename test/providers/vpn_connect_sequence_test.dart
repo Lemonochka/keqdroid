@@ -70,7 +70,7 @@ final _server = ServerItem(
   type: ServerItemType.manual,
   config:
       'vless://00000000-0000-4000-8000-000000000000@198.51.100.10:443'
-      '?type=tcp&security=none#test',
+      '?type=tcp&security=tls#test',
 );
 
 Future<(ProviderContainer, _RecordingBackend)> _container() async {

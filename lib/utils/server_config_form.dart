@@ -115,7 +115,7 @@ class ServerConfigForm {
 
     switch (protocol) {
       case 'vless':
-        _ctrl('userInfo', uri.userInfo);
+        _ctrl('userInfo', _tryDecodeUriPart(uri.userInfo));
         _ctrl('encryption', uri.takeParam('encryption'));
         _drop['flow'] = uri.takeParam('flow');
         final security = uri.takeParam('security');
@@ -187,7 +187,7 @@ class ServerConfigForm {
       _drop['mode'] = uri.takeParam('mode');
       _ctrl('authority', uri.takeParam('authority'));
       _ctrl('ed', uri.takeParam('ed'));
-      _ctrl('extra', uri.takeParam('extra'));
+      _ctrl('extra', uri.takeParam('extra', keepPlus: true));
       _ctrl('x_padding_bytes', uri.takeParam('x_padding_bytes'));
       _paddingIntoExtra();
       _outerFromExtra();
@@ -358,7 +358,7 @@ class ServerConfigForm {
 
     switch (_protocol) {
       case 'vless':
-        uri.userInfo = _v('userInfo');
+        uri.userInfo = userInfoForUri(_v('userInfo'));
         add('encryption', _v('encryption'));
         add('flow', _drop['flow'] ?? '');
         final security = _drop['security'] ?? 'none';

@@ -1,10 +1,13 @@
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:keqdroid/models/app_settings.dart';
 import 'package:keqdroid/models/tun_settings.dart';
 import 'package:keqdroid/tunnel/app_routing_mode.dart';
+import 'package:keqdroid/tunnel/xray_desktop_config.dart';
 import 'package:keqdroid/utils/config_gen.dart';
+import 'package:keqdroid/utils/core_config_guard.dart';
 import 'package:keqdroid/utils/custom_clash_config.dart';
 import 'package:keqdroid/utils/mihomo_config_gen.dart';
 import 'package:keqdroid/utils/proxy_chain.dart';
@@ -114,6 +117,55 @@ void main() {
           sampleLinks['vless-reality-tcp']!,
           settings.copyWith(fakeIp: true),
           nativeTunInbound: true,
+        ),
+      );
+      await checkXray(
+        'elevated-desktop-tun-metrics-session',
+        CoreConfigGuard.assertSafeXrayForElevated(
+          withXrayDesktopSession(
+            ConfigGeneratorV2.generateConfig(
+              sampleLinks['vless-reality-tcp']!,
+              settings,
+              nativeTunInbound: true,
+            ),
+            metricsPort: 29191,
+          ),
+        ),
+      );
+
+      for (final dlSecurity in ['tls', 'reality', 'none']) {
+        final dlExtra = jsonEncode({
+          'headers': {'X-Uplink': '1'},
+          'downloadSettings': {
+            'address': '198.51.100.40',
+            'port': dlSecurity == 'none' ? 80 : 443,
+            'network': 'xhttp',
+            'security': dlSecurity,
+            if (dlSecurity == 'tls')
+              'tlsSettings': {'serverName': 'dl.example.com'},
+            if (dlSecurity == 'reality')
+              'realitySettings': {
+                'serverName': 'dl.example.com',
+                'publicKey': validRealityPbk,
+                'shortId': 'a1b2',
+              },
+            'xhttpSettings': {'path': '/dl'},
+          },
+        });
+        final link =
+            'vless://$uuid@198.51.100.10:443?encryption=none&security=tls&sni=up.example.com'
+            '&alpn=h3&type=xhttp&path=%2Fup&extra=${Uri.encodeComponent(dlExtra)}';
+        await checkXray(
+          'xhttp-dl-$dlSecurity',
+          ConfigGeneratorV2.generateConfig(link, settings),
+        );
+      }
+
+      await checkXray(
+        'trojan-special-pass-xhttp',
+        ConfigGeneratorV2.generateConfig(
+          'trojan://p%40ss%231%2F2%3F3@198.51.100.50:443?security=tls&sni=tr.example.com&type=xhttp&path=%2Fx#Tr',
+          settings,
         ),
       );
     },
@@ -238,6 +290,61 @@ rules:
           ),
         ),
       );
+
+      final elevatedMihomo = MihomoConfigGen.generate(
+        sampleLinks['vless-reality-tcp']!,
+        settings.copyWith(lanSharing: true),
+        socksPort: 22838,
+        httpPort: 22839,
+        tun: const MihomoTunOptions(
+          device: 'tun-keqdis',
+          stack: TunSettings.stackSystem,
+          mtu: 1500,
+          ipv6: TunSettings.ipv6Close,
+        ),
+      );
+      CoreConfigGuard.assertSafeMihomoForElevated(elevatedMihomo);
+      await checkMihomo('elevated-lan-tun-session', elevatedMihomo);
+
+      for (final dlSecurity in ['tls', 'reality', 'none']) {
+        final dlExtra = jsonEncode({
+          'headers': {'X-Uplink': '1'},
+          'downloadSettings': {
+            'address': '198.51.100.40',
+            'port': dlSecurity == 'none' ? 80 : 443,
+            'network': 'xhttp',
+            'security': dlSecurity,
+            if (dlSecurity == 'tls')
+              'tlsSettings': {'serverName': 'dl.example.com'},
+            if (dlSecurity == 'reality')
+              'realitySettings': {
+                'serverName': 'dl.example.com',
+                'publicKey': validRealityPbk,
+                'shortId': 'a1b2',
+              },
+            'xhttpSettings': {'path': '/dl'},
+          },
+        });
+        final link =
+            'vless://$uuid@198.51.100.10:443?encryption=none&security=tls&sni=up.example.com'
+            '&alpn=h3&type=xhttp&path=%2Fup&extra=${Uri.encodeComponent(dlExtra)}';
+        await checkMihomo(
+          'xhttp-dl-$dlSecurity',
+          MihomoConfigGen.generate(link, settings, socksPort: 22848),
+        );
+      }
+
+      for (final extraEntry in <String, String>{
+        'anytls-colon': 'anytls://user%3Ap%40ss@198.51.100.60:443?sni=any.example.com#Any',
+        'vmess-none': 'vmess://$uuid@198.51.100.61:443?encryption=none&security=tls&sni=vm.example.com#VmNone',
+        'trojan-special-ws': 'trojan://p%40ss%231%2F2%3F3@198.51.100.50:443?security=tls&sni=tr.example.com&type=ws&path=%2Fx#Tr',
+        'mieru-plus': 'mierus://alice:s3cr3t@198.51.100.62?port=8443-8450&protocol=TCP#Mieru',
+      }.entries) {
+        await checkMihomo(
+          'extra-${extraEntry.key}',
+          MihomoConfigGen.generate(extraEntry.value, settings, socksPort: 22858),
+        );
+      }
     },
   );
 }

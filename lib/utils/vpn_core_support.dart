@@ -116,15 +116,24 @@ Set<VpnBackend> backendsForLink(String link) {
     return const {VpnBackend.xray};
   }
 
+  final type = param('type');
+  if (type == 'grpc' && _hasXrayOnlyGrpcOptions(uri)) {
+    return const {VpnBackend.xray};
+  }
+
   final transport = _transportBackends(
     scheme,
-    param('type'),
+    type,
     param('headerType'),
   );
   if (transport.contains(VpnBackend.xray) &&
       (_hasMultipleCertPins(scheme, trimmed, uri) ||
           _hasMultipleVerifyCertNames(scheme, uri))) {
     return const {VpnBackend.xray};
+  }
+  if (transport.contains(VpnBackend.mihomo) &&
+      _xrayProhibitsPlaintextOutbound(scheme, uri, param)) {
+    return const {VpnBackend.mihomo};
   }
   return transport;
 }
@@ -141,13 +150,26 @@ Set<VpnBackend> _vmessBackends(String link) {
     if ((decoded['fm']?.toString() ?? '').trim().isNotEmpty) {
       return const {VpnBackend.xray};
     }
+    final net = decoded['net']?.toString().trim().toLowerCase() ?? '';
+    final vmessType = decoded['type']?.toString().trim().toLowerCase() ?? '';
+    final tls = decoded['tls']?.toString().trim().toLowerCase() ?? '';
+    if (net == 'grpc') {
+      final authority = (decoded['authority']?.toString() ?? '').trim();
+      final sni = (decoded['sni']?.toString() ?? '').trim();
+      final add = (decoded['add']?.toString() ?? '').trim();
+      final defaultAuthority = tls == 'tls' && sni.isNotEmpty ? sni : add;
+      if (vmessType == 'multi' ||
+          (authority.isNotEmpty &&
+              authority.toLowerCase() != defaultAuthority.toLowerCase())) {
+        return const {VpnBackend.xray};
+      }
+    }
     final transport = _transportBackends(
       'vmess',
-      decoded['net']?.toString().trim().toLowerCase() ?? '',
+      net,
       // type в json vmess задаёт заголовок маскировки, а не транспорт
-      decoded['type']?.toString().trim().toLowerCase() ?? '',
+      vmessType,
     );
-    final tls = decoded['tls']?.toString().trim().toLowerCase() ?? '';
     if (tls == 'tls' &&
         transport.contains(VpnBackend.xray) &&
         (ProxyLink.normalizedCertSha256Pins(
@@ -166,6 +188,9 @@ Set<VpnBackend> _vmessBackends(String link) {
     final enc = param('encryption');
     if (enc == 'none' || enc == 'zero') return const {VpnBackend.mihomo};
     if (param('fm').isNotEmpty) return const {VpnBackend.xray};
+    if (param('type') == 'grpc' && _hasXrayOnlyGrpcOptions(aead.uri)) {
+      return const {VpnBackend.xray};
+    }
     final transport = _transportBackends(
       'vmess',
       param('type'),
@@ -274,6 +299,94 @@ bool _hasMultipleCertPins(String scheme, String rawLink, Uri uri) {
     }
   }
   return false;
+}
+
+// mihomo шлёт одиночный Tun и берёт :authority из sni/host: multiMode и отдельный authority есть только у xray
+bool _hasXrayOnlyGrpcOptions(Uri uri) {
+  final mode = (uri.queryParameters['mode'] ?? '').trim().toLowerCase();
+  if (mode == 'multi') return true;
+  final authority = (uri.queryParameters['authority'] ?? '').trim();
+  if (authority.isEmpty) return false;
+  final security = (uri.queryParameters['security'] ?? '').trim().toLowerCase();
+  final sni = (uri.queryParameters['sni'] ??
+          uri.queryParameters['peer'] ??
+          uri.queryParameters['servername'] ??
+          '')
+      .trim();
+  final defaultAuthority =
+      (security == 'tls' || security == 'reality') && sni.isNotEmpty
+      ? sni
+      : uri.host;
+  return authority.toLowerCase() != defaultAuthority.toLowerCase();
+}
+
+const _xrayPrivateDomainSuffixes = [
+  'lan',
+  'localdomain',
+  'example',
+  'invalid',
+  'localhost',
+  'test',
+  'local',
+  'home.arpa',
+  'internal',
+];
+
+final _dotlessDomainRe = RegExp(r'^[a-z]([a-z0-9-]{0,61}[a-z0-9])?$');
+
+// xray 26.11+ запрещает vless и trojan без TLS/шифрования на публичных адресах (infra/conf/xray.go:250)
+bool _xrayProhibitsPlaintextOutbound(
+  String scheme,
+  Uri uri,
+  String Function(String) param,
+) {
+  if (scheme == 'vless') {
+    final security = param('security');
+    if (security.isNotEmpty && security != 'none') return false;
+    final encryption = param('encryption');
+    if (encryption.isNotEmpty && encryption != 'none') return false;
+    return _xrayRequiresTransportSecurity(uri.host);
+  }
+  if (scheme == 'trojan') {
+    // у trojan пустой security означает tls; без шифрования идёт только явный security=none
+    if (param('security') != 'none') return false;
+    return _xrayRequiresTransportSecurity(uri.host);
+  }
+  return false;
+}
+
+bool _xrayRequiresTransportSecurity(String rawHost) {
+  var host = rawHost.trim();
+  if (host.startsWith('[') && host.endsWith(']')) {
+    host = host.substring(1, host.length - 1);
+  }
+  if (host.isEmpty) return true;
+  final ip = InternetAddress.tryParse(host);
+  if (ip != null) {
+    if (ip.isLoopback || ip.isLinkLocal) return false;
+    final b = ip.rawAddress;
+    if (b.length == 4) {
+      final isPrivate =
+          b[0] == 10 ||
+          (b[0] == 172 && (b[1] & 0xf0) == 16) ||
+          (b[0] == 192 && b[1] == 168);
+      return !isPrivate;
+    }
+    if (b.length == 16) {
+      final isPrivate = (b[0] & 0xfe) == 0xfc;
+      return !isPrivate;
+    }
+    return true;
+  }
+  while (host.endsWith('.')) {
+    host = host.substring(0, host.length - 1);
+  }
+  final lower = host.toLowerCase();
+  if (_dotlessDomainRe.hasMatch(lower)) return false;
+  for (final suffix in _xrayPrivateDomainSuffixes) {
+    if (lower == suffix || lower.endsWith('.$suffix')) return false;
+  }
+  return true;
 }
 
 // сверено по adapter/outbound/*.go mihomo 1.19.30 и infra/conf xray 26.7.28; если поля под транспорт нет,

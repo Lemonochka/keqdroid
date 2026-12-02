@@ -54,7 +54,7 @@ class _Backend extends FakeTunnelBackend {
 
 String _vless(String host, String name) =>
     'vless://00000000-0000-4000-8000-000000000000@$host:443'
-    '?type=tcp&security=none#$name';
+    '?type=tcp&security=tls#$name';
 
 Future<(ProviderContainer, _Backend)> _connected({
   required bool auto,

@@ -51,6 +51,11 @@ class SingboxOutbounds {
     // WireGuard и Tailscale с 1.11 лежат в endpoints
     for (final e in _maps(config['endpoints'])) {
       final type = _str(e['type']).toLowerCase();
+      final detour = _str(e['detour']);
+      if (detour.isNotEmpty && typeByTag[detour] != 'direct') {
+        skip('${type.isEmpty ? 'unknown' : type} via detour');
+        continue;
+      }
       final node = type == 'wireguard' ? _wireguard(e) : null;
       if (node != null) {
         links.add(node);
@@ -461,7 +466,10 @@ class SingboxOutbounds {
     if (decoded is! Map) return null;
     final config = decoded.cast<String, dynamic>();
     final outbounds = _maps(config['outbounds']);
-    if (outbounds.isEmpty || !outbounds.every((o) => o['type'] is String)) {
+    final endpoints = _maps(config['endpoints']);
+    if ((outbounds.isEmpty && endpoints.isEmpty) ||
+        !outbounds.every((o) => o['type'] is String) ||
+        !endpoints.every((e) => e['type'] is String)) {
       return null;
     }
     return config;
@@ -522,7 +530,7 @@ class SingboxOutbounds {
 
   // пиры списком, как у нашего AWG: в плоской форме mihomo ставит allowed-ips 0.0.0.0/0 сам
   static String? _wireguard(Map<String, dynamic> o) {
-    final key = _str(o['private_key']);
+    final key = _wgKey(_str(o['private_key']));
     // endpoint 1.11+ держит адрес в peers, старый аутбаунд в server и peer_public_key
     final rawPeers = _maps(o['peers']);
     final peers = [
@@ -534,11 +542,13 @@ class SingboxOutbounds {
           'port': _int(p['port']) > 0
               ? _int(p['port'])
               : _int(p['server_port']),
-          'public-key': _str(p['public_key']).isNotEmpty
-              ? _str(p['public_key'])
-              : _str(p['peer_public_key']),
+          'public-key': _wgKey(
+            _str(p['public_key']).isNotEmpty
+                ? _str(p['public_key'])
+                : _str(p['peer_public_key']),
+          ),
           if (_str(p['pre_shared_key']).isNotEmpty)
-            'pre-shared-key': _str(p['pre_shared_key']),
+            'pre-shared-key': _wgKey(_str(p['pre_shared_key'])),
           'allowed-ips': _list(p['allowed_ips']).isEmpty
               ? const ['0.0.0.0/0', '::/0']
               : _list(p['allowed_ips']),
@@ -588,6 +598,13 @@ class SingboxOutbounds {
       ],
       'rules': ['MATCH,$name'],
     });
+  }
+
+  // mihomo читает ключи WireGuard строгим StdEncoding и падает без знаков =
+  static String _wgKey(String raw) {
+    final trimmed = raw.trim();
+    if (trimmed.isEmpty) return '';
+    return base64.normalize(trimmed.replaceAll('-', '+').replaceAll('_', '/'));
   }
 
   static String _str(Object? value) => switch (value) {

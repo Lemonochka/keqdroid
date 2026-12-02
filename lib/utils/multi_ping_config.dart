@@ -203,9 +203,21 @@ abstract final class MultiPingConfig {
       }
 
       final renamed = <String, String>{};
+      final rawProxies = (config['proxies'] as List? ?? const [])
+          .map((raw) => Map<String, dynamic>.from(raw as Map))
+          .toList();
+      final originalNames = <String>[
+        for (final p in rawProxies)
+          if (p['name']?.toString() case final String n) n,
+      ]..sort();
+      final originalTypeByName = <String, String>{
+        for (final p in rawProxies)
+          if (p['name']?.toString() case final String n)
+            n: p['type']?.toString() ?? '',
+      };
+
       final probeProxies = <Map<String, dynamic>>[];
-      for (final raw in (config['proxies'] as List? ?? const [])) {
-        final proxy = Map<String, dynamic>.from(raw as Map);
+      for (final proxy in rawProxies) {
         final name = proxy['name']?.toString();
         if (name != null) {
           renamed[name] = '$name-$i';
@@ -217,6 +229,7 @@ abstract final class MultiPingConfig {
       final probeGroups = <Map<String, dynamic>>[];
       for (final raw in (config['proxy-groups'] as List? ?? const [])) {
         final group = Map<String, dynamic>.from(raw as Map);
+        _expandProbeIncludeAll(group, originalNames, originalTypeByName);
         final name = group['name']?.toString();
         if (name != null) {
           renamed[name] = '$name-$i';
@@ -280,11 +293,100 @@ abstract final class MultiPingConfig {
     });
   }
 
+  // в общей пачке include-all подтянул бы прокси соседних проб, а суффикс -$i сломал бы filter с $
+  static void _expandProbeIncludeAll(
+    Map<String, dynamic> group,
+    List<String> sortedProxyNames,
+    Map<String, String> typeByName,
+  ) {
+    final includeAll =
+        group['include-all'] == true || group['include-all-proxies'] == true;
+    if (!includeAll) return;
+
+    final filterStr = group['filter']?.toString() ?? '';
+    final excludeStr = group['exclude-filter']?.toString() ?? '';
+    final excludeTypeStr = group['exclude-type']?.toString() ?? '';
+    final filterRegs = _compileBacktickRegexps(filterStr);
+    final excludeRegs = _compileBacktickRegexps(excludeStr);
+    final excludeTypes = excludeTypeStr.isEmpty
+        ? const <String>{}
+        : excludeTypeStr
+              .split('|')
+              .map((s) => s.trim().toLowerCase())
+              .where((s) => s.isNotEmpty)
+              .toSet();
+
+    final explicit = [
+      for (final m in (group['proxies'] as List? ?? const [])) m.toString(),
+    ];
+    for (final name in sortedProxyNames) {
+      if (excludeTypes.isNotEmpty &&
+          excludeTypes.contains((typeByName[name] ?? '').toLowerCase())) {
+        continue;
+      }
+      if (excludeRegs.any((r) => r.hasMatch(name))) continue;
+      if (filterRegs.isNotEmpty && !filterRegs.any((r) => r.hasMatch(name))) {
+        continue;
+      }
+      explicit.add(name);
+    }
+    if (explicit.isEmpty) {
+      final fallback = group['empty-fallback']?.toString().trim() ?? '';
+      explicit.add(fallback.isEmpty ? 'COMPATIBLE' : fallback);
+    }
+    group['proxies'] = explicit;
+    group
+      ..remove('include-all')
+      ..remove('include-all-proxies')
+      ..remove('include-all-providers')
+      ..remove('filter')
+      ..remove('exclude-filter')
+      ..remove('exclude-type');
+  }
+
+  static List<RegExp> _compileBacktickRegexps(String raw) {
+    if (raw.isEmpty) return const [];
+    final out = <RegExp>[];
+    for (final part in raw.split('`')) {
+      if (part.isEmpty) continue;
+      try {
+        out.add(RegExp(part));
+      } on FormatException {
+        // нестандартный синтаксис regexp2: оставляем без падения
+      }
+    }
+    return out;
+  }
+
+  static const _commaPayloadRuleTypes = {
+    'NOT',
+    'OR',
+    'AND',
+    'DOMAIN-REGEX',
+    'PROCESS-NAME-REGEX',
+    'PROCESS-PATH-REGEX',
+  };
+
+  // по rules/common/base.go: у обычных правил после цели могут идти опции (,no-resolve)
   static String _renameProxyInRule(String rule, Map<String, String> renamed) {
-    final comma = rule.lastIndexOf(',');
-    if (comma < 0) return rule;
-    final head = rule.substring(0, comma + 1);
-    final target = rule.substring(comma + 1).trim();
-    return '$head${renamed[target] ?? target}';
+    final parts = rule.split(',');
+    if (parts.length < 2) return rule;
+    final tp = parts[0].trim().toUpperCase();
+    if (tp == 'SUB-RULE') return rule;
+    final int targetIdx;
+    if (tp == 'MATCH') {
+      targetIdx = 1;
+    } else if (_commaPayloadRuleTypes.contains(tp)) {
+      if (parts.length < 3) return rule;
+      targetIdx = parts.length - 1;
+    } else {
+      if (parts.length < 3) return rule;
+      targetIdx = 2;
+    }
+    final target = parts[targetIdx].trim();
+    final replacement = renamed[target];
+    if (replacement == null) return rule;
+    parts[targetIdx] = replacement;
+    return parts.join(',');
   }
 }

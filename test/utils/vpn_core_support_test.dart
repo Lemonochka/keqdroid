@@ -365,7 +365,9 @@ rules:
       });
       // У VLESS xhttp есть и у mihomo, эта ссылка по-прежнему для обоих.
       expect(
-        backendsForLink('vless://$uuid@198.51.100.10:443?type=xhttp'),
+        backendsForLink(
+          'vless://$uuid@198.51.100.10:443?type=xhttp&security=tls',
+        ),
         both,
       );
     });
@@ -391,7 +393,9 @@ rules:
       );
       // У VLESS и VMess http-opts есть, эти ссылки по-прежнему для обоих.
       expect(
-        backendsForLink('vless://$uuid@198.51.100.10:443?headerType=http'),
+        backendsForLink(
+          'vless://$uuid@198.51.100.10:443?headerType=http&security=tls',
+        ),
         both,
       );
       expect(backendsForLink(vmess({'net': 'tcp', 'type': 'http'})), both);
