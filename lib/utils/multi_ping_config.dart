@@ -251,8 +251,19 @@ abstract final class MultiPingConfig {
         }
         final fallback = renamed[group['empty-fallback']?.toString()];
         if (fallback != null) group['empty-fallback'] = fallback;
-        final selected = renamed[group['default-selected']?.toString()];
-        if (selected != null) group['default-selected'] = selected;
+        if (group.containsKey('default-selected')) {
+          final rawSel = group['default-selected']?.toString();
+          final nextSel = rawSel == null ? null : (renamed[rawSel] ?? rawSel);
+          final inMembers =
+              nextSel != null &&
+              group['proxies'] is List &&
+              (group['proxies'] as List).any((m) => m.toString() == nextSel);
+          if (inMembers) {
+            group['default-selected'] = nextSel;
+          } else {
+            group.remove('default-selected');
+          }
+        }
       }
       proxies.addAll(probeProxies);
       groups.addAll(probeGroups);
@@ -365,7 +376,9 @@ abstract final class MultiPingConfig {
     var body = part;
     final leading = RegExp(r'^(\^?)((?:\(\?[ims-]+\))+)').firstMatch(body);
     if (leading != null) {
-      for (final g in RegExp(r'\(\?([ims-]+)\)').allMatches(leading.group(2)!)) {
+      for (final g in RegExp(
+        r'\(\?([ims-]+)\)',
+      ).allMatches(leading.group(2)!)) {
         var enable = true;
         for (final ch in g.group(1)!.split('')) {
           if (ch == '-') {

@@ -1746,11 +1746,7 @@ class MihomoConfigGen {
       _param(uri, 'congestion-controller'),
     );
     if (congestion.isNotEmpty) out['congestion-controller'] = congestion;
-    final relay = _param(
-      uri,
-      'udp_relay_mode',
-      _param(uri, 'udp-relay-mode'),
-    );
+    final relay = _param(uri, 'udp_relay_mode', _param(uri, 'udp-relay-mode'));
     if (relay.isNotEmpty) out['udp-relay-mode'] = relay;
     if (_isTruthyParam(uri, const ['disable_sni', 'disable-sni'])) {
       out['disable-sni'] = true;
@@ -2039,8 +2035,12 @@ class MihomoConfigGen {
     // узел, до которого доходят только через dialer-proxy, зовём звеном цепочки: иначе его Inner-соединение посчиталось бы второй раз
     final used = <String>{
       server.tag,
-      for (final group in nodes.groups)
+      for (final group in nodes.groups) ...[
         for (final member in group['proxies'] as List) member.toString(),
+        if (group['empty-fallback'] != null) group['empty-fallback'].toString(),
+        if (group['default-selected'] != null)
+          group['default-selected'].toString(),
+      ],
     };
     final hops = <String>{
       for (final proxy in nodes.proxies)

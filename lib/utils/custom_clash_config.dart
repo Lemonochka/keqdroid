@@ -414,7 +414,21 @@ class CustomClashConfig {
               'proxies': [for (final m in group['proxies'] as List) rename(m)],
               if (group['empty-fallback'] != null)
                 'empty-fallback': rename(group['empty-fallback']),
-            },
+              if (group['default-selected'] != null &&
+                  (group['proxies'] as List).any(
+                    (m) => m.toString() == group['default-selected'].toString(),
+                  ))
+                'default-selected': rename(group['default-selected']),
+            }..removeWhere(
+              (k, _) =>
+                  k == 'default-selected' &&
+                  (group['default-selected'] == null ||
+                      !(group['proxies'] as List).any(
+                        (m) =>
+                            m.toString() ==
+                            group['default-selected'].toString(),
+                      )),
+            ),
       ],
     );
   }

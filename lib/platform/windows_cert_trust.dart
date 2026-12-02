@@ -26,6 +26,8 @@ final _trustedUntil = <String, DateTime>{};
 bool Function(Uint8List der, String host)? debugVerifyWindowsCert;
 
 bool windowsTrustsCertificate(Uint8List der, String host) {
+  final override = debugVerifyWindowsCert;
+  if (override != null) return override(der, host);
   final key = '$host ${sha256.convert(der)}';
   final now = DateTime.now();
   final until = _trustedUntil[key];
@@ -33,7 +35,7 @@ bool windowsTrustsCertificate(Uint8List der, String host) {
     if (now.isBefore(until)) return true;
     _trustedUntil.remove(key);
   }
-  final trusted = (debugVerifyWindowsCert ?? _verify)(der, host);
+  final trusted = _verify(der, host);
   // отказ не кэшируем: при старте до подъёма сети Windows не докачает промежуточный УЦ по AIA
   if (trusted) {
     if (_trustedUntil.length >= _maxCachedVerdicts) {
@@ -149,29 +151,30 @@ typedef _Free = void Function(Pointer<Void>);
 typedef _FreeContextC = Int32 Function(Pointer<Void>);
 typedef _FreeContext = int Function(Pointer<Void>);
 
+final DynamicLibrary _crypt32 = DynamicLibrary.open('crypt32.dll');
+final _CreateContext _createContext = _crypt32
+    .lookupFunction<_CreateContextC, _CreateContext>(
+      'CertCreateCertificateContext',
+    );
+final _GetChain _getChain = _crypt32.lookupFunction<_GetChainC, _GetChain>(
+  'CertGetCertificateChain',
+);
+final _VerifyPolicy _verifyPolicy = _crypt32
+    .lookupFunction<_VerifyPolicyC, _VerifyPolicy>(
+      'CertVerifyCertificateChainPolicy',
+    );
+final _Free _freeChain = _crypt32.lookupFunction<_FreeC, _Free>(
+  'CertFreeCertificateChain',
+);
+final _FreeContext _freeContext = _crypt32
+    .lookupFunction<_FreeContextC, _FreeContext>('CertFreeCertificateContext');
+
 bool _verify(Uint8List der, String host) {
   if (!Platform.isWindows || der.isEmpty) return false;
-  final crypt32 = DynamicLibrary.open('crypt32.dll');
-  final createContext = crypt32.lookupFunction<_CreateContextC, _CreateContext>(
-    'CertCreateCertificateContext',
-  );
-  final getChain = crypt32.lookupFunction<_GetChainC, _GetChain>(
-    'CertGetCertificateChain',
-  );
-  final verifyPolicy = crypt32.lookupFunction<_VerifyPolicyC, _VerifyPolicy>(
-    'CertVerifyCertificateChainPolicy',
-  );
-  final freeChain = crypt32.lookupFunction<_FreeC, _Free>(
-    'CertFreeCertificateChain',
-  );
-  final freeContext = crypt32.lookupFunction<_FreeContextC, _FreeContext>(
-    'CertFreeCertificateContext',
-  );
-
   return using((arena) {
     final bytes = arena<Uint8>(der.length)
       ..asTypedList(der.length).setAll(0, der);
-    final context = createContext(_encoding, bytes, der.length);
+    final context = _createContext(_encoding, bytes, der.length);
     if (context == nullptr) return false;
     final chain = arena<Pointer<Void>>();
     try {
@@ -183,7 +186,7 @@ bool _verify(Uint8List der, String host) {
         ..requestedUsage.type = 0
         ..requestedUsage.usage.count = 1
         ..requestedUsage.usage.identifiers = serverAuth;
-      if (getChain(
+      if (_getChain(
             nullptr,
             context,
             nullptr,
@@ -204,7 +207,7 @@ bool _verify(Uint8List der, String host) {
           ..extra = extra;
         final status = arena<_PolicyStatus>();
         status.ref.size = sizeOf<_PolicyStatus>();
-        return verifyPolicy(
+        return _verifyPolicy(
                   Pointer.fromAddress(oid),
                   chain.value,
                   policy,
@@ -227,10 +230,10 @@ bool _verify(Uint8List der, String host) {
         return passes(_policyBase, 0, nullptr) &&
             passes(_policyBasicConstraints, _basicConstraintsCa, nullptr);
       } finally {
-        freeChain(chain.value);
+        _freeChain(chain.value);
       }
     } finally {
-      freeContext(context);
+      _freeContext(context);
     }
   });
 }

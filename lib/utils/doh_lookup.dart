@@ -7,6 +7,8 @@ import 'package:flutter/foundation.dart' show visibleForTesting;
 import '../models/app_settings.dart';
 import '../models/tun_settings.dart';
 import '../models/xray_core_settings.dart';
+import '../platform/windows_cert_trust.dart';
+import '../tunnel/connection_mode.dart';
 import 'config_gen.dart';
 import 'local_vpn_proxy.dart';
 import 'rule_lists.dart';
@@ -29,8 +31,12 @@ class DohLookup {
   static const _timeout = Duration(milliseconds: 1200);
   static const _proxyGuardTimeout = Duration(seconds: 4);
   static const _deadCooldown = Duration(seconds: 20);
+  static const _maxResolvedTtlSeconds = 60;
+  static const _maxCachedResolved = 256;
 
   static DateTime? _dohDeadUntil;
+  static final Stopwatch _cacheClock = Stopwatch()..start();
+  static final _resolvedCache = <String, ({String ip, int untilMs})>{};
 
   @visibleForTesting
   static Future<String?> Function(String host)? debugDohQuery;
@@ -40,10 +46,35 @@ class DohLookup {
     String host, {
     required List<String> endpoints,
     required int? localHttpProxyPort,
-  })? debugDohTransport;
+  })?
+  debugDohTransport;
 
   @visibleForTesting
-  static void resetCooldownForTesting() => _dohDeadUntil = null;
+  static Future<({Uint8List? bytes, bool transportFailed})> Function(
+    String endpoint,
+    Uint8List wire,
+  )?
+  debugWireTransport;
+
+  @visibleForTesting
+  static void resetCooldownForTesting() {
+    _dohDeadUntil = null;
+    _resolvedCache.clear();
+  }
+
+  static String _trimTrailingDots(String host) {
+    var clean = host.trim();
+    while (clean.endsWith('.')) {
+      clean = clean.substring(0, clean.length - 1);
+    }
+    return clean;
+  }
+
+  static bool _allowsIpv6(AppSettings? settings) =>
+      settings == null ||
+      (settings.connectionModeEnum == ConnectionMode.tun &&
+          settings.tun.ipv6 == TunSettings.ipv6Vpn) ||
+      settings.xrayCore.dnsQueryStrategy != 'UseIPv4';
 
   static Future<String?> resolveServerAddress(
     String host, {
@@ -52,24 +83,63 @@ class DohLookup {
     bool allowDirectFallback = true,
     Future<List<InternetAddress>> Function(String)? systemLookup,
   }) async {
-    final trimmed = host.trim();
+    final trimmed = _trimTrailingDots(host);
     if (trimmed.isEmpty || trimmed == '0.0.0.0' || trimmed == '::') return null;
+    final allowIpv6 = _allowsIpv6(settings);
     if (InternetAddress.tryParse(trimmed) != null) {
-      return ConfigGeneratorV2.isUsableResolvedServerIp(trimmed)
-          ? trimmed
-          : null;
+      final ok = allowIpv6
+          ? ConfigGeneratorV2.isUsableResolvedServerIp(trimmed)
+          : ConfigGeneratorV2.isUsableResolvedServerIpv4(trimmed);
+      return ok ? trimmed : null;
     }
 
-    final fromHosts = _lookupStaticHost(trimmed, settings);
+    final fromHosts = _lookupStaticHost(
+      trimmed,
+      settings,
+      allowIpv6: allowIpv6,
+    );
     if (fromHosts != null) return fromHosts;
 
     final plan = _planForHost(trimmed, settings);
     if (plan.letCoreResolve) return null;
 
-    final allowIpv6 =
-        settings == null ||
-        settings.tun.ipv6 != TunSettings.ipv6Close ||
-        settings.xrayCore.dnsQueryStrategy != 'UseIPv4';
+    final canCache =
+        debugDohTransport == null &&
+        debugDohQuery == null &&
+        systemLookup == null;
+    final cacheKey = canCache
+        ? '${trimmed.toLowerCase()}|$allowIpv6|${localHttpProxyPort ?? 'direct'}|${plan.endpoints.join(',')}'
+        : null;
+    if (cacheKey != null) {
+      final hit = _resolvedCache[cacheKey];
+      if (hit != null) {
+        if (_cacheClock.elapsedMilliseconds < hit.untilMs) return hit.ip;
+        _resolvedCache.remove(cacheKey);
+      }
+    }
+
+    String? remember(({String ip, int? ttlSeconds})? hit) {
+      if (hit == null) return null;
+      final ttl = hit.ttlSeconds;
+      if (cacheKey != null && ttl != null && ttl > 0) {
+        final nowMs = _cacheClock.elapsedMilliseconds;
+        final cappedSeconds = ttl < _maxResolvedTtlSeconds
+            ? ttl
+            : _maxResolvedTtlSeconds;
+        if (!_resolvedCache.containsKey(cacheKey) &&
+            _resolvedCache.length >= _maxCachedResolved) {
+          _resolvedCache.removeWhere((_, v) => nowMs >= v.untilMs);
+          if (_resolvedCache.length >= _maxCachedResolved) {
+            _resolvedCache.remove(_resolvedCache.keys.first);
+          }
+        }
+        _resolvedCache[cacheKey] = (
+          ip: hit.ip,
+          untilMs: nowMs + cappedSeconds * 1000,
+        );
+      }
+      return hit.ip;
+    }
 
     if (plan.endpoints.isNotEmpty) {
       var proxyTransportFailed = false;
@@ -83,7 +153,7 @@ class DohLookup {
             ? () => proxyTransportFailed = true
             : null,
       );
-      if (viaDoh != null) return viaDoh;
+      if (viaDoh != null) return remember(viaDoh);
       // при смене упавшего сервера на ходу прокси старого туннеля мёртв: пробуем прямой DoH мимо TUN
       if (localHttpProxyPort != null &&
           proxyTransportFailed &&
@@ -95,7 +165,7 @@ class DohLookup {
           useSharedCooldown: plan.isDefaultPublic,
           allowIpv6: allowIpv6,
         );
-        if (directDoh != null) return directDoh;
+        if (directDoh != null) return remember(directDoh);
       }
       if (localHttpProxyPort != null &&
           (!allowDirectFallback || !proxyTransportFailed)) {
@@ -117,15 +187,19 @@ class DohLookup {
     try {
       final addresses = await (systemLookup != null
           ? systemLookup(trimmed)
-          : InternetAddress.lookup(trimmed).timeout(const Duration(seconds: 3)));
+          : InternetAddress.lookup(
+              trimmed,
+            ).timeout(const Duration(seconds: 3)));
       for (final item in addresses) {
         if (ConfigGeneratorV2.isUsableResolvedServerIpv4(item.address)) {
           return item.address;
         }
       }
-      for (final item in addresses) {
-        if (ConfigGeneratorV2.isUsableResolvedServerIp(item.address)) {
-          return item.address;
+      if (allowIpv6) {
+        for (final item in addresses) {
+          if (ConfigGeneratorV2.isUsableResolvedServerIp(item.address)) {
+            return item.address;
+          }
         }
       }
     } catch (_) {}
@@ -140,17 +214,27 @@ class DohLookup {
     AppSettings? settings,
   }) async {
     if (host.contains('%')) return true;
-    var clean =
-        (host.startsWith('[') && host.endsWith(']')
-                ? host.substring(1, host.length - 1)
-                : host)
-            .trim();
-    while (clean.endsWith('.')) {
-      clean = clean.substring(0, clean.length - 1);
-    }
+    final clean = _trimTrailingDots(
+      host.startsWith('[') && host.endsWith(']')
+          ? host.substring(1, host.length - 1)
+          : host,
+    );
     if (clean.isEmpty) return true;
     final literal = InternetAddress.tryParse(clean);
     if (literal != null) return isDisallowed(literal);
+
+    // ядро проверяет все совпавшие правила hosts раньше DNS (app/dns/hosts.go:79-90)
+    final staticEntries = _allMatchingStaticHostIps(clean, settings);
+    if (staticEntries.isNotEmpty) {
+      var usableCount = 0;
+      for (final rawIp in staticEntries) {
+        final parsed = InternetAddress.tryParse(rawIp.trim());
+        if (parsed == null) continue;
+        if (isDisallowed(parsed)) return true;
+        usableCount++;
+      }
+      if (usableCount > 0) return false;
+    }
 
     final wireA = encodeQuery(clean, qtype: 1);
     final wireAAAA = encodeQuery(clean, qtype: 28);
@@ -194,7 +278,33 @@ class DohLookup {
     return resolvedCount == 0;
   }
 
-  static String? _lookupStaticHost(String host, AppSettings? settings) {
+  static List<String> _allMatchingStaticHostIps(
+    String host,
+    AppSettings? settings,
+  ) {
+    if (settings == null) return const [];
+    final rawHosts = settings.xrayCore.dnsHosts.trim();
+    if (rawHosts.isEmpty) return const [];
+    final entries = XrayCoreSettings.parseDnsHosts(rawHosts).entries;
+    if (entries.isEmpty) return const [];
+
+    final lower = host.toLowerCase();
+    final out = <String>[];
+    final exact = entries[lower];
+    if (exact != null) out.addAll(exact);
+    for (final entry in entries.entries) {
+      final key = entry.key;
+      if (!key.startsWith('*.')) continue;
+      final suffix = key.substring(2);
+      if (suffix.isEmpty) continue;
+      if (lower == suffix || lower.endsWith('.$suffix')) {
+        out.addAll(entry.value);
+      }
+    }
+    return out;
+  }
+
+  static List<String>? _matchStaticHostIps(String host, AppSettings? settings) {
     if (settings == null) return null;
     final rawHosts = settings.xrayCore.dnsHosts.trim();
     if (rawHosts.isEmpty) return null;
@@ -217,21 +327,28 @@ class DohLookup {
         }
       }
     }
+    return matched;
+  }
+
+  static String? _lookupStaticHost(
+    String host,
+    AppSettings? settings, {
+    required bool allowIpv6,
+  }) {
+    final matched = _matchStaticHostIps(host, settings);
     if (matched == null) return null;
     for (final ip in matched) {
       if (ConfigGeneratorV2.isUsableResolvedServerIpv4(ip)) return ip;
     }
-    for (final ip in matched) {
-      if (ConfigGeneratorV2.isUsableResolvedServerIp(ip)) return ip;
+    if (allowIpv6) {
+      for (final ip in matched) {
+        if (ConfigGeneratorV2.isUsableResolvedServerIp(ip)) return ip;
+      }
     }
     return null;
   }
 
-  static ({
-    List<String> endpoints,
-    bool isDefaultPublic,
-    bool letCoreResolve,
-  })
+  static ({List<String> endpoints, bool isDefaultPublic, bool letCoreResolve})
   _planForHost(String host, AppSettings? settings) {
     if (settings == null) {
       return (
@@ -294,11 +411,7 @@ class DohLookup {
       final doh = _ipLiteralDohUrls(
         core.dnsServers.split(RegExp(r'[\r\n,;]+')),
       );
-      return (
-        endpoints: doh,
-        isDefaultPublic: false,
-        letCoreResolve: false,
-      );
+      return (endpoints: doh, isDefaultPublic: false, letCoreResolve: false);
     }
 
     return (
@@ -352,8 +465,7 @@ class DohLookup {
       if (!s.toLowerCase().startsWith('https://')) continue;
       final uri = Uri.tryParse(s);
       if (uri == null || uri.host.isEmpty) continue;
-      final cleanHost =
-          uri.host.startsWith('[') && uri.host.endsWith(']')
+      final cleanHost = uri.host.startsWith('[') && uri.host.endsWith(']')
           ? uri.host.substring(1, uri.host.length - 1)
           : uri.host;
       // dart:_http снимает скобки с IPv6 в CONNECT host:port, поэтому оставляем только публичный IPv4
@@ -366,7 +478,7 @@ class DohLookup {
     return out.toList();
   }
 
-  static Future<String?> _tryDoh(
+  static Future<({String ip, int? ttlSeconds})?> _tryDoh(
     String host, {
     required List<String> endpoints,
     required int? localHttpProxyPort,
@@ -393,7 +505,7 @@ class DohLookup {
             : ConfigGeneratorV2.isUsableResolvedServerIpv4(ip);
         if (ip != null && usable) {
           if (useSharedCooldown) _dohDeadUntil = null;
-          return ip;
+          return (ip: ip, ttlSeconds: null);
         }
         return null;
       } catch (_) {
@@ -420,7 +532,7 @@ class DohLookup {
             : ConfigGeneratorV2.isUsableResolvedServerIpv4(ip);
         if (ip != null && usable) {
           if (useSharedCooldown) _dohDeadUntil = null;
-          return ip;
+          return (ip: ip, ttlSeconds: null);
         }
         return null;
       } catch (_) {
@@ -431,13 +543,23 @@ class DohLookup {
         return null;
       }
     }
-    if (Platform.environment.containsKey('FLUTTER_TEST')) return null;
+    if (Platform.environment.containsKey('FLUTTER_TEST') &&
+        debugWireTransport == null) {
+      return null;
+    }
 
     final now = DateTime.now();
     if (useSharedCooldown &&
         _dohDeadUntil != null &&
         now.isBefore(_dohDeadUntil!)) {
       return null;
+    }
+
+    void handleTransportFailed() {
+      onAllTransportFailed?.call();
+      if (useSharedCooldown) {
+        _dohDeadUntil = DateTime.now().add(_deadCooldown);
+      }
     }
 
     final wire = encodeAQuery(host);
@@ -447,16 +569,11 @@ class DohLookup {
       wire,
       endpoints: endpoints,
       localHttpProxyPort: localHttpProxyPort,
-      onAllTransportFailed: () {
-        onAllTransportFailed?.call();
-        if (useSharedCooldown) {
-          _dohDeadUntil = DateTime.now().add(_deadCooldown);
-        }
-      },
+      onAllTransportFailed: handleTransportFailed,
     );
     if (bytes == null) return null;
     if (useSharedCooldown) _dohDeadUntil = null;
-    final v4 = decodeAResponse(bytes);
+    final v4 = decodeAResponseWithTtl(bytes);
     if (v4 != null || !allowIpv6) return v4;
 
     final wire6 = encodeQuery(host, qtype: 28);
@@ -465,14 +582,10 @@ class DohLookup {
       wire6,
       endpoints: endpoints,
       localHttpProxyPort: localHttpProxyPort,
+      onAllTransportFailed: handleTransportFailed,
     );
     if (bytes6 == null) return null;
-    for (final addr in decodeAddresses(bytes6)) {
-      if (ConfigGeneratorV2.isUsableResolvedServerIp(addr.address)) {
-        return addr.address;
-      }
-    }
-    return null;
+    return decodeUsableResponseWithTtl(bytes6);
   }
 
   static bool _isUsableDnsResponse(Uint8List b, {bool allowNxdomain = false}) {
@@ -523,7 +636,15 @@ class DohLookup {
     required bool allowAuthRetry,
     Duration timeout = _timeout,
   }) async {
+    final wireOverride = debugWireTransport;
+    if (wireOverride != null) {
+      return wireOverride(endpoint, wire);
+    }
     final client = HttpClient()..connectionTimeout = timeout;
+    if (Platform.isWindows) {
+      client.badCertificateCallback = (cert, host, _) =>
+          windowsTrustsCertificate(cert.der, host);
+    }
     if (localHttpProxyPort != null) {
       configureHttpClientForLocalVpnProxy(client, () => localHttpProxyPort);
     } else {
@@ -593,8 +714,7 @@ class DohLookup {
 
   @visibleForTesting
   static Uint8List? encodeQuery(String host, {required int qtype}) {
-    var clean = host.trim();
-    if (clean.endsWith('.')) clean = clean.substring(0, clean.length - 1);
+    final clean = _trimTrailingDots(host);
     if (clean.isEmpty || clean.length > 253) return null;
     final labels = clean.split('.');
     final out = BytesBuilder(copy: false)
@@ -615,60 +735,198 @@ class DohLookup {
   }
 
   @visibleForTesting
-  static String? decodeAResponse(Uint8List b) {
-    for (final addr in decodeAddresses(b)) {
-      if (addr.type == InternetAddressType.IPv4 &&
-          ConfigGeneratorV2.isUsableResolvedServerIpv4(addr.address)) {
-        return addr.address;
+  static String? decodeAResponse(Uint8List b) => decodeAResponseWithTtl(b)?.ip;
+
+  @visibleForTesting
+  static ({String ip, int ttlSeconds})? decodeAResponseWithTtl(Uint8List b) {
+    for (final rec in _decodeAnswerRecords(b)) {
+      if (rec.addr.type == InternetAddressType.IPv4 &&
+          ConfigGeneratorV2.isUsableResolvedServerIpv4(rec.addr.address)) {
+        return (ip: rec.addr.address, ttlSeconds: rec.ttlSeconds);
       }
     }
     return null;
   }
 
   @visibleForTesting
-  static List<InternetAddress> decodeAddresses(Uint8List b) {
+  static ({String ip, int ttlSeconds})? decodeUsableResponseWithTtl(
+    Uint8List b,
+  ) {
+    for (final rec in _decodeAnswerRecords(b)) {
+      if (ConfigGeneratorV2.isUsableResolvedServerIp(rec.addr.address)) {
+        return (ip: rec.addr.address, ttlSeconds: rec.ttlSeconds);
+      }
+    }
+    return null;
+  }
+
+  @visibleForTesting
+  static List<InternetAddress> decodeAddresses(Uint8List b) => [
+    for (final rec in _decodeAnswerRecords(b)) rec.addr,
+  ];
+
+  // RFC 1035 § 3.2.1 и RFC 2181 § 5.2, § 8: знаковый бит в TTL трактуется как 0,
+  // а время жизни записей в RRset и цепочке CNAME зажимается общим минимумом
+  static List<({InternetAddress addr, int ttlSeconds})> _decodeAnswerRecords(
+    Uint8List b,
+  ) {
     if (!_isUsableDnsResponse(b)) return const [];
     final qdCount = (b[4] << 8) | b[5];
     final anCount = (b[6] << 8) | b[7];
+    final allowedOwners = <String>{};
     var offset = 12;
     for (var i = 0; i < qdCount; i++) {
-      offset = _skipName(b, offset);
-      if (offset < 0 || offset + 4 > b.length) return const [];
-      offset += 4;
+      final qname = _readName(b, offset);
+      if (qname == null || qname.nextOffset + 4 > b.length) return const [];
+      if (qname.name.isNotEmpty) allowedOwners.add(qname.name);
+      offset = qname.nextOffset + 4;
     }
-    final out = <InternetAddress>[];
+
+    final parsedAnswers =
+        <
+          ({
+            String owner,
+            int type,
+            int ttlSeconds,
+            InternetAddress? addr,
+            String? cnameTarget,
+          })
+        >[];
+
     for (var i = 0; i < anCount; i++) {
-      offset = _skipName(b, offset);
-      if (offset < 0 || offset + 10 > b.length) break;
+      final ownerRes = _readName(b, offset);
+      if (ownerRes == null || ownerRes.nextOffset + 10 > b.length) {
+        return const [];
+      }
+      offset = ownerRes.nextOffset;
       final type = (b[offset] << 8) | b[offset + 1];
       final cls = (b[offset + 2] << 8) | b[offset + 3];
+      final rawTtl = (b[offset + 4] & 0x80) != 0
+          ? 0
+          : ((b[offset + 4] << 24) |
+                (b[offset + 5] << 16) |
+                (b[offset + 6] << 8) |
+                b[offset + 7]);
       final rdLen = (b[offset + 8] << 8) | b[offset + 9];
       offset += 10;
-      if (offset + rdLen > b.length) break;
-      if (type == 1 && cls == 1 && rdLen == 4) {
+      if (offset + rdLen > b.length) return const [];
+      if (cls == 1 && type == 5) {
+        final target = _readName(b, offset);
+        if (target != null && target.nextOffset == offset + rdLen) {
+          parsedAnswers.add((
+            owner: ownerRes.name,
+            type: 5,
+            ttlSeconds: rawTtl,
+            addr: null,
+            cnameTarget: target.name,
+          ));
+        }
+      } else if (type == 1 && cls == 1 && rdLen == 4) {
         final raw = Uint8List.sublistView(b, offset, offset + 4);
-        out.add(InternetAddress.fromRawAddress(raw));
+        parsedAnswers.add((
+          owner: ownerRes.name,
+          type: 1,
+          ttlSeconds: rawTtl,
+          addr: InternetAddress.fromRawAddress(raw),
+          cnameTarget: null,
+        ));
       } else if (type == 28 && cls == 1 && rdLen == 16) {
         final raw = Uint8List.sublistView(b, offset, offset + 16);
-        out.add(InternetAddress.fromRawAddress(raw));
+        parsedAnswers.add((
+          owner: ownerRes.name,
+          type: 28,
+          ttlSeconds: rawTtl,
+          addr: InternetAddress.fromRawAddress(raw),
+          cnameTarget: null,
+        ));
       }
       offset += rdLen;
     }
-    return out;
+
+    if (allowedOwners.isNotEmpty) {
+      var progressed = true;
+      while (progressed) {
+        progressed = false;
+        for (final ans in parsedAnswers) {
+          if (ans.type == 5 &&
+              ans.cnameTarget != null &&
+              ans.cnameTarget!.isNotEmpty &&
+              allowedOwners.contains(ans.owner) &&
+              allowedOwners.add(ans.cnameTarget!)) {
+            progressed = true;
+          }
+        }
+      }
+    }
+
+    int? minCnameTtl;
+    int? minATtl;
+    int? minAAAATtl;
+    final matched = <({InternetAddress addr, int type, int ttlSeconds})>[];
+    for (final ans in parsedAnswers) {
+      if (allowedOwners.isNotEmpty && !allowedOwners.contains(ans.owner)) {
+        continue;
+      }
+      if (ans.type == 5) {
+        minCnameTtl = minCnameTtl == null || ans.ttlSeconds < minCnameTtl
+            ? ans.ttlSeconds
+            : minCnameTtl;
+      } else if (ans.type == 1 && ans.addr != null) {
+        minATtl = minATtl == null || ans.ttlSeconds < minATtl
+            ? ans.ttlSeconds
+            : minATtl;
+        matched.add((addr: ans.addr!, type: 1, ttlSeconds: ans.ttlSeconds));
+      } else if (ans.type == 28 && ans.addr != null) {
+        minAAAATtl = minAAAATtl == null || ans.ttlSeconds < minAAAATtl
+            ? ans.ttlSeconds
+            : minAAAATtl;
+        matched.add((addr: ans.addr!, type: 28, ttlSeconds: ans.ttlSeconds));
+      }
+    }
+
+    return [
+      for (final m in matched)
+        (
+          addr: m.addr,
+          ttlSeconds: _minTtl(
+            m.type == 1
+                ? (minATtl ?? m.ttlSeconds)
+                : (minAAAATtl ?? m.ttlSeconds),
+            minCnameTtl,
+          ),
+        ),
+    ];
   }
 
-  static int _skipName(Uint8List b, int start) {
+  static int _minTtl(int rrsetTtl, int? cnameTtl) =>
+      cnameTtl != null && cnameTtl < rrsetTtl ? cnameTtl : rrsetTtl;
+
+  static ({String name, int nextOffset})? _readName(Uint8List b, int start) {
+    final labels = <String>[];
     var o = start;
+    var nextAfterHeader = -1;
     for (var hops = 0; hops < 128; hops++) {
-      if (o >= b.length) return -1;
+      if (o >= b.length) return null;
       final len = b[o];
-      if (len == 0) return o + 1;
-      if ((len & 0xc0) == 0xc0) {
-        return o + 2 <= b.length ? o + 2 : -1;
+      if (len == 0) {
+        if (nextAfterHeader < 0) nextAfterHeader = o + 1;
+        return (
+          name: labels.join('.').toLowerCase(),
+          nextOffset: nextAfterHeader,
+        );
       }
-      if ((len & 0xc0) != 0) return -1;
+      if ((len & 0xc0) == 0xc0) {
+        if (o + 2 > b.length) return null;
+        if (nextAfterHeader < 0) nextAfterHeader = o + 2;
+        final ptr = ((len & 0x3f) << 8) | b[o + 1];
+        if (ptr >= b.length) return null;
+        o = ptr;
+        continue;
+      }
+      if ((len & 0xc0) != 0 || o + 1 + len > b.length) return null;
+      labels.add(String.fromCharCodes(b, o + 1, o + 1 + len));
       o += 1 + len;
     }
-    return -1;
+    return null;
   }
 }

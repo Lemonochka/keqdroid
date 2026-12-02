@@ -74,6 +74,7 @@ class ClashTemplateGroup {
     required this.name,
     required this.members,
     required this.fromProviders,
+    this.defaultSelected,
   });
 
   final String name;
@@ -81,6 +82,7 @@ class ClashTemplateGroup {
 
   // состав из proxy-providers знает только запущенный mihomo
   final bool fromProviders;
+  final String? defaultSelected;
 }
 
 // без групп select шаблон не храним: подписка работает как раньше
@@ -94,10 +96,24 @@ class ClashTemplate {
 
   final List<ClashTemplateGroup> groups;
 
+  late final Set<String> _proxyNames = {
+    for (final p in config.proxies)
+      if ((p['name']?.toString() ?? '').isNotEmpty) p['name'].toString(),
+  };
+
+  static const _maxBodyCache = 8;
+  static final _bodyCache = <String, ClashTemplate?>{};
+
   static ClashTemplate? fromBody(String body) {
+    if (_bodyCache.containsKey(body)) return _bodyCache[body];
     if (!CustomClashConfig.looksLikeClash(body)) return null;
     final config = CustomClashConfig.tryParse(body.trim());
-    return config == null ? null : _of(config);
+    final parsed = config == null ? null : _of(config);
+    if (_bodyCache.length >= _maxBodyCache) {
+      _bodyCache.remove(_bodyCache.keys.first);
+    }
+    _bodyCache[body] = parsed;
+    return parsed;
   }
 
   String encode() => config.encode();
@@ -152,11 +168,13 @@ class ClashTemplate {
           _isSet(g['include-all-providers']);
       final members = _members(g, allProxies);
       if (members.length < 2 && !fromProviders) continue;
+      final def = g['default-selected']?.toString();
       groups.add(
         ClashTemplateGroup(
           name: name,
           members: members,
           fromProviders: fromProviders,
+          defaultSelected: def != null && members.contains(def) ? def : null,
         ),
       );
     }
@@ -165,6 +183,7 @@ class ClashTemplate {
     final mainGroup = byName[main]!;
     final mainMembers = _members(mainGroup, allProxies);
     if (mainMembers.any((m) => m != main && byName.containsKey(m))) {
+      final mainDef = mainGroup['default-selected']?.toString();
       groups.insert(
         0,
         ClashTemplateGroup(
@@ -174,6 +193,9 @@ class ClashTemplate {
               _isSet(mainGroup['use']) ||
               _isSet(mainGroup['include-all']) ||
               _isSet(mainGroup['include-all-providers']),
+          defaultSelected: mainDef != null && mainMembers.contains(mainDef)
+              ? mainDef
+              : null,
         ),
       );
     }
@@ -241,7 +263,7 @@ class ClashTemplate {
     if (upper == 'REJECT' || upper == 'REJECT-DROP') {
       return ClashMemberKind.block;
     }
-    if (config.proxies.any((p) => p['name']?.toString() == member)) {
+    if (_proxyNames.contains(member)) {
       return ClashMemberKind.node;
     }
     final raw = config.map['proxy-groups'];
@@ -331,16 +353,13 @@ class ClashTemplate {
         (group.members.contains(chosen) || group.fromProviders)) {
       return chosen;
     }
-    return group.members.firstOrNull;
+    return group.defaultSelected ?? group.members.firstOrNull;
   }
 
   // правленный руками сервер исполняется как правлен, мимо шаблона
   String? nodeFor(ServerItem server) {
     if (server.configOverridden) return null;
-    final names = {
-      for (final p in config.proxies)
-        if ((p['name']?.toString() ?? '').isNotEmpty) p['name'].toString(),
-    };
+    final names = _proxyNames;
     final single = server.protocol == 'clash'
         ? server.clashConfig?.proxies.firstOrNull
         : null;
@@ -397,6 +416,7 @@ class ClashTemplate {
           if (m.toString() != member) m,
       ];
       g['proxies'] = [member, ...rest];
+      g.remove('default-selected');
     }
 
     final main = groups.firstWhere((g) => g['name']?.toString() == mainGroup);
