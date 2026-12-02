@@ -54,7 +54,7 @@ void main() {
       expect(body, contains(r'as_owner cat -- "$CFG" >"$CONF"'));
       expect(body, contains(r'as_owner cat -- "$SB" | sha256sum'));
       // без setpriv беспарольный путь отказывает, а не читает правами root
-      expect(body, contains('elif [ "\$0" = "\$HELPER" ]; then\n  exit 5'));
+      expect(body, contains('elif [ -n "\$IS_HELPER" ]; then\n  exit 5'));
     });
 
     test('core kind and app pid accept nothing else', () {
@@ -78,7 +78,7 @@ void main() {
 
   group('SELinux on Fedora lets systemd-run launch the TUN core', () {
     test('helper mark is bumped past v8 so broken installs get replaced', () {
-      expect(mark, '[wrap v9');
+      expect(mark, '[wrap v10');
     });
 
     test('systemd-run writes logs without passing append fds via dbus-broker', () {

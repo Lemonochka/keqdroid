@@ -1261,6 +1261,7 @@ class PingService {
       s.address,
       settings: settings,
       localHttpProxyPort: localHttpProxyPort,
+      allowDirectFallback: localHttpProxyPort == null,
     ),
   );
 

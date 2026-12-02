@@ -49,6 +49,7 @@ class DohLookup {
     String host, {
     AppSettings? settings,
     int? localHttpProxyPort,
+    bool allowDirectFallback = true,
     Future<List<InternetAddress>> Function(String)? systemLookup,
   }) async {
     final trimmed = host.trim();
@@ -84,7 +85,9 @@ class DohLookup {
       );
       if (viaDoh != null) return viaDoh;
       // при смене упавшего сервера на ходу прокси старого туннеля мёртв: пробуем прямой DoH мимо TUN
-      if (localHttpProxyPort != null && proxyTransportFailed) {
+      if (localHttpProxyPort != null &&
+          proxyTransportFailed &&
+          allowDirectFallback) {
         final directDoh = await _tryDoh(
           trimmed,
           endpoints: plan.endpoints,
@@ -94,6 +97,14 @@ class DohLookup {
         );
         if (directDoh != null) return directDoh;
       }
+      if (localHttpProxyPort != null &&
+          (!allowDirectFallback || !proxyTransportFailed)) {
+        return null;
+      }
+    }
+
+    if (localHttpProxyPort != null && !allowDirectFallback) {
+      return null;
     }
 
     // на Android пакет приложения исключён из TUN: при живом VPN системный getaddrinfo ушёл бы мимо туннеля
@@ -482,18 +493,20 @@ class DohLookup {
   }) async {
     var transportFailed = 0;
     for (final endpoint in endpoints) {
-      final respBytes = await _postSingleEndpoint(
+      final res = await _postSingleEndpoint(
         endpoint,
         wire,
         localHttpProxyPort: localHttpProxyPort,
         allowAuthRetry: true,
         timeout: timeout,
       );
-      if (respBytes == null) {
+      if (res.transportFailed) {
         transportFailed++;
         continue;
       }
-      if (_isUsableDnsResponse(respBytes, allowNxdomain: allowNxdomain)) {
+      final respBytes = res.bytes;
+      if (respBytes != null &&
+          _isUsableDnsResponse(respBytes, allowNxdomain: allowNxdomain)) {
         return respBytes;
       }
     }
@@ -503,7 +516,7 @@ class DohLookup {
     return null;
   }
 
-  static Future<Uint8List?> _postSingleEndpoint(
+  static Future<({Uint8List? bytes, bool transportFailed})> _postSingleEndpoint(
     String endpoint,
     Uint8List wire, {
     required int? localHttpProxyPort,
@@ -527,14 +540,16 @@ class DohLookup {
       final mime = resp.headers.contentType?.mimeType.toLowerCase() ?? '';
       if (resp.statusCode != 200 || mime != 'application/dns-message') {
         await resp.drain<void>().timeout(timeout).catchError((_) {});
-        return null;
+        return (bytes: null, transportFailed: false);
       }
       final builder = BytesBuilder(copy: false);
       await for (final chunk in resp.timeout(timeout)) {
         builder.add(chunk);
-        if (builder.length > 65535) return null;
+        if (builder.length > 65535) {
+          return (bytes: null, transportFailed: false);
+        }
       }
-      return builder.takeBytes();
+      return (bytes: builder.takeBytes(), transportFailed: false);
     } catch (e) {
       if (allowAuthRetry &&
           localHttpProxyPort != null &&
@@ -544,7 +559,7 @@ class DohLookup {
         try {
           await localProxyCredentialsSync!();
         } catch (_) {
-          return null;
+          return (bytes: null, transportFailed: true);
         }
         return _postSingleEndpoint(
           endpoint,
@@ -554,11 +569,24 @@ class DohLookup {
           timeout: timeout,
         );
       }
-      return null;
+      return (bytes: null, transportFailed: true);
     } finally {
       client.close(force: true);
     }
   }
+
+  @visibleForTesting
+  static Future<Uint8List?> postWireForTest(
+    Uint8List wire, {
+    required List<String> endpoints,
+    required int? localHttpProxyPort,
+    void Function()? onAllTransportFailed,
+  }) => _postWireToFirstReachable(
+    wire,
+    endpoints: endpoints,
+    localHttpProxyPort: localHttpProxyPort,
+    onAllTransportFailed: onAllTransportFailed,
+  );
 
   @visibleForTesting
   static Uint8List? encodeAQuery(String host) => encodeQuery(host, qtype: 1);

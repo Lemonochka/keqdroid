@@ -251,6 +251,8 @@ abstract final class MultiPingConfig {
         }
         final fallback = renamed[group['empty-fallback']?.toString()];
         if (fallback != null) group['empty-fallback'] = fallback;
+        final selected = renamed[group['default-selected']?.toString()];
+        if (selected != null) group['default-selected'] = selected;
       }
       proxies.addAll(probeProxies);
       groups.addAll(probeGroups);
@@ -349,13 +351,127 @@ abstract final class MultiPingConfig {
     final out = <RegExp>[];
     for (final part in raw.split('`')) {
       if (part.isEmpty) continue;
-      try {
-        out.add(RegExp(part));
-      } on FormatException {
-        // нестандартный синтаксис regexp2: оставляем без падения
-      }
+      final compiled = _compileMihomoRegexp(part);
+      if (compiled != null) out.add(compiled);
     }
     return out;
+  }
+
+  // mihomo компилирует filter через dlclark/regexp2, где приняты встроенные флаги вроде (?i)hk
+  static RegExp? _compileMihomoRegexp(String part) {
+    var caseSensitive = true;
+    var multiLine = false;
+    var dotAll = false;
+    var body = part;
+    final leading = RegExp(r'^(\^?)((?:\(\?[ims-]+\))+)').firstMatch(body);
+    if (leading != null) {
+      for (final g in RegExp(r'\(\?([ims-]+)\)').allMatches(leading.group(2)!)) {
+        var enable = true;
+        for (final ch in g.group(1)!.split('')) {
+          if (ch == '-') {
+            enable = false;
+          } else if (ch == 'i') {
+            caseSensitive = !enable;
+          } else if (ch == 'm') {
+            multiLine = enable;
+          } else if (ch == 's') {
+            dotAll = enable;
+          }
+        }
+      }
+      body = '${leading.group(1)!}${body.substring(leading.end)}';
+    }
+    try {
+      return RegExp(
+        body,
+        caseSensitive: caseSensitive,
+        multiLine: multiLine,
+        dotAll: dotAll,
+      );
+    } on FormatException {
+      final rewritten = _rewriteInlineIgnoreCase(body, !caseSensitive);
+      if (rewritten == null) return null;
+      try {
+        return RegExp(
+          rewritten,
+          caseSensitive: caseSensitive,
+          multiLine: multiLine,
+          dotAll: dotAll,
+        );
+      } on FormatException {
+        return null;
+      }
+    }
+  }
+
+  static String? _rewriteInlineIgnoreCase(String src, bool baseIgnoreCase) {
+    final buf = StringBuffer();
+    final stack = <bool>[];
+    var ignoreCase = baseIgnoreCase;
+    var inClass = false;
+    var classStart = -1;
+    var changed = false;
+    for (var i = 0; i < src.length; i++) {
+      final c = src[i];
+      if (c == r'\' && i + 1 < src.length) {
+        buf
+          ..write(c)
+          ..write(src[++i]);
+        continue;
+      }
+      if (inClass) {
+        if (c == ']' && i > classStart) inClass = false;
+        buf.write(c);
+        continue;
+      }
+      if (c == '[') {
+        inClass = true;
+        classStart = i + (i + 1 < src.length && src[i + 1] == '^' ? 2 : 1);
+        buf.write(c);
+        continue;
+      }
+      if (c == '(') {
+        final m = RegExp(r'^\(\?([ims-]+)([:)])').firstMatch(src.substring(i));
+        if (m != null) {
+          var nextIgnore = ignoreCase;
+          var enable = true;
+          for (final ch in m.group(1)!.split('')) {
+            if (ch == '-') {
+              enable = false;
+            } else if (ch == 'i') {
+              nextIgnore = enable;
+            }
+          }
+          changed = true;
+          if (m.group(2) == ')') {
+            ignoreCase = nextIgnore;
+          } else {
+            stack.add(ignoreCase);
+            ignoreCase = nextIgnore;
+            buf.write('(?:');
+          }
+          i += m.end - 1;
+          continue;
+        }
+        stack.add(ignoreCase);
+        buf.write(c);
+        continue;
+      }
+      if (c == ')') {
+        if (stack.isNotEmpty) ignoreCase = stack.removeLast();
+        buf.write(c);
+        continue;
+      }
+      final code = c.codeUnitAt(0);
+      final isAsciiLetter =
+          (code >= 0x41 && code <= 0x5a) || (code >= 0x61 && code <= 0x7a);
+      if (ignoreCase && !baseIgnoreCase && isAsciiLetter) {
+        buf.write('[${c.toLowerCase()}${c.toUpperCase()}]');
+      } else {
+        buf.write(c);
+      }
+    }
+    return changed ? buf.toString() : null;
   }
 
   static const _commaPayloadRuleTypes = {

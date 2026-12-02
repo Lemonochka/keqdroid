@@ -433,8 +433,8 @@ class LinuxTunnelBackend
 
   static const _runRootDir = '/run/keqdroid';
 
-  // v6 падал под SELinux на Fedora (#36), v7 не знал .policy для polkit 0.105, v8 не учитывал /var/usrlocal и restorecon правила
-  static const _helperVersionMark = '[wrap v9';
+  // v6 падал под SELinux на Fedora (#36), v7 не знал .policy, v8 не знал /var/usrlocal, v9 сверял $0 только с одним путём
+  static const _helperVersionMark = '[wrap v10';
 
   // pkexec даёт root PATH=/usr/sbin:/usr/bin:/sbin:/bin, а на NixOS утилиты лежат только в /run/current-system/sw/bin;
   // дописано в конец, поэтому на других дистрибутивах команды находятся ровно как раньше
@@ -473,6 +473,8 @@ umask 022
 SB="$1"; CFG="$2"; GEO="$3"; SENT="$4"; APPPID="$5"; KIND="$6"
 HELPER=/usr/local/lib/keqdroid/core-tun-root
 CORES=/usr/local/libexec/keqdroid/bin
+IS_HELPER=
+[ "$0" != sh ] && IS_HELPER=1
 case "$KIND" in xray) NAME=keqrnel; EXT=json ;; mihomo) NAME=mihomo; EXT=yaml ;; *) exit 5 ;; esac
 case "$APPPID" in ''|*[!0-9]*) exit 5 ;; esac
 OWNER="${PKEXEC_UID:-$(id -u)}"
@@ -481,12 +483,12 @@ if command -v setpriv >/dev/null 2>&1; then
   GID=$(getent passwd "$OWNER" | cut -d: -f4)
   case "$GID" in ''|*[!0-9]*) exit 5 ;; esac
   as_owner() { setpriv --reuid="$OWNER" --regid="$GID" --clear-groups "$@"; }
-elif [ "$0" = "$HELPER" ]; then
+elif [ -n "$IS_HELPER" ]; then
   exit 5
 else
   as_owner() { "$@"; }
 fi
-if [ "$0" != "$HELPER" ] && [ -f "$HELPER" ] && ! grep -q '\[wrap v9' "$HELPER"; then
+if [ -z "$IS_HELPER" ] && [ -f "$HELPER" ] && ! grep -q '\[wrap v10' "$HELPER"; then
   rm -rf "$HELPER" /usr/local/lib/keqdroid/keqrnel-tun-root /usr/local/lib/keqdroid/cores "$CORES" /etc/polkit-1/rules.d/49-keqdroid-tun.rules /usr/share/polkit-1/actions/com.keqdroid.tun.policy
 fi
 RUN=/run/keqdroid/$OWNER
@@ -498,7 +500,7 @@ SANDBOX=
 mkdir -p /run/keqdroid && rm -rf "$RUN" "$STAGE" && mkdir -m 0755 "$RUN" "$RUN/home" || exit 5
 LOGF=$RUN/core.log
 : >"$LOGF" && chown "$OWNER" "$LOGF" && chmod 0600 "$LOGF" || exit 5
-if [ "$0" = "$HELPER" ]; then
+if [ -n "$IS_HELPER" ]; then
   [ "$(as_owner cat -- "$SB" | sha256sum)" = "$(sha256sum <"$CORES/$NAME")" ] || exit 4
   SB=$CORES/$NAME
 else
@@ -517,7 +519,7 @@ for f in geoip.dat geosite.dat; do
   [ -n "$GEO" ] && as_owner test -f "$GEO/$f" && as_owner cat -- "$GEO/$f" >"$RUN/home/$f"
 done
 : >"$RUN/core.auth"
-echo "[wrap v9] start KIND=$KIND sandbox=${SANDBOX:-no} app=$(kill -0 "$APPPID" 2>/dev/null && echo y || echo n)" >>"$LOGF"
+echo "[wrap v10] start KIND=$KIND sandbox=${SANDBOX:-no} app=$(kill -0 "$APPPID" 2>/dev/null && echo y || echo n)" >>"$LOGF"
 if [ ! -e /dev/net/tun ]; then
   echo "[wrap] /dev/net/tun missing, loading module" >>"$LOGF"
   modprobe tun >>"$LOGF" 2>&1 || echo "[wrap] modprobe tun failed" >>"$LOGF"
@@ -542,7 +544,7 @@ while as_owner test -e "$SENT" && kill -0 "$APPPID" 2>/dev/null; do
   kill -0 "$sb" 2>/dev/null || break
   sleep 1
 done
-echo "[wrap v9] stop sent=$(as_owner test -e "$SENT" && echo y || echo n) app=$(kill -0 "$APPPID" 2>/dev/null && echo y || echo n) core=$(kill -0 "$sb" 2>/dev/null && echo y || echo n)" >>"$LOGF"
+echo "[wrap v10] stop sent=$(as_owner test -e "$SENT" && echo y || echo n) app=$(kill -0 "$APPPID" 2>/dev/null && echo y || echo n) core=$(kill -0 "$sb" 2>/dev/null && echo y || echo n)" >>"$LOGF"
 stop_core
 wait "$sb"
 rm -rf "$STAGE"

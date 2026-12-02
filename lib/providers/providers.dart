@@ -106,10 +106,12 @@ Future<String?> _resolveFirstAddress(
   String host, {
   AppSettings? settings,
   int? localHttpProxyPort,
+  bool allowDirectFallback = true,
 }) => resolveFirstServerAddress(
   host,
   settings: settings,
   localHttpProxyPort: localHttpProxyPort,
+  allowDirectFallback: allowDirectFallback,
 );
 
 @visibleForTesting
@@ -117,11 +119,13 @@ Future<String?> resolveFirstServerAddress(
   String host, {
   AppSettings? settings,
   int? localHttpProxyPort,
+  bool allowDirectFallback = true,
   Future<List<InternetAddress>> Function(String)? lookup,
 }) => DohLookup.resolveServerAddress(
   host,
   settings: settings,
   localHttpProxyPort: localHttpProxyPort,
+  allowDirectFallback: allowDirectFallback,
   systemLookup: lookup,
 );
 

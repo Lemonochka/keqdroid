@@ -527,6 +527,7 @@ class ServersNotifier extends Notifier<ServersState> {
       server.address,
       settings: settings,
       localHttpProxyPort: activeProxyPort,
+      allowDirectFallback: activeProxyPort == null,
     );
 
     final anySpeed = servers.any(
@@ -727,13 +728,15 @@ class ServersNotifier extends Notifier<ServersState> {
       String? serverIp;
       final effectiveType = PingService.effectivePingType(server, pingType);
       if (effectiveType == PingType.url || effectiveType == PingType.speed) {
+        final activeProxyPort = _activeLocalHttpProxyPort(
+          ref,
+          ref.read(storageProvider),
+        );
         serverIp = await _resolveFirstAddress(
           server.address,
           settings: settings,
-          localHttpProxyPort: _activeLocalHttpProxyPort(
-            ref,
-            ref.read(storageProvider),
-          ),
+          localHttpProxyPort: activeProxyPort,
+          allowDirectFallback: activeProxyPort == null,
         );
       }
       if (!ref.mounted) return;

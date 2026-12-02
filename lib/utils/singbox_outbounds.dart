@@ -437,7 +437,7 @@ class SingboxOutbounds {
     return seconds > 0 ? '$seconds' : '';
   }
 
-  static String _uri(
+  static String? _uri(
     String scheme,
     String userInfo,
     String host,
@@ -445,14 +445,20 @@ class SingboxOutbounds {
     String name,
     Map<String, String> query, {
     bool preEncodedUserInfo = false,
-  }) => Uri(
-    scheme: scheme,
-    userInfo: preEncodedUserInfo ? userInfo : userInfoForUri(userInfo),
-    host: host,
-    port: port,
-    queryParameters: query.isEmpty ? null : query,
-    fragment: name.isEmpty ? null : name,
-  ).toString();
+  }) {
+    try {
+      return Uri(
+        scheme: scheme,
+        userInfo: preEncodedUserInfo ? userInfo : userInfoForUri(userInfo),
+        host: host,
+        port: port,
+        queryParameters: query.isEmpty ? null : query,
+        fragment: name.isEmpty ? null : name,
+      ).toString();
+    } on FormatException {
+      return null;
+    }
+  }
 
   static Map<String, dynamic>? _config(String raw) {
     final text = raw.trim();
@@ -533,36 +539,42 @@ class SingboxOutbounds {
     final key = _wgKey(_str(o['private_key']));
     // endpoint 1.11+ держит адрес в peers, старый аутбаунд в server и peer_public_key
     final rawPeers = _maps(o['peers']);
-    final peers = [
-      for (final p in rawPeers.isNotEmpty ? rawPeers : [o])
-        <String, dynamic>{
-          'server': _str(p['address']).isNotEmpty
-              ? _str(p['address'])
-              : _str(p['server']),
-          'port': _int(p['port']) > 0
-              ? _int(p['port'])
-              : _int(p['server_port']),
-          'public-key': _wgKey(
-            _str(p['public_key']).isNotEmpty
-                ? _str(p['public_key'])
-                : _str(p['peer_public_key']),
-          ),
-          if (_str(p['pre_shared_key']).isNotEmpty)
-            'pre-shared-key': _wgKey(_str(p['pre_shared_key'])),
-          'allowed-ips': _list(p['allowed_ips']).isEmpty
-              ? const ['0.0.0.0/0', '::/0']
-              : _list(p['allowed_ips']),
-          if (AwgProfile.parseReserved(p['reserved'] ?? o['reserved'])
-              case final List<int> res)
-            'reserved': res,
-        },
-    ];
+    final peers = <Map<String, dynamic>>[];
+    for (final p in rawPeers.isNotEmpty ? rawPeers : [o]) {
+      final server = _str(p['address']).isNotEmpty
+          ? _str(p['address'])
+          : _str(p['server']);
+      final port = _int(p['port']) > 0
+          ? _int(p['port'])
+          : _int(p['server_port']);
+      final pubKey = _wgKey(
+        _str(p['public_key']).isNotEmpty
+            ? _str(p['public_key'])
+            : _str(p['peer_public_key']),
+      );
+      final rawPsk = _str(p['pre_shared_key']);
+      final psk = rawPsk.isEmpty ? '' : _wgKey(rawPsk);
+      if (server.isEmpty ||
+          port <= 0 ||
+          pubKey.isEmpty ||
+          (rawPsk.isNotEmpty && psk.isEmpty)) {
+        return null;
+      }
+      peers.add({
+        'server': server,
+        'port': port,
+        'public-key': pubKey,
+        if (psk.isNotEmpty) 'pre-shared-key': psk,
+        'allowed-ips': _list(p['allowed_ips']).isEmpty
+            ? const ['0.0.0.0/0', '::/0']
+            : _list(p['allowed_ips']),
+        if (AwgProfile.parseReserved(p['reserved'] ?? o['reserved'])
+            case final List<int> res)
+          'reserved': res,
+      });
+    }
     final first = peers.firstOrNull;
-    if (key.isEmpty ||
-        first == null ||
-        _str(first['server']).isEmpty ||
-        _int(first['port']) <= 0 ||
-        _str(first['public-key']).isEmpty) {
+    if (key.isEmpty || first == null) {
       return null;
     }
     final addresses = _list(o['address']).isNotEmpty
@@ -604,7 +616,15 @@ class SingboxOutbounds {
   static String _wgKey(String raw) {
     final trimmed = raw.trim();
     if (trimmed.isEmpty) return '';
-    return base64.normalize(trimmed.replaceAll('-', '+').replaceAll('_', '/'));
+    try {
+      final padded = base64.normalize(
+        trimmed.replaceAll('-', '+').replaceAll('_', '/'),
+      );
+      if (base64.decode(padded).isEmpty) return '';
+      return padded;
+    } on FormatException {
+      return '';
+    }
   }
 
   static String _str(Object? value) => switch (value) {
