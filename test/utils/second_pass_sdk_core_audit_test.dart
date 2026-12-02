@@ -256,8 +256,11 @@ rules:
 
       final mihomoBin = Platform.isWindows
           ? File('assets/bin/windows/mihomo.exe')
-          : File('assets/bin/linux/mihomo');
-      if (mihomoBin.existsSync()) {
+          : (Platform.isLinux ? File('assets/bin/linux/mihomo') : null);
+      if (mihomoBin != null && mihomoBin.existsSync()) {
+        if (Platform.isLinux && (mihomoBin.statSync().mode & 0x49) == 0) {
+          await Process.run('chmod', ['+x', mihomoBin.path]);
+        }
         final dir = await Directory.systemTemp.createTemp('keq_mp_');
         try {
           final cfgFile = File('${dir.path}/merged.yaml');
@@ -328,8 +331,11 @@ rules:
 
       final mihomoBin = Platform.isWindows
           ? File('assets/bin/windows/mihomo.exe')
-          : File('assets/bin/linux/mihomo');
-      if (mihomoBin.existsSync()) {
+          : (Platform.isLinux ? File('assets/bin/linux/mihomo') : null);
+      if (mihomoBin != null && mihomoBin.existsSync()) {
+        if (Platform.isLinux && (mihomoBin.statSync().mode & 0x49) == 0) {
+          await Process.run('chmod', ['+x', mihomoBin.path]);
+        }
         final dir = await Directory.systemTemp.createTemp('keq_wg_');
         try {
           final cfgFile = File('${dir.path}/wg.yaml');

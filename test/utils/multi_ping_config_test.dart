@@ -771,6 +771,13 @@ rules:
           '$binDir/${Platform.isWindows ? 'mihomo.exe' : 'mihomo'}',
         );
         if (!xrayExe.existsSync() || !mihomoExe.existsSync()) return;
+        if (Platform.isLinux) {
+          for (final bin in [xrayExe, mihomoExe]) {
+            if ((bin.statSync().mode & 0x49) == 0) {
+              await Process.run('chmod', ['+x', bin.path]);
+            }
+          }
+        }
 
         final dir = Directory.systemTemp.createTempSync('multi_ping_live');
         addTearDown(() {

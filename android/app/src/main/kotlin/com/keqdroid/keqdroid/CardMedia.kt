@@ -28,6 +28,7 @@ import java.util.concurrent.Executors
 
 // видео для шапок подписок: гифку разбирал процессор (~50% ядра Pixel 6a на потоке io),
 // видео разбирает аппаратный декодер. Кадры гифки приходят из Flutter, кодирует MediaCodec
+@androidx.annotation.OptIn(markerClass = [UnstableApi::class])
 class CardMedia(private val context: Context, messenger: BinaryMessenger) :
     MethodChannel.MethodCallHandler {
 
