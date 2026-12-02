@@ -120,4 +120,25 @@ class EphemeralXrayPingTest {
         assertEquals(204, res.httpStatus)
         assertEquals(2, calls)
     }
+
+    @Test
+    fun `probe validates expected status per target and retries only transient failures within budget`() {
+        assertTrue(ping.isExpectedProbeStatus("https://connectivitycheck.gstatic.com/generate_204", 204))
+        assertFalse(ping.isExpectedProbeStatus("https://connectivitycheck.gstatic.com/generate_204", 200))
+        assertFalse(ping.isExpectedProbeStatus("https://connectivitycheck.gstatic.com/generate_204", 302))
+        assertTrue(ping.isExpectedProbeStatus("https://one.one.one.one/cdn-cgi/trace", 200))
+        assertFalse(ping.isExpectedProbeStatus("https://one.one.one.one/cdn-cgi/trace", 302))
+        assertTrue(ping.isExpectedProbeStatus("https://example.com/custom", 302))
+
+        assertEquals(2_400, ping.firstProbeAttemptMs(4_000))
+        assertEquals(4_500, ping.firstProbeAttemptMs(8_000))
+        assertEquals(1_000, ping.firstProbeAttemptMs(1_000))
+
+        assertTrue(ping.shouldRetryFailedProbe(502, null, remainingAfterPauseMs = 1_200))
+        assertTrue(ping.shouldRetryFailedProbe(null, java.io.EOFException("eof"), remainingAfterPauseMs = 900))
+        assertFalse(ping.shouldRetryFailedProbe(302, null, remainingAfterPauseMs = 1_200))
+        assertFalse(ping.shouldRetryFailedProbe(407, null, remainingAfterPauseMs = 1_200))
+        assertFalse(ping.shouldRetryFailedProbe(null, java.security.cert.CertificateException("untrusted"), remainingAfterPauseMs = 1_200))
+        assertFalse(ping.shouldRetryFailedProbe(502, null, remainingAfterPauseMs = 400))
+    }
 }

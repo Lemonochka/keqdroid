@@ -416,9 +416,9 @@ object EphemeralXrayPing {
     ): Result {
         while (true) {
             val result = httpProbeViaSocks(testUrl, port, timeoutMs, keepAlive)
-            if (result.success) {
+            if (result.success || result.httpStatus != null) {
                 coreAwake?.set(true)
-                return result
+                if (result.success) return result
             }
             if (!retryProbe(core, coreAwake?.get() == true, System.currentTimeMillis() - coreStartedAt)) return result
             Thread.sleep(200)
@@ -431,6 +431,64 @@ object EphemeralXrayPing {
     internal fun kbps(bytes: Int, elapsedMs: Long): Int = (bytes * 8.0 / 1000.0 / (elapsedMs / 1000.0)).toInt()
 
     internal const val followProbeRedirects: Boolean = false
+    internal const val RETRY_PAUSE_MS: Long = 120L
+    internal const val MIN_RETRY_BUDGET_MS: Int = 650
+
+    internal fun firstProbeAttemptMs(timeoutMs: Int): Int {
+        val clamped = timeoutMs.coerceIn(1_000, 30_000)
+        if (clamped < 2_000) return clamped
+        return ((clamped * 3) / 5).coerceIn(1_200, 4_500)
+    }
+
+    internal fun isExpectedProbeStatus(url: String, code: Int): Boolean {
+        val parsed = runCatching { URL(url) }.getOrNull()
+        val path = parsed?.path.orEmpty().lowercase()
+        if (path.endsWith("/generate_204") || path.endsWith("/gen_204")) {
+            return code == 204
+        }
+        val host = parsed?.host.orEmpty().lowercase()
+        if (path == "/cdn-cgi/trace" ||
+            (host == "www.msftconnecttest.com" && path == "/connecttest.txt")
+        ) {
+            return code in 200..299
+        }
+        return code in 200..399
+    }
+
+    internal fun isCertificateFailure(error: Throwable?): Boolean {
+        var cur = error
+        var depth = 0
+        while (cur != null && depth < 8) {
+            if (cur is java.security.cert.CertificateException ||
+                cur is javax.net.ssl.SSLPeerUnverifiedException
+            ) {
+                return true
+            }
+            val msg = cur.message.orEmpty()
+            if (msg.contains("CertPathValidatorException", ignoreCase = true) ||
+                msg.contains("Trust anchor", ignoreCase = true) ||
+                msg.contains("CERTIFICATE_VERIFY_FAILED", ignoreCase = true)
+            ) {
+                return true
+            }
+            cur = cur.cause
+            depth++
+        }
+        return false
+    }
+
+    internal fun shouldRetryFailedProbe(
+        httpStatus: Int?,
+        error: Throwable?,
+        remainingAfterPauseMs: Int,
+    ): Boolean {
+        if (remainingAfterPauseMs < MIN_RETRY_BUDGET_MS) return false
+        if (isCertificateFailure(error)) return false
+        if (httpStatus != null) {
+            return httpStatus >= 500 || httpStatus == 408 || httpStatus == 429
+        }
+        return true
+    }
 
     internal inline fun runProbeAttempts(keepAlive: Boolean, probe: () -> Result): Result {
         var best: Result? = null
@@ -442,13 +500,31 @@ object EphemeralXrayPing {
                 if (attempt == 0 || best == null) throw e
                 break
             }
-            if (!result.success) return result
+            if (!result.success) {
+                if (attempt > 0 && best != null) break
+                return result
+            }
             val ms = result.latencyMs
             if (best == null || (ms != null && (best.latencyMs == null || ms < best.latencyMs))) {
                 best = result
             }
         }
         return best!!
+    }
+
+    private class AttemptHandle {
+        @Volatile var aborted = false
+        @Volatile var conn: HttpURLConnection? = null
+
+        fun attach(c: HttpURLConnection) {
+            conn = c
+            if (aborted) runCatching { c.disconnect() }
+        }
+
+        fun abort() {
+            aborted = true
+            runCatching { conn?.disconnect() }
+        }
     }
 
     private fun httpProbeViaSocks(
@@ -458,13 +534,119 @@ object EphemeralXrayPing {
         keepAlive: Boolean = true,
     ): Result {
         val safeUrl = ensureHttps(url)
+        val totalMs = timeoutMs.coerceIn(1_000, 30_000)
+        val wallStart = System.currentTimeMillis()
+        val staggerMs = firstProbeAttemptMs(totalMs)
+        val canHedge = totalMs - staggerMs >= MIN_RETRY_BUDGET_MS
+
+        if (!canHedge) {
+            return httpProbeSinglePass(safeUrl, socksPort, totalMs, keepAlive, AttemptHandle()).first
+        }
+
+        val handle1 = AttemptHandle()
+        val handle2 = AttemptHandle()
+        val pool = Executors.newFixedThreadPool(2)
+        return try {
+            val f1 = pool.submit(Callable {
+                httpProbeSinglePass(safeUrl, socksPort, totalMs, keepAlive, handle1)
+            })
+            val firstOrTimeout = try {
+                f1.get(staggerMs.toLong(), TimeUnit.MILLISECONDS)
+            } catch (_: java.util.concurrent.TimeoutException) {
+                null
+            }
+
+            if (firstOrTimeout != null) {
+                val (firstResult, firstErr) = firstOrTimeout
+                if (firstResult.success) return firstResult
+                val elapsed = (System.currentTimeMillis() - wallStart).toInt()
+                val remainingAfterPause = totalMs - elapsed - RETRY_PAUSE_MS.toInt()
+                if (!shouldRetryFailedProbe(firstResult.httpStatus, firstErr, remainingAfterPause)) {
+                    return firstResult
+                }
+                Thread.sleep(RETRY_PAUSE_MS)
+                val secondBudget = totalMs - (System.currentTimeMillis() - wallStart).toInt()
+                if (secondBudget < MIN_RETRY_BUDGET_MS) return firstResult
+                return httpProbeSinglePass(safeUrl, socksPort, secondBudget, keepAlive, handle2).first
+            }
+
+            val hedgeBudget = totalMs - (System.currentTimeMillis() - wallStart).toInt()
+            if (hedgeBudget < MIN_RETRY_BUDGET_MS) {
+                val left = (totalMs - (System.currentTimeMillis() - wallStart)).coerceAtLeast(1L)
+                return runCatching { f1.get(left, TimeUnit.MILLISECONDS).first }
+                    .getOrElse { Result(false, null, "Timeout", null) }
+            }
+
+            val f2 = pool.submit(Callable {
+                httpProbeSinglePass(safeUrl, socksPort, hedgeBudget, keepAlive, handle2)
+            })
+            val deadline = wallStart + totalMs
+            while (true) {
+                if (f1.isDone) {
+                    val (r1, e1) = runCatching { f1.get() }.getOrElse {
+                        Result(false, null, it.message ?: "failed", null) to it
+                    }
+                    if (r1.success || !shouldRetryFailedProbe(r1.httpStatus, e1, MIN_RETRY_BUDGET_MS)) {
+                        handle2.abort()
+                        f2.cancel(true)
+                        return r1
+                    }
+                    if (f2.isDone) {
+                        return runCatching { f2.get().first }
+                            .getOrElse { Result(false, null, it.message ?: "failed", null) }
+                    }
+                }
+                if (f2.isDone) {
+                    val (r2, _) = runCatching { f2.get() }.getOrElse {
+                        Result(false, null, it.message ?: "failed", null) to it
+                    }
+                    if (r2.success) {
+                        handle1.abort()
+                        f1.cancel(true)
+                        return r2
+                    }
+                }
+                val remMs = deadline - System.currentTimeMillis()
+                if (remMs <= 0L) break
+                Thread.sleep(minOf(20L, remMs))
+            }
+            handle1.abort()
+            handle2.abort()
+            f1.cancel(true)
+            f2.cancel(true)
+            Result(false, null, "Timeout", null)
+        } catch (_: InterruptedException) {
+            Thread.currentThread().interrupt()
+            Result(false, null, "Interrupted", null)
+        } finally {
+            handle1.abort()
+            handle2.abort()
+            pool.shutdownNow()
+        }
+    }
+
+    private fun httpProbeSinglePass(
+        safeUrl: String,
+        socksPort: Int,
+        budgetMs: Int,
+        keepAlive: Boolean,
+        handle: AttemptHandle,
+    ): Pair<Result, Throwable?> {
         val proxy = Proxy(Proxy.Type.SOCKS, InetSocketAddress("127.0.0.1", socksPort))
         var connection: HttpURLConnection? = null
-        val connectTimeoutMs = min(timeoutMs, 6_000)
-        val readTimeoutMs = min(timeoutMs, 8_000)
+        val passStart = System.currentTimeMillis()
+        val deadline = passStart + budgetMs
+        val attempts = if (keepAlive) 2 else 1
+        var attemptIndex = 0
         return try {
             // два запроса, берём лучший: первый платит за DNS и TLS, второй по тому же соединению меряет сервер
-            runProbeAttempts(keepAlive) {
+            val res = runProbeAttempts(keepAlive) {
+                if (handle.aborted) throw java.io.IOException("Probe aborted")
+                val curAttempt = attemptIndex++
+                val left = (deadline - System.currentTimeMillis()).toInt()
+                if (left <= 0) throw java.net.SocketTimeoutException("Timeout")
+                val connectTimeoutMs = min(left, 6_000)
+                val readTimeoutMs = min(left, 8_000)
                 val start = System.currentTimeMillis()
                 val conn = (URL(safeUrl).openConnection(proxy) as HttpURLConnection).apply {
                     // всегда GET: на HEAD generate_204 и connecttest.txt у пользователей не отвечали, а Cloudflare с GET работал
@@ -475,29 +657,36 @@ object EphemeralXrayPing {
                     setRequestProperty("User-Agent", "KEQDIS/1.0")
                 }
                 connection = conn
+                handle.attach(conn)
 
                 val code = conn.responseCode
                 val elapsed = (System.currentTimeMillis() - start).toInt()
+                val ok = isExpectedProbeStatus(safeUrl, code)
 
-                // тело дочитываем: иначе соединение не вернётся в пул, и второй запрос померит то же, что первый
-                if (code != 204) {
+                // дочитываем до 64 КБ только перед вторым запросом по тому же соединению
+                if (ok && code != 204 && curAttempt + 1 < attempts) {
                     runCatching {
-                        conn.inputStream?.use { stream ->
+                        conn.inputStream?.use { s ->
                             val buf = ByteArray(1024)
-                            while (stream.read(buf) >= 0) { }
+                            var drained = 0
+                            while (drained < 65_536 && System.currentTimeMillis() < deadline && !handle.aborted) {
+                                val n = s.read(buf)
+                                if (n < 0) break
+                                drained += n
+                            }
                         }
                     }
                 }
 
-                val ok = code in 200..399 || code == 204
-                Result(ok, elapsed, if (ok) null else "HTTP $code", code)
+                Result(ok, if (ok) elapsed else null, if (ok) null else "HTTP $code", code)
             }
+            res to null
         } catch (e: Exception) {
             // мимо NativeLog: мёртвый сервер в замере не сбой приложения, а прогон подписки вытеснил бы из журнала всё
             Log.w(TAG, "httpProbeViaSocks failed: ${e.message}")
-            Result(false, null, e.message ?: e.javaClass.simpleName, null)
+            Result(false, null, e.message ?: e.javaClass.simpleName, null) to e
         } finally {
-            connection?.disconnect()
+            runCatching { connection?.disconnect() }
         }
     }
 

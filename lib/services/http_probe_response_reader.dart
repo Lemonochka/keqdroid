@@ -23,6 +23,8 @@ class HttpProbeResponseReader {
 
   static const _maxHeaderBytes = 64 * 1024;
   static const _maxChunkLineBytes = 8 * 1024;
+  static const _maxKeepAliveDrainBytes = 64 * 1024;
+  static const _maxTrailerLines = 64;
 
   late final StreamSubscription<List<int>> _sub;
   final List<int> _buffer = [];
@@ -52,7 +54,8 @@ class HttpProbeResponseReader {
     final head = await _readDelimited(deadline, header: true);
 
     final lines = head.split('\r\n');
-    final status = _parseStatus(lines.isEmpty ? '' : lines.first);
+    final statusLine = lines.isEmpty ? '' : lines.first;
+    final status = _parseStatus(statusLine);
     final headers = <String, String>{};
     for (final line in lines.skip(1)) {
       final i = line.indexOf(':');
@@ -62,36 +65,49 @@ class HttpProbeResponseReader {
             .trim();
       }
     }
-    final closing = (headers['connection'] ?? '').toLowerCase().contains(
-      'close',
-    );
+    final connHeader = (headers['connection'] ?? '').toLowerCase();
+    final isHttp10 = statusLine.toUpperCase().startsWith('HTTP/1.0 ');
+    final explicitClose =
+        connHeader.contains('close') ||
+        (isHttp10 && !connHeader.contains('keep-alive'));
 
     if (status >= 100 && status < 200) {
       return readResponse(deadline, headOnly: headOnly);
     }
     if (headOnly || status == 204 || status == 304) {
-      return (status: status, closing: closing);
+      return (status: status, closing: explicitClose);
     }
 
     final chunked = (headers['transfer-encoding'] ?? '').toLowerCase().contains(
       'chunked',
     );
     if (chunked) {
-      await _drainChunked(deadline);
-    } else {
-      final length = int.tryParse(headers['content-length'] ?? '');
-      if (length != null) {
-        await _drainExactly(length, deadline);
-      } else if (closing) {
-        while (!_done) {
+      final complete = await _drainChunked(deadline);
+      return (status: status, closing: explicitClose || !complete);
+    }
+    final length = int.tryParse(headers['content-length'] ?? '');
+    if (length != null) {
+      if (length > _maxKeepAliveDrainBytes) {
+        return (status: status, closing: true);
+      }
+      await _drainExactly(length, deadline);
+      return (status: status, closing: explicitClose);
+    }
+
+    // без chunked и Content-Length конец тела определяется только закрытием сокета (RFC 9112 6.3)
+    if (explicitClose) {
+      var drained = 0;
+      try {
+        while (!_done && drained < _maxKeepAliveDrainBytes) {
+          drained += _buffer.length;
           _buffer.clear();
+          if (drained >= _maxKeepAliveDrainBytes) break;
           await _more(deadline);
         }
-        _buffer.clear();
-        if (_error case final error?) throw error;
-      }
+      } catch (_) {}
+      _buffer.clear();
     }
-    return (status: status, closing: closing);
+    return (status: status, closing: true);
   }
 
   Future<void> _drainExactly(int count, DateTime deadline) async {
@@ -105,7 +121,8 @@ class HttpProbeResponseReader {
     _buffer.removeRange(0, remaining);
   }
 
-  Future<void> _drainChunked(DateTime deadline) async {
+  Future<bool> _drainChunked(DateTime deadline) async {
+    var total = 0;
     while (true) {
       final sizeLine = await _readDelimited(deadline);
       final size = int.tryParse(sizeLine.split(';').first.trim(), radix: 16);
@@ -113,9 +130,16 @@ class HttpProbeResponseReader {
         throw const FormatException('Invalid HTTP chunk size');
       }
       if (size == 0) {
-        while ((await _readDelimited(deadline)).isNotEmpty) {}
-        return;
+        var trailers = 0;
+        while ((await _readDelimited(deadline)).isNotEmpty) {
+          if (++trailers > _maxTrailerLines) return false;
+        }
+        return true;
       }
+      if (size > _maxKeepAliveDrainBytes - total) {
+        return false;
+      }
+      total += size;
       await _drainExactly(size, deadline);
       await _drainExactly(2, deadline);
     }
@@ -152,6 +176,8 @@ class HttpProbeResponseReader {
     if (parts.length < 2) return 0;
     return int.tryParse(parts[1]) ?? 0;
   }
+
+  void pause() => _sub.pause();
 
   Future<void> cancel() async {
     try {

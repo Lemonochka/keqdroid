@@ -285,7 +285,7 @@ class EphemeralXrayPing {
             timeoutMs: timeoutMs,
             keepAlive: keepAlive,
           );
-          if (result.success) coreAwake = true;
+          if (result.success || result.httpStatus != null) coreAwake = true;
           if (result.success ||
               coreAwake ||
               !retryProbeWhileCoreWakesUp(
@@ -457,6 +457,7 @@ class EphemeralXrayPing {
           keepAlive: keepAlive,
         );
         if (probe.success ||
+            probe.httpStatus != null ||
             !retryProbeWhileCoreWakesUp(
               core: core,
               sinceCoreStart: coreLife.elapsed,
@@ -631,6 +632,50 @@ class EphemeralXrayPing {
     return uri.hasQuery ? '$base?${uri.query}' : base;
   }
 
+  static const _retryPause = Duration(milliseconds: 120);
+  static const _minRetryBudgetMs = 650;
+
+  @visibleForTesting
+  static int firstProbeAttemptMs(int timeoutMs) {
+    final clamped = timeoutMs.clamp(1000, 30000);
+    if (clamped < 2000) return clamped;
+    return ((clamped * 3) ~/ 5).clamp(1200, 4500);
+  }
+
+  @visibleForTesting
+  static bool isExpectedProbeStatus(Uri uri, int status) {
+    final path = uri.path.toLowerCase();
+    if (path.endsWith('/generate_204') || path.endsWith('/gen_204')) {
+      return status == 204;
+    }
+    final host = uri.host.toLowerCase();
+    if (path == '/cdn-cgi/trace' ||
+        (host == 'www.msftconnecttest.com' && path == '/connecttest.txt')) {
+      return status >= 200 && status < 300;
+    }
+    return status >= 200 && status < 400;
+  }
+
+  @visibleForTesting
+  static bool shouldRetryFailedProbe({
+    required int? httpStatus,
+    required Object? error,
+    required String errorText,
+    required int remainingAfterPauseMs,
+  }) {
+    if (remainingAfterPauseMs < _minRetryBudgetMs) return false;
+    if (error is CertificateException ||
+        errorText.contains('CERTIFICATE_VERIFY_FAILED') ||
+        errorText.contains('unable to get local issuer certificate') ||
+        errorText.contains('self signed certificate')) {
+      return false;
+    }
+    if (httpStatus != null) {
+      return httpStatus >= 500 || httpStatus == 408 || httpStatus == 429;
+    }
+    return true;
+  }
+
   @visibleForTesting
   static Future<UrlTestResult> httpProbeViaSocks({
     required String testUrl,
@@ -638,25 +683,175 @@ class EphemeralXrayPing {
     required int timeoutMs,
     bool keepAlive = true,
   }) async {
-    final uri = Uri.parse(_ensureHttps(testUrl));
+    final uri = Uri.tryParse(_ensureHttps(testUrl));
+    if (uri == null || uri.host.isEmpty) {
+      return (
+        success: false,
+        latencyMs: null,
+        error: 'Invalid URL',
+        httpStatus: null,
+      );
+    }
+    final totalMs = timeoutMs.clamp(1000, 30000);
+    final wallClock = Stopwatch()..start();
+    final staggerMs = firstProbeAttemptMs(totalMs);
+
+    final handle1 = _ProbeAttemptHandle();
+    final pass1Future = _httpProbeSinglePass(
+      uri: uri,
+      socksPort: socksPort,
+      budgetMs: totalMs,
+      keepAlive: keepAlive,
+      handle: handle1,
+    );
+
+    final canHedge = totalMs - staggerMs >= _minRetryBudgetMs;
+    if (!canHedge) {
+      return (await pass1Future).result;
+    }
+
+    // первая попытка идёт с полным бюджетом totalMs: медленное рукопожатие длинной цепочки не рубится на полпути,
+    // а при тихой потере пакета на пороге staggerMs рядом стартует страховочная вторая попытка
+    var pass1Done = false;
+    late ({UrlTestResult result, Object? rawError}) first;
+    final signal1 = Completer<void>();
+    unawaited(
+      pass1Future.then((v) {
+        first = v;
+        pass1Done = true;
+        if (!signal1.isCompleted) signal1.complete();
+      }),
+    );
+
+    await Future.any<void>([
+      signal1.future,
+      Future<void>.delayed(Duration(milliseconds: staggerMs)),
+    ]);
+
+    if (pass1Done) {
+      if (first.result.success) return first.result;
+      final remainingAfterPauseMs =
+          totalMs - wallClock.elapsedMilliseconds - _retryPause.inMilliseconds;
+      if (!shouldRetryFailedProbe(
+        httpStatus: first.result.httpStatus,
+        error: first.rawError,
+        errorText: first.result.error,
+        remainingAfterPauseMs: remainingAfterPauseMs,
+      )) {
+        return first.result;
+      }
+      await Future<void>.delayed(_retryPause);
+      final secondBudgetMs = totalMs - wallClock.elapsedMilliseconds;
+      if (secondBudgetMs < _minRetryBudgetMs) return first.result;
+      final handle2 = _ProbeAttemptHandle();
+      final second = await _httpProbeSinglePass(
+        uri: uri,
+        socksPort: socksPort,
+        budgetMs: secondBudgetMs,
+        keepAlive: keepAlive,
+        handle: handle2,
+      );
+      return second.result;
+    }
+
+    final hedgeBudgetMs = totalMs - wallClock.elapsedMilliseconds;
+    if (hedgeBudgetMs < _minRetryBudgetMs) {
+      return (await pass1Future).result;
+    }
+
+    final handle2 = _ProbeAttemptHandle();
+    var pass2Done = false;
+    late ({UrlTestResult result, Object? rawError}) second;
+    final doneWinner = Completer<UrlTestResult>();
+
+    void checkBoth() {
+      if (doneWinner.isCompleted) return;
+      if (pass1Done && first.result.success) {
+        handle2.abort();
+        doneWinner.complete(first.result);
+        return;
+      }
+      if (pass2Done && second.result.success) {
+        handle1.abort();
+        doneWinner.complete(second.result);
+        return;
+      }
+      if (pass1Done &&
+          !shouldRetryFailedProbe(
+            httpStatus: first.result.httpStatus,
+            error: first.rawError,
+            errorText: first.result.error,
+            remainingAfterPauseMs: _minRetryBudgetMs,
+          )) {
+        handle2.abort();
+        doneWinner.complete(first.result);
+        return;
+      }
+      if (pass1Done && pass2Done) {
+        doneWinner.complete(second.result);
+      }
+    }
+
+    unawaited(signal1.future.then((_) => checkBoth()));
+    final pass2Future = _httpProbeSinglePass(
+      uri: uri,
+      socksPort: socksPort,
+      budgetMs: hedgeBudgetMs,
+      keepAlive: keepAlive,
+      handle: handle2,
+    );
+    unawaited(
+      pass2Future.then((v) {
+        second = v;
+        pass2Done = true;
+        checkBoth();
+      }),
+    );
+
+    try {
+      return await doneWinner.future;
+    } finally {
+      handle1.abort();
+      handle2.abort();
+    }
+  }
+
+  static Future<({UrlTestResult result, Object? rawError})>
+  _httpProbeSinglePass({
+    required Uri uri,
+    required int socksPort,
+    required int budgetMs,
+    required bool keepAlive,
+    required _ProbeAttemptHandle handle,
+  }) async {
     final host = uri.host;
     final port = uri.hasPort ? uri.port : 443;
     final path = requestTargetOf(uri);
-    final connectTimeout = Duration(milliseconds: timeoutMs.clamp(1000, 6000));
-    final readTimeout = Duration(milliseconds: timeoutMs.clamp(1000, 8000));
+    final passDeadline = DateTime.now().add(Duration(milliseconds: budgetMs));
+    Duration left([int capMs = 8000]) {
+      if (handle.aborted) throw const SocketException('Probe aborted');
+      final ms = passDeadline.difference(DateTime.now()).inMilliseconds;
+      if (ms <= 0) throw TimeoutException('Timeout');
+      return Duration(milliseconds: ms > capMs ? capMs : ms);
+    }
 
     Socket? raw;
-    HttpProbeResponseReader? reader;
+    SecureSocket? tls;
+    HttpProbeResponseReader? connectReader;
+    HttpProbeResponseReader? tlsReader;
+    var closed = false;
     try {
       // HttpClient не переиспользует туннель CONNECT: каждый запрос платил заново TCP, CONNECT и TLS,
       // и сервер с честными 50 мс показывал 200
       raw = await Socket.connect(
         InternetAddress.loopbackIPv4,
         socksPort,
-        timeout: connectTimeout,
+        timeout: left(6000),
       );
+      handle.attach(raw);
+      if (handle.aborted) throw const SocketException('Probe aborted');
       raw.setOption(SocketOption.tcpNoDelay, true);
-      reader = HttpProbeResponseReader(raw);
+      connectReader = HttpProbeResponseReader(raw);
 
       final bracketedHost = host.contains(':') ? '[$host]' : host;
       final hostHeader = port == 443 ? bracketedHost : '$bracketedHost:$port';
@@ -664,36 +859,49 @@ class EphemeralXrayPing {
         'CONNECT $bracketedHost:$port HTTP/1.1\r\n'
         'Host: $bracketedHost:$port\r\n\r\n',
       );
-      await raw.flush();
-      final tunnel = await reader.readResponse(
-        DateTime.now().add(readTimeout),
+      await raw.flush().timeout(left());
+      final tunnel = await connectReader.readResponse(
+        passDeadline,
         headOnly: true,
       );
       if (tunnel.status < 200 || tunnel.status > 299) {
         return (
-          success: false,
-          latencyMs: null,
-          error: 'proxy CONNECT ${tunnel.status}',
-          httpStatus: tunnel.status,
+          result: (
+            success: false,
+            latencyMs: null,
+            error: 'proxy CONNECT ${tunnel.status}',
+            httpStatus: tunnel.status,
+          ),
+          rawError: null,
         );
       }
 
+      // cancel() на живом Socket вызывает shutdown(receive) в dart:io до SecureSocket.secure
+      connectReader.pause();
       // сырой сокет не проходит через WindowsSystemTrust: без этого на свежей Windows пинг давал N/A всему списку
-      final tls = await SecureSocket.secure(
+      final tlsFuture = SecureSocket.secure(
         raw,
         host: host,
         onBadCertificate: Platform.isWindows
             ? (cert) => windowsTrustsCertificate(cert.der, host)
             : null,
-      ).timeout(connectTimeout);
-      raw = tls;
-      reader = HttpProbeResponseReader(tls);
+      );
+      unawaited(
+        tlsFuture.then((s) {
+          if (closed || handle.aborted) s.destroy();
+        }, onError: (Object _) {}),
+      );
+      tls = await tlsFuture.timeout(left(8000));
+      handle.attach(tls);
+      if (handle.aborted) throw const SocketException('Probe aborted');
+      tlsReader = HttpProbeResponseReader(tls);
 
       // первая попытка платит за рукопожатие, вторая меряет чистое время ответа
       UrlTestResult? best;
       final attempts = keepAlive ? 2 : 1;
       for (var attempt = 0; attempt < attempts; attempt++) {
         try {
+          left();
           final sw = Stopwatch()..start();
           // всегда GET: на HEAD не отвечали как раз gstatic и Microsoft
           tls.write(
@@ -703,20 +911,21 @@ class EphemeralXrayPing {
             'Accept: */*\r\n'
             'Connection: keep-alive\r\n\r\n',
           );
-          await tls.flush();
-          final res = await reader.readResponse(
-            DateTime.now().add(readTimeout),
-          );
+          await tls.flush().timeout(left());
+          final res = await tlsReader.readResponse(passDeadline);
           sw.stop();
 
-          final ok = (res.status >= 200 && res.status < 400);
+          final ok = isExpectedProbeStatus(uri, res.status);
           final result = (
             success: ok,
-            latencyMs: sw.elapsedMilliseconds,
+            latencyMs: ok ? sw.elapsedMilliseconds : null,
             error: ok ? '' : 'HTTP ${res.status}',
             httpStatus: res.status,
           );
-          if (!ok) return result;
+          if (!ok) {
+            if (attempt > 0 && best != null) break;
+            return (result: result, rawError: null);
+          }
           if (best == null || sw.elapsedMilliseconds < best.latencyMs!) {
             best = result;
           }
@@ -726,24 +935,33 @@ class EphemeralXrayPing {
           break;
         }
       }
-      return best!;
-    } on TimeoutException {
+      return (result: best!, rawError: null);
+    } on TimeoutException catch (e) {
       return (
-        success: false,
-        latencyMs: null,
-        error: 'Timeout',
-        httpStatus: null,
+        result: (
+          success: false,
+          latencyMs: null,
+          error: 'Timeout',
+          httpStatus: null,
+        ),
+        rawError: e,
       );
     } catch (e) {
       return (
-        success: false,
-        latencyMs: null,
-        error: e.toString(),
-        httpStatus: null,
+        result: (
+          success: false,
+          latencyMs: null,
+          error: e.toString(),
+          httpStatus: null,
+        ),
+        rawError: e,
       );
     } finally {
-      await reader?.cancel();
+      closed = true;
+      tls?.destroy();
       raw?.destroy();
+      await tlsReader?.cancel();
+      await connectReader?.cancel();
     }
   }
 
@@ -811,5 +1029,29 @@ class EphemeralXrayPing {
       );
     } catch (_) {}
     await Future<void>.delayed(const Duration(milliseconds: 80));
+  }
+}
+
+class _ProbeAttemptHandle {
+  final _sockets = <Socket>[];
+  bool aborted = false;
+
+  void attach(Socket s) {
+    if (aborted) {
+      s.destroy();
+      return;
+    }
+    _sockets.add(s);
+  }
+
+  void abort() {
+    if (aborted) return;
+    aborted = true;
+    for (final s in _sockets) {
+      try {
+        s.destroy();
+      } catch (_) {}
+    }
+    _sockets.clear();
   }
 }

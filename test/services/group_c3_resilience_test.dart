@@ -14,14 +14,22 @@ const _selfSignedP12Base64 =
 
 void main() {
   group('EphemeralXrayPing keep-alive resilience', () {
-    test(
-      'keeps first 204 measurement when upstream drops socket before second keep-alive probe',
-      () async {
-        final p12 = base64.decode(_selfSignedP12Base64);
+    setUpAll(() {
+      final p12 = base64.decode(_selfSignedP12Base64);
+      try {
         SecurityContext.defaultContext.setTrustedCertificatesBytes(
           p12,
           password: 'keqdroid',
         );
+      } on TlsException {
+        // уже добавлен в defaultContext
+      }
+    });
+
+    test(
+      'keeps first 204 measurement when upstream drops socket before second keep-alive probe',
+      () async {
+        final p12 = base64.decode(_selfSignedP12Base64);
         final serverCtx = SecurityContext()
           ..useCertificateChainBytes(p12, password: 'keqdroid')
           ..usePrivateKeyBytes(p12, password: 'keqdroid');
@@ -39,7 +47,6 @@ void main() {
             buf = '';
             requestsSeen++;
             if (requestsSeen == 1) {
-              // Server answers 204 WITHOUT Connection: close, then drops TCP immediately.
               client.write(
                 'HTTP/1.1 204 No Content\r\nContent-Length: 0\r\n\r\n',
               );
@@ -95,6 +102,290 @@ void main() {
         expect(result.success, isTrue, reason: 'error=${result.error}');
         expect(result.httpStatus, 204);
         expect(result.latencyMs, isNotNull);
+      },
+    );
+
+    test(
+      'recovers on a fresh connection when the first proxy attempt hits a transient 502 or reset',
+      () async {
+        final p12 = base64.decode(_selfSignedP12Base64);
+        final serverCtx = SecurityContext()
+          ..useCertificateChainBytes(p12, password: 'keqdroid')
+          ..usePrivateKeyBytes(p12, password: 'keqdroid');
+        final site = await SecureServerSocket.bind(
+          InternetAddress.loopbackIPv4,
+          0,
+          serverCtx,
+        );
+        site.listen((client) {
+          var buf = '';
+          client.listen((chunk) async {
+            buf += latin1.decode(chunk);
+            if (!buf.contains('\r\n\r\n')) return;
+            buf = '';
+            client.write(
+              'HTTP/1.1 204 No Content\r\nContent-Length: 0\r\n\r\n',
+            );
+            await client.flush();
+          }, onError: (Object _) {});
+        }, onError: (Object _) {});
+
+        var proxyConns = 0;
+        final proxy = await ServerSocket.bind(InternetAddress.loopbackIPv4, 0);
+        proxy.listen((client) async {
+          final n = ++proxyConns;
+          var head = '';
+          var tunnelled = false;
+          Socket? upstream;
+          client.listen(
+            (data) async {
+              if (tunnelled) {
+                upstream?.add(data);
+                return;
+              }
+              head += latin1.decode(data);
+              if (!head.contains('\r\n\r\n')) return;
+              // первый дозвон через ядро сорвался с 502, второй проходит штатно
+              if (n == 1) {
+                client.write(
+                  'HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\n\r\n',
+                );
+                await client.flush();
+                client.destroy();
+                return;
+              }
+              tunnelled = true;
+              upstream = await Socket.connect(
+                InternetAddress.loopbackIPv4,
+                site.port,
+              );
+              upstream!.listen(
+                client.add,
+                onDone: client.destroy,
+                onError: (Object _) {},
+              );
+              client.write('HTTP/1.1 200 Connection established\r\n\r\n');
+            },
+            onDone: () => upstream?.destroy(),
+            onError: (Object _) => upstream?.destroy(),
+          );
+        });
+        addTearDown(() async {
+          await proxy.close();
+          await site.close();
+        });
+
+        final result = await EphemeralXrayPing.httpProbeViaSocks(
+          testUrl: 'https://localhost:${site.port}/generate_204',
+          socksPort: proxy.port,
+          timeoutMs: 3000,
+          keepAlive: true,
+        );
+
+        expect(result.success, isTrue, reason: 'error=${result.error}');
+        expect(result.httpStatus, 204);
+        expect(proxyConns, 2);
+      },
+    );
+
+    test(
+      'rejects captive-portal 200 and 302 on generate_204 without retrying, while keeping 302 on custom URLs',
+      () async {
+        final p12 = base64.decode(_selfSignedP12Base64);
+        final serverCtx = SecurityContext()
+          ..useCertificateChainBytes(p12, password: 'keqdroid')
+          ..usePrivateKeyBytes(p12, password: 'keqdroid');
+        var nextStatusLine =
+            'HTTP/1.1 302 Found\r\nLocation: http://portal/\r\nContent-Length: 0\r\n\r\n';
+        var hits = 0;
+        final site = await SecureServerSocket.bind(
+          InternetAddress.loopbackIPv4,
+          0,
+          serverCtx,
+        );
+        site.listen((client) {
+          var buf = '';
+          client.listen((chunk) async {
+            buf += latin1.decode(chunk);
+            if (!buf.contains('\r\n\r\n')) return;
+            buf = '';
+            hits++;
+            client.write(nextStatusLine);
+            await client.flush();
+          }, onError: (Object _) {});
+        }, onError: (Object _) {});
+
+        final proxy = await ServerSocket.bind(InternetAddress.loopbackIPv4, 0);
+        proxy.listen((client) async {
+          final upstream = await Socket.connect(
+            InternetAddress.loopbackIPv4,
+            site.port,
+          );
+          var head = '';
+          var tunnelled = false;
+          upstream.listen(
+            client.add,
+            onDone: client.destroy,
+            onError: (Object _) {},
+          );
+          client.listen(
+            (data) {
+              if (tunnelled) {
+                upstream.add(data);
+                return;
+              }
+              head += latin1.decode(data);
+              if (head.contains('\r\n\r\n')) {
+                tunnelled = true;
+                client.write('HTTP/1.1 200 Connection established\r\n\r\n');
+              }
+            },
+            onDone: upstream.destroy,
+            onError: (Object _) {},
+          );
+        });
+        addTearDown(() async {
+          await proxy.close();
+          await site.close();
+        });
+
+        final redirOn204 = await EphemeralXrayPing.httpProbeViaSocks(
+          testUrl: 'https://localhost:${site.port}/generate_204',
+          socksPort: proxy.port,
+          timeoutMs: 3000,
+        );
+        expect(redirOn204.success, isFalse);
+        expect(redirOn204.httpStatus, 302);
+        expect(hits, 1);
+
+        nextStatusLine =
+            'HTTP/1.1 200 OK\r\nContent-Length: 12\r\n\r\nlogin portal';
+        final htmlOn204 = await EphemeralXrayPing.httpProbeViaSocks(
+          testUrl: 'https://localhost:${site.port}/generate_204',
+          socksPort: proxy.port,
+          timeoutMs: 3000,
+        );
+        expect(htmlOn204.success, isFalse);
+        expect(htmlOn204.httpStatus, 200);
+        expect(hits, 2);
+
+        nextStatusLine =
+            'HTTP/1.1 302 Found\r\nLocation: https://www.example.com/\r\nContent-Length: 0\r\n\r\n';
+        final customUrl = await EphemeralXrayPing.httpProbeViaSocks(
+          testUrl: 'https://localhost:${site.port}/custom-check',
+          socksPort: proxy.port,
+          timeoutMs: 3000,
+        );
+        expect(customUrl.success, isTrue);
+        expect(customUrl.httpStatus, 302);
+      },
+    );
+
+    test(
+      'blackholed proxy stays within the outer timeout budget across both attempts',
+      () async {
+        var blackholeConns = 0;
+        final proxy = await ServerSocket.bind(InternetAddress.loopbackIPv4, 0);
+        final sockets = <Socket>[];
+        proxy.listen((client) {
+          blackholeConns++;
+          sockets.add(client);
+        });
+        addTearDown(() async {
+          for (final s in sockets) {
+            s.destroy();
+          }
+          await proxy.close();
+        });
+
+        final sw = Stopwatch()..start();
+        final result = await EphemeralXrayPing.httpProbeViaSocks(
+          testUrl: 'https://connectivitycheck.gstatic.com/generate_204',
+          socksPort: proxy.port,
+          timeoutMs: 2500,
+        );
+        sw.stop();
+
+        expect(result.success, isFalse);
+        expect(blackholeConns, 2);
+        expect(sw.elapsedMilliseconds, lessThan(3300));
+      },
+    );
+
+    test(
+      'hedged retry keeps a slow 2.2s cold handshake alive inside a 3s budget instead of cutting it off early',
+      () async {
+        final p12 = base64.decode(_selfSignedP12Base64);
+        final serverCtx = SecurityContext()
+          ..useCertificateChainBytes(p12, password: 'keqdroid')
+          ..usePrivateKeyBytes(p12, password: 'keqdroid');
+        final site = await SecureServerSocket.bind(
+          InternetAddress.loopbackIPv4,
+          0,
+          serverCtx,
+        );
+        site.listen((client) {
+          var buf = '';
+          client.listen((chunk) async {
+            buf += latin1.decode(chunk);
+            if (!buf.contains('\r\n\r\n')) return;
+            buf = '';
+            client.write(
+              'HTTP/1.1 204 No Content\r\nContent-Length: 0\r\n\r\n',
+            );
+            await client.flush();
+          }, onError: (Object _) {});
+        }, onError: (Object _) {});
+
+        final proxy = await ServerSocket.bind(InternetAddress.loopbackIPv4, 0);
+        proxy.listen((client) async {
+          var head = '';
+          var tunnelled = false;
+          Socket? upstream;
+          client.listen(
+            (data) async {
+              if (tunnelled) {
+                upstream?.add(data);
+                return;
+              }
+              head += latin1.decode(data);
+              if (!head.contains('\r\n\r\n')) return;
+              // длинная цепочка отвечает на CONNECT 2.2 с: больше порога 1.8 с, но внутри бюджета 3.0 с
+              await Future<void>.delayed(const Duration(milliseconds: 2200));
+              tunnelled = true;
+              try {
+                upstream = await Socket.connect(
+                  InternetAddress.loopbackIPv4,
+                  site.port,
+                );
+                upstream!.listen(
+                  client.add,
+                  onDone: client.destroy,
+                  onError: (Object _) {},
+                );
+                client.write('HTTP/1.1 200 Connection established\r\n\r\n');
+              } catch (_) {
+                client.destroy();
+              }
+            },
+            onDone: () => upstream?.destroy(),
+            onError: (Object _) => upstream?.destroy(),
+          );
+        });
+        addTearDown(() async {
+          await proxy.close();
+          await site.close();
+        });
+
+        final result = await EphemeralXrayPing.httpProbeViaSocks(
+          testUrl: 'https://localhost:${site.port}/generate_204',
+          socksPort: proxy.port,
+          timeoutMs: 3000,
+          keepAlive: false,
+        );
+
+        expect(result.success, isTrue, reason: 'error=${result.error}');
+        expect(result.httpStatus, 204);
       },
     );
   });
@@ -228,15 +519,18 @@ void main() {
       },
     );
 
-    test('assertSafeMihomoForElevated rejects write-to-system and unix socket', () {
-      final unsafe = jsonEncode({
-        'external-controller-unix': '/root/clash.sock',
-        'proxies': <Object>[],
-      });
-      expect(
-        () => CoreConfigGuard.assertSafeMihomoForElevated(unsafe),
-        throwsA(isA<VpnStartException>()),
-      );
-    });
+    test(
+      'assertSafeMihomoForElevated rejects write-to-system and unix socket',
+      () {
+        final unsafe = jsonEncode({
+          'external-controller-unix': '/root/clash.sock',
+          'proxies': <Object>[],
+        });
+        expect(
+          () => CoreConfigGuard.assertSafeMihomoForElevated(unsafe),
+          throwsA(isA<VpnStartException>()),
+        );
+      },
+    );
   });
 }
