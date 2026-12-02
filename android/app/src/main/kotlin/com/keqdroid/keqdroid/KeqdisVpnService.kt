@@ -117,6 +117,88 @@ class KeqdisVpnService : VpnService() {
             (withInternet + whitelistRouted).toList()
         }.getOrDefault(emptyList())
 
+        internal fun collectPhysicalNetworkTag(context: Context): String? = runCatching {
+            val cm = context.getSystemService(ConnectivityManager::class.java) ?: return@runCatching null
+            @Suppress("DEPRECATION")
+            val all = cm.allNetworks.toList()
+            val active = cm.activeNetwork
+            val nets = if (active != null && active !in all) listOf(active) + all else all
+            val capsByNet = HashMap<Network, android.net.NetworkCapabilities>(nets.size)
+            val lpByNet = HashMap<Network, android.net.LinkProperties>(nets.size)
+            val candidates = nets.map { net ->
+                val caps = runCatching { cm.getNetworkCapabilities(net) }.getOrNull()
+                val lp = runCatching { cm.getLinkProperties(net) }.getOrNull()
+                if (caps != null) capsByNet[net] = caps
+                if (lp != null) lpByNet[net] = lp
+                val isVpn = caps?.hasTransport(android.net.NetworkCapabilities.TRANSPORT_VPN) == true ||
+                    (caps != null && !caps.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_NOT_VPN)) ||
+                    (caps != null && !caps.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_NOT_RESTRICTED))
+                val hasInternet = caps != null &&
+                    caps.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
+                    caps.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_NOT_VPN) &&
+                    !caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_VPN)
+                val rank = when {
+                    caps == null -> TRANSPORT_RANK_OTHER
+                    caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_ETHERNET) -> TRANSPORT_RANK_ETHERNET
+                    caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_WIFI) -> TRANSPORT_RANK_WIFI
+                    else -> TRANSPORT_RANK_OTHER
+                }
+                UnderlyingCandidate(
+                    network = net,
+                    isVpn = isVpn,
+                    hasInternet = hasInternet,
+                    hasDefaultRoute = lp?.routes?.any { it.isDefaultRoute } == true,
+                    hasAddress = lp?.linkAddresses?.isNotEmpty() == true,
+                    transportRank = rank,
+                )
+            }
+            val chosen = pickPhysicalUnderlying(active, candidates) ?: return@runCatching null
+            val caps = capsByNet[chosen] ?: return@runCatching null
+            if (caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_CELLULAR)) {
+                return@runCatching "cell"
+            }
+            val kind = when {
+                caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_WIFI) -> "wifi"
+                caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_ETHERNET) -> "eth"
+                else -> "other"
+            }
+            val metered = !caps.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_NOT_METERED)
+            val lp = lpByNet[chosen]
+            val iface = lp?.interfaceName.orEmpty()
+            val v4Subnets = ArrayList<String>()
+            val v6Prefixes = ArrayList<String>()
+            lp?.linkAddresses?.forEach { la ->
+                val raw = la.address.address
+                if (raw.size == 4) {
+                    ipv4SubnetOf(raw, la.prefixLength)?.let { v4Subnets.add(it) }
+                } else if (raw.size == 16) {
+                    ipv6Prefix64Of(raw, la.prefixLength)?.let { v6Prefixes.add(it) }
+                }
+            }
+            val v4Gateways = ArrayList<String>()
+            lp?.routes?.forEach { r ->
+                val gw = r.gateway
+                if (r.isDefaultRoute && gw is java.net.Inet4Address && !gw.isAnyLocalAddress) {
+                    gw.hostAddress?.let { v4Gateways.add(it) }
+                }
+            }
+            val v4Dns = ArrayList<String>()
+            lp?.dnsServers?.forEach { dns ->
+                if (dns is java.net.Inet4Address) {
+                    usablePhysicalDnsServer(dns.hostAddress)?.let { v4Dns.add(it) }
+                }
+            }
+            physicalNetworkTagOf(
+                kind = kind,
+                metered = metered,
+                iface = iface,
+                ipv4Subnets = v4Subnets,
+                ipv4Gateways = v4Gateways,
+                ipv4Dns = v4Dns,
+                ipv6Prefixes = v6Prefixes,
+            )
+        }.getOrNull()
+
         const val BROADCAST_ACTION_DISCONNECT = "com.keqdis.vpn.NOTIF_DISCONNECT"
 
         const val BROADCAST_VPN_STATUS_CHANGED = "com.keqdis.vpn.STATUS_CHANGED"

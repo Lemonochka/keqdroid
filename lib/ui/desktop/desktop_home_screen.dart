@@ -256,8 +256,18 @@ class _DesktopHomeScreenState extends ConsumerState<DesktopHomeScreen>
         ref.read(subscriptionsProvider.notifier).handAutoSelectTo(null),
       );
     }
-    if (best.id != serversState.activeServerId) {
-      await ref.read(serversProvider.notifier).setActive(best);
+    final currentActiveId = ref.read(serversProvider).activeServerId;
+    if (best.id != currentActiveId ||
+        !ref.read(storageProvider).isActiveServerPersisted(best.id)) {
+      try {
+        await ref.read(serversProvider.notifier).setActive(best);
+      } catch (e, st) {
+        AppLogger.instance.warn(
+          'Hotkey best server not persisted',
+          error: e,
+          stackTrace: st,
+        );
+      }
       if (!mounted) return;
     }
     final status = ref.read(vpnStateProvider).value?.status;
@@ -424,8 +434,13 @@ class _DesktopHomeScreenState extends ConsumerState<DesktopHomeScreen>
     }
   }
 
+  static final bool _isTest = Platform.environment.containsKey('FLUTTER_TEST');
+  Timer? _resumeUpdateTimer;
+
   @override
   void dispose() {
+    _resumeUpdateTimer?.cancel();
+    _resumeUpdateTimer = null;
     HardwareKeyboard.instance.removeHandler(_onGlobalKey);
     if (Platform.isLinux) {
       LinuxBackgroundService.instance.onQuit = null;
@@ -448,6 +463,10 @@ class _DesktopHomeScreenState extends ConsumerState<DesktopHomeScreen>
 
   void _onWindowVisibility(bool visible) {
     if (!mounted) return;
+    if (!visible) {
+      _resumeUpdateTimer?.cancel();
+      _resumeUpdateTimer = null;
+    }
     ref.read(desktopWindowVisibleProvider.notifier).set(visible);
   }
 
@@ -457,10 +476,36 @@ class _DesktopHomeScreenState extends ConsumerState<DesktopHomeScreen>
   void _onMacosWindowVisibility() =>
       _onWindowVisibility(MacosBackgroundService.instance.uiVisible.value);
 
+  void _scheduleResumeUpdates({int attempt = 0}) {
+    _resumeUpdateTimer?.cancel();
+    _resumeUpdateTimer = Timer(Duration(seconds: attempt == 0 ? 3 : 2), () {
+      _resumeUpdateTimer = null;
+      if (!mounted || !ref.read(desktopUiVisibleProvider)) return;
+      final vpnStatus = ref.read(vpnStateProvider).value?.status;
+      if (vpnStatus == VpnStatus.connecting ||
+          vpnStatus == VpnStatus.disconnecting) {
+        if (attempt < 5) _scheduleResumeUpdates(attempt: attempt + 1);
+        return;
+      }
+      unawaited(DesktopBackgroundService.onAppResumed());
+    });
+  }
+
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.hidden ||
+        state == AppLifecycleState.paused) {
+      _resumeUpdateTimer?.cancel();
+      _resumeUpdateTimer = null;
+      return;
+    }
     if (state == AppLifecycleState.resumed) {
-      unawaited(DesktopBackgroundService.onAppResumed());
+      _resumeUpdateTimer?.cancel();
+      if (_isTest) {
+        unawaited(DesktopBackgroundService.onAppResumed());
+        return;
+      }
+      _scheduleResumeUpdates();
     }
   }
 
@@ -532,11 +577,13 @@ class _DesktopHomeScreenState extends ConsumerState<DesktopHomeScreen>
       body: Row(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          LiquidToastSource(
-            child: HalloweenIconScope(
-              child: Material(
-                color: Theme.of(context).colorScheme.surfaceContainerLow,
-                child: DesktopRail(index: _index, onSelect: _selectTab),
+          RepaintBoundary(
+            child: LiquidToastSource(
+              child: HalloweenIconScope(
+                child: Material(
+                  color: Theme.of(context).colorScheme.surfaceContainerLow,
+                  child: DesktopRail(index: _index, onSelect: _selectTab),
+                ),
               ),
             ),
           ),

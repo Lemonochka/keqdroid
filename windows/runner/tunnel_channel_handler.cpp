@@ -1698,6 +1698,24 @@ void RegisterKeqdroidTunnelChannel(flutter::FlutterEngine* engine) {
           return;
         }
 
+        if (call.method_name() == "getPhysicalNetworkTag") {
+          const auto* args = std::get_if<flutter::EncodableMap>(call.arguments());
+          const bool prefer_wifi = ArgBool(args, "preferWifi", false);
+          std::shared_ptr<flutter::MethodResult<flutter::EncodableValue>>
+              shared_result = std::move(result);
+          std::thread([shared_result, prefer_wifi]() {
+            const std::string fp = GetPhysicalNetworkFingerprint(prefer_wifi);
+            PostToPlatformThread([shared_result, fp]() {
+              if (fp.empty()) {
+                shared_result->Success();
+              } else {
+                shared_result->Success(flutter::EncodableValue(fp));
+              }
+            });
+          }).detach();
+          return;
+        }
+
         if (call.method_name() == "getStatus") {
           flutter::EncodableMap status;
           status[flutter::EncodableValue("status")] =

@@ -3,6 +3,7 @@ import 'dart:typed_data';
 
 import '../core/app_logger.dart';
 import '../models/app_settings.dart';
+import '../models/ping_sample.dart';
 import '../models/routing_profile.dart';
 import '../models/server_item.dart';
 import '../models/subscription.dart';
@@ -210,7 +211,22 @@ class SettingsBackupService {
       final servers = await storage.getServers();
       data['servers'] = {
         'activeServerId': storage.getActiveServerId(),
-        'items': servers.map((s) => s.toJson()).toList(),
+        'items': [
+          for (final s in servers)
+            s
+                .copyWith(
+                  pingSamples: [
+                    for (final p
+                        in s.pingSamples.length > PingSample.keep
+                            ? s.pingSamples.sublist(
+                                s.pingSamples.length - PingSample.keep,
+                              )
+                            : s.pingSamples)
+                      p.withoutNetwork(),
+                  ],
+                )
+                .toJson(),
+        ],
       };
     }
 

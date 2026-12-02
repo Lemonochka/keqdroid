@@ -11,16 +11,32 @@ class ServersState {
   // новое на любую перемену, кроме пометки Авто: на ней список не перестраивается целиком,
   // на Pixel 6a перестройка стоила 17-36 мс на нажатие при бюджете кадра 16,7
   final int shape;
+
+  // состав и данные списка без activeServerId: клик по серверу не сбрасывает группы и сортировку
+  final int listShape;
+  final int topology;
+
   static int _shapes = 0;
+
+  static int _computeTopology(List<ServerItem> servers) => Object.hashAll(
+    servers.map(
+      (e) => Object.hash(e.id, e.subscriptionId, e.protocol == 'chain'),
+    ),
+  );
 
   ServersState({
     this.servers = const [],
     this.activeServerId,
     this.isLoading = false,
     this.error,
+    Map<String, ServerItem>? byId,
     int? shape,
-  }) : byId = {for (final s in servers) s.id: s},
-       shape = shape ?? ++_shapes;
+    int? listShape,
+    int? topology,
+  }) : byId = byId ?? {for (final s in servers) s.id: s},
+       shape = shape ?? ++_shapes,
+       listShape = listShape ?? (shape == null ? _shapes : ++_shapes),
+       topology = topology ?? _computeTopology(servers);
 
   ServerItem? get activeServer => byId[activeServerId];
 
@@ -32,15 +48,26 @@ class ServersState {
     bool? isLoading,
     String? error,
     bool keepShape = false,
-  }) => ServersState(
-    servers: servers ?? this.servers,
-    activeServerId: activeServerId == _sentinel
-        ? this.activeServerId
-        : activeServerId as String?,
-    isLoading: isLoading ?? this.isLoading,
-    error: error,
-    shape: keepShape ? shape : null,
-  );
+  }) {
+    final nextLoading = isLoading ?? this.isLoading;
+    final keepList =
+        keepShape ||
+        (servers == null &&
+            nextLoading == this.isLoading &&
+            error == this.error);
+    return ServersState(
+      servers: servers ?? this.servers,
+      activeServerId: activeServerId == _sentinel
+          ? this.activeServerId
+          : activeServerId as String?,
+      isLoading: nextLoading,
+      error: error,
+      byId: servers == null ? byId : null,
+      shape: keepShape ? shape : null,
+      listShape: keepList ? listShape : null,
+      topology: servers == null ? topology : null,
+    );
+  }
 }
 
 class ServersNotifier extends Notifier<ServersState> {
@@ -48,6 +75,9 @@ class ServersNotifier extends Notifier<ServersState> {
   DateTime? _lastAutoPing;
   Timer? _autoSkipSave;
   final _autoSkipBefore = <String, bool>{};
+  final _autoSkipFlushing = <String, bool>{};
+  int _setActiveSeq = 0;
+  String? _persistedActiveId;
 
   @override
   ServersState build() {
@@ -101,12 +131,36 @@ class ServersNotifier extends Notifier<ServersState> {
     await pingAll();
   }
 
+  List<ServerItem> _preserveUnflushedAutoSkip(List<ServerItem> incoming) {
+    if (_autoSkipBefore.isEmpty && _autoSkipFlushing.isEmpty) return incoming;
+    return [
+      for (final s in incoming)
+        if (_autoSkipBefore.containsKey(s.id) && state.byId[s.id] != null)
+          s.autoSkip == state.byId[s.id]!.autoSkip
+              ? s
+              : s.copyWith(autoSkip: state.byId[s.id]!.autoSkip)
+        else if (_autoSkipFlushing.containsKey(s.id))
+          s.autoSkip == _autoSkipFlushing[s.id]!
+              ? s
+              : s.copyWith(autoSkip: _autoSkipFlushing[s.id]!)
+        else
+          s,
+    ];
+  }
+
   Future<void> _load() async {
     final storage = ref.read(storageProvider);
     final servers = await _syncChains(storage, await storage.getServers());
     if (!ref.mounted) return;
+    _setActiveSeq++;
     final activeId = storage.getActiveServerId();
-    state = ServersState(servers: servers, activeServerId: activeId);
+    _persistedActiveId = storage.isActiveServerPersisted(activeId)
+        ? activeId
+        : null;
+    state = ServersState(
+      servers: _preserveUnflushedAutoSkip(servers),
+      activeServerId: activeId,
+    );
   }
 
   Future<List<ServerItem>> _syncChains(
@@ -204,8 +258,20 @@ class ServersNotifier extends Notifier<ServersState> {
   Future<void> reloadPreservingActive() => _load();
 
   Future<void> setActive(ServerItem server) async {
-    await ref.read(storageProvider).setActiveServerId(server.id);
-    state = state.copyWith(activeServerId: server.id);
+    final storage = ref.read(storageProvider);
+    if (state.activeServerId == server.id &&
+        _persistedActiveId == server.id &&
+        storage.isActiveServerPersisted(server.id)) {
+      return;
+    }
+    final seq = ++_setActiveSeq;
+    if (state.activeServerId != server.id) {
+      state = state.copyWith(activeServerId: server.id);
+    }
+    await storage.setActiveServerId(server.id);
+    if (seq == _setActiveSeq && storage.isActiveServerPersisted(server.id)) {
+      _persistedActiveId = server.id;
+    }
   }
 
   Future<void> addManual(String rawConfig) async {
@@ -273,6 +339,9 @@ class ServersNotifier extends Notifier<ServersState> {
     final before = {..._autoSkipBefore};
     _autoSkipBefore.clear();
     final changed = [for (final id in before.keys) ?state.byId[id]];
+    for (final item in changed) {
+      _autoSkipFlushing[item.id] = item.autoSkip;
+    }
     try {
       await ref.read(storageProvider).upsertServers(changed);
     } catch (_) {
@@ -285,6 +354,12 @@ class ServersNotifier extends Notifier<ServersState> {
       }
       state = state.copyWith(servers: list);
       rethrow;
+    } finally {
+      for (final item in changed) {
+        if (_autoSkipFlushing[item.id] == item.autoSkip) {
+          _autoSkipFlushing.remove(item.id);
+        }
+      }
     }
   }
 
@@ -449,7 +524,21 @@ class ServersNotifier extends Notifier<ServersState> {
   }
 
   Future<void> delete(String id) async {
-    await ref.read(storageProvider).deleteServer(id);
+    final storage = ref.read(storageProvider);
+    await storage.deleteServer(id);
+    final wasActive =
+        state.activeServerId == id ||
+        _persistedActiveId == id ||
+        storage.getActiveServerId() == id;
+    if (wasActive) {
+      _setActiveSeq++;
+      _persistedActiveId = null;
+      if (storage.getActiveServerId() == id) {
+        try {
+          await storage.setActiveServerId(null);
+        } catch (_) {}
+      }
+    }
     if (!ref.mounted) return;
     state = state.copyWith(
       servers: state.servers.where((s) => s.id != id).toList(),
@@ -458,15 +547,25 @@ class ServersNotifier extends Notifier<ServersState> {
   }
 
   Future<void> updatePingResults(
-    Map<String, ({int? pingMs, String? lastPingType})> updates,
-  ) async {
+    Map<String, ({int? pingMs, String? lastPingType})> updates, {
+    String? network,
+    bool recordSamples = true,
+  }) async {
     if (updates.isEmpty || !ref.mounted) return;
+    final netTag =
+        network ?? (recordSamples ? await NetworkTagService.current() : null);
+    if (!ref.mounted) return;
     // сливаем внутри очереди storage: запись старого снимка целиком затирала подписку, обновлённую параллельно
     final merged = await ref
         .read(storageProvider)
-        .applyPingUpdates(updates, DateTime.now());
+        .applyPingUpdates(
+          updates,
+          DateTime.now(),
+          network: netTag,
+          recordSamples: recordSamples,
+        );
     if (!ref.mounted) return;
-    state = state.copyWith(servers: merged);
+    state = state.copyWith(servers: _preserveUnflushedAutoSkip(merged));
   }
 
   Future<List<PingResult>> _pingServersWithBatchedUpdates(
@@ -476,6 +575,7 @@ class ServersNotifier extends Notifier<ServersState> {
     final pending = <String, ({int? pingMs, String? lastPingType})>{};
 
     final buffered = <PingResult>[];
+    String? netTag;
 
     final pingingIds = servers.map((s) => s.id).toSet();
     void stopPinging(Iterable<String> ids) {
@@ -509,6 +609,7 @@ class ServersNotifier extends Notifier<ServersState> {
     }
 
     final settings = await ref.read(storageProvider).getSettings();
+    netTag = await NetworkTagService.current();
     final vpnState = await _vpnStateForPing();
     final vpnConnected = vpnState?.status == VpnStatus.connected;
     final tunMode = vpnState?.activeMode == ConnectionMode.tun;
@@ -580,12 +681,21 @@ class ServersNotifier extends Notifier<ServersState> {
     }
 
     if (pending.isNotEmpty && ref.mounted) {
+      final afterTag = await NetworkTagService.current(forceRefresh: true);
+      if (!ref.mounted) return results;
+      final handedOver =
+          netTag != null && afterTag != null && netTag != afterTag;
       // сливаем со списком из storage: снимок провайдера затёр бы подписку, обновлённую за время пинга
       final merged = await ref
           .read(storageProvider)
-          .applyPingUpdates(pending, DateTime.now());
+          .applyPingUpdates(
+            pending,
+            DateTime.now(),
+            network: afterTag ?? netTag,
+            recordSamples: !handedOver,
+          );
       if (ref.mounted) {
-        state = state.copyWith(servers: merged);
+        state = state.copyWith(servers: _preserveUnflushedAutoSkip(merged));
       }
     }
     if (ref.mounted) {
@@ -599,7 +709,7 @@ class ServersNotifier extends Notifier<ServersState> {
         .read(storageProvider)
         .applyNamesFallback(serverId, at);
     if (!ref.mounted) return;
-    state = state.copyWith(servers: merged);
+    state = state.copyWith(servers: _preserveUnflushedAutoSkip(merged));
   }
 
   bool _ipv6Probing = false;
@@ -630,7 +740,7 @@ class ServersNotifier extends Notifier<ServersState> {
       if (probed.isEmpty || !ref.mounted) return;
       final merged = await storage.applyIpv6Probe(probed, DateTime.now());
       if (!ref.mounted) return;
-      state = state.copyWith(servers: merged);
+      state = state.copyWith(servers: _preserveUnflushedAutoSkip(merged));
       final carrying = probed.values.where((v) => v).length;
       AppLogger.instance.info(
         'IPv6 check: $carrying of ${probed.length} server(s) carry IPv6',
@@ -739,6 +849,7 @@ class ServersNotifier extends Notifier<ServersState> {
           allowDirectFallback: activeProxyPort == null,
         );
       }
+      final netBefore = await NetworkTagService.current();
       if (!ref.mounted) return;
       final result = await PingService.ping(
         server,
@@ -757,12 +868,19 @@ class ServersNotifier extends Notifier<ServersState> {
           ref.read(storageProvider).getClashTemplate,
         ),
       );
-      await updatePingResults({
-        serverId: (
-          pingMs: result.success ? result.latencyMs : null,
-          lastPingType: PingService.pingTypeToStored(result.pingType),
-        ),
-      });
+      final netAfter = await NetworkTagService.current(forceRefresh: true);
+      final handedOver =
+          netBefore != null && netAfter != null && netBefore != netAfter;
+      await updatePingResults(
+        {
+          serverId: (
+            pingMs: result.success ? result.latencyMs : null,
+            lastPingType: PingService.pingTypeToStored(result.pingType),
+          ),
+        },
+        network: netAfter ?? netBefore,
+        recordSamples: !handedOver,
+      );
       if (ref.mounted) {
         unawaited(refreshIpv6Exits([result]));
       }

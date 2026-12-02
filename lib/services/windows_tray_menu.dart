@@ -409,18 +409,31 @@ class WindowsTrayMenu with TrayListener {
     }
     if (server == null) return;
     await _ref.read(subscriptionsProvider.notifier).releaseMainGroup(server);
+    final currentServers = _ref.read(serversProvider);
     final status =
         _ref.read(vpnStateProvider).value?.status ?? VpnStatus.disconnected;
     final tunnelActive =
         status == VpnStatus.connected || status == VpnStatus.connecting;
-    if (tunnelActive && server.id == serversState.activeServer?.id) return;
+    if (tunnelActive &&
+        server.id == currentServers.activeServer?.id &&
+        _ref.read(storageProvider).isActiveServerPersisted(server.id)) {
+      return;
+    }
     final subs = _ref.read(subscriptionsProvider).value ?? const [];
     if (subs.any((s) => s.autoSelect)) {
       unawaited(
         _ref.read(subscriptionsProvider.notifier).handAutoSelectTo(null),
       );
     }
-    await _ref.read(serversProvider.notifier).setActive(server);
+    try {
+      await _ref.read(serversProvider.notifier).setActive(server);
+    } catch (e, st) {
+      AppLogger.instance.warn(
+        'Tray server selection not persisted',
+        error: e,
+        stackTrace: st,
+      );
+    }
     if (tunnelActive) {
       await _ref.read(vpnStateProvider.notifier).reconnectToActiveServer();
     }

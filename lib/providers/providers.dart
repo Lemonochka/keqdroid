@@ -33,6 +33,7 @@ import '../services/linux_firewall.dart';
 import '../services/expiry_reminder.dart';
 import '../services/mihomo_groups_api.dart';
 import '../services/names_fallback.dart';
+import '../services/network_tag_service.dart';
 import '../services/notification_service.dart';
 import '../services/ping_service.dart';
 import '../services/rule_list_service.dart';
@@ -68,6 +69,7 @@ import '../utils/process_name_utils.dart';
 import '../utils/local_vpn_proxy.dart' show localProxyCredentialsSync;
 import '../utils/mihomo_api_session.dart';
 import '../utils/mihomo_config_gen.dart';
+import '../utils/off_ui_isolate.dart';
 import '../utils/owner_guard.dart';
 import '../utils/proxy_chain.dart';
 import '../utils/proxy_link.dart';
@@ -175,10 +177,11 @@ final exitIpProvider = FutureProvider.autoDispose<ExitIp?>((ref) async {
   final connected = ref.watch(
     vpnStateProvider.select((a) => a.value?.status == VpnStatus.connected),
   );
+  if (!connected) return null;
   final serverId = ref.watch(serversProvider.select((s) => s.activeServer?.id));
   // на mihomo сервер меняется без отключения, и вопрос в середине смены ушёл бы через прежний
   final switching = ref.watch(vpnServerSwitchInProgressProvider);
-  if (!connected || serverId == null || switching) return null;
+  if (serverId == null || switching) return null;
   for (final pause in _exitIpRetryPauses) {
     if (pause > Duration.zero) await Future<void>.delayed(pause);
     if (!ref.mounted) return null;

@@ -9,6 +9,7 @@ import 'package:dio/io.dart';
 import '../platform/windows_cert_trust.dart';
 import '../utils/doh_lookup.dart';
 import '../utils/local_vpn_proxy.dart';
+import '../utils/off_ui_isolate.dart';
 import 'package:flutter/foundation.dart' show compute, visibleForTesting;
 import 'package:flutter/services.dart';
 import 'package:package_info_plus/package_info_plus.dart';
@@ -20,6 +21,7 @@ import '../models/server_item.dart';
 import '../models/subscription.dart';
 import '../services/auto_select_home.dart';
 import '../services/auto_server_select.dart';
+import '../services/network_tag_service.dart';
 import '../services/storage_service.dart';
 import '../services/subscription_body_parser.dart';
 import '../utils/awg_profile.dart';
@@ -1732,6 +1734,196 @@ class SubscriptionService {
   @visibleForTesting
   static String stableKeyForTest(String rawConfig) => _stableKey(rawConfig);
 
+  static List<ServerItem> _mergeConcurrentMetadata({
+    required Map<String, ServerItem> baselineById,
+    required List<ServerItem> latestServers,
+    required String subscriptionId,
+    required Set<String> excludedProtocols,
+    required List<ServerItem> reconciled,
+  }) {
+    final latestById = <String, ServerItem>{
+      for (final s in latestServers)
+        if (s.subscriptionId == subscriptionId) s.id: s,
+    };
+    if (latestById.isEmpty) return reconciled;
+    final usedIds = <String>{};
+    final out = <ServerItem>[];
+    for (var item in reconciled) {
+      usedIds.add(item.id);
+      final base = baselineById[item.id];
+      final live = latestById[item.id];
+      if (live != null && live.configOverridden) {
+        if (!excludedProtocols.contains(protocolFilterKey(live.protocol))) {
+          out.add(live);
+        }
+        continue;
+      }
+      if (base != null && live != null && !identical(base, live)) {
+        if (base.configOverridden && !live.configOverridden) {
+          item = item.copyWith(configOverridden: false);
+        }
+        if (live.lastTestedAt != base.lastTestedAt ||
+            live.pingMs != base.pingMs ||
+            live.lastPingType != base.lastPingType) {
+          item = item.copyWith(
+            pingMs: live.pingMs,
+            lastTestedAt: live.lastTestedAt,
+            lastPingType: live.lastPingType,
+            pingSamples: live.pingSamples,
+          );
+        }
+        if (live.pinnedAt != base.pinnedAt) {
+          item = item.copyWith(pinnedAt: live.pinnedAt);
+        }
+        if (live.customName != base.customName) {
+          item = item.copyWith(customName: live.customName);
+        }
+        if (live.autoSkip != base.autoSkip) {
+          item = item.copyWith(autoSkip: live.autoSkip);
+        }
+        if (live.ipv6CheckedAt != base.ipv6CheckedAt ||
+            live.ipv6Exit != base.ipv6Exit) {
+          item = item.copyWith(
+            ipv6Exit: live.ipv6Exit,
+            ipv6CheckedAt: live.ipv6CheckedAt,
+          );
+        }
+        if (live.namesFallbackAt != base.namesFallbackAt &&
+            item.config == live.config) {
+          item = item.copyWith(namesFallbackAt: live.namesFallbackAt);
+        }
+      }
+      out.add(item);
+    }
+    for (final live in latestById.values) {
+      if (live.configOverridden &&
+          !usedIds.contains(live.id) &&
+          !excludedProtocols.contains(protocolFilterKey(live.protocol))) {
+        out.add(live);
+      }
+    }
+    return out;
+  }
+
+  static ({
+    List<ServerItem> servers,
+    Map<String, int> protocolCounts,
+    String? activeConfig,
+  })
+  _reconcileSubscriptionServers(
+    ({
+      String subscriptionId,
+      Set<String> excludedProtocols,
+      String? activeId,
+      List<ServerItem> oldServers,
+      List<String> rawConfigs,
+    })
+    input,
+  ) {
+    final oldServers = input.oldServers;
+    final oldByStableKey = <String, ServerItem>{
+      for (final s in oldServers) _stableKey(s.config): s,
+    };
+
+    // точный дубль давал два сервера с одним id и duplicate ValueKey в списке;
+    // выбранная или помеченная копия остаётся вместо первой, иначе выбор слетал бы при обновлении
+    final activeConfig = oldServers
+        .where((s) => s.id == input.activeId)
+        .firstOrNull
+        ?.config;
+    final marked = {
+      for (final s in oldServers)
+        if (s.isPinned || s.customName != null || s.autoSkip) s.config,
+    };
+    final sifted = siftProtocols(
+      withoutNameCopies(
+        input.rawConfigs,
+        rank: (c) => c == activeConfig ? 2 : (marked.contains(c) ? 1 : 0),
+      ),
+      input.excludedProtocols,
+    );
+    final uniqueConfigs = sifted.kept;
+
+    final oldByExactConfig = <String, List<ServerItem>>{};
+    for (final s in oldServers) {
+      oldByExactConfig.putIfAbsent(s.config, () => []).add(s);
+    }
+
+    // близкие конфиги могут сойтись на одном stable-ключе, второму новый id
+    final usedOldIds = <String>{};
+    final matched = uniqueConfigs.map((config) {
+      final exactCandidates = oldByExactConfig[config];
+      if (exactCandidates != null) {
+        for (final candidate in exactCandidates) {
+          if (usedOldIds.add(candidate.id)) return candidate;
+        }
+      }
+
+      final key = _stableKey(config);
+      final stableMatch = oldByStableKey[key];
+      if (stableMatch != null && usedOldIds.add(stableMatch.id)) {
+        // правленный руками конфиг не затираем, пока сервер тот же
+        if (stableMatch.configOverridden) return stableMatch;
+        // узел мог смениться, запасной режим проверится заново
+        return stableMatch.copyWith(config: config, namesFallbackAt: null);
+      }
+      return null;
+    }).toList();
+
+    // провайдер сменил адрес, uuid или первый выход json-сервера: узнаём по имени и протоколу,
+    // иначе сервер приходил новым, без пинга и выбранным сервером переставал быть
+    String nameKey(String config) {
+      final probe = ServerItem.fromRaw(config);
+      return '${probe.protocol}|${probe.derivedName}';
+    }
+
+    final unmatchedOld = <String, List<ServerItem>>{};
+    for (final s in oldServers) {
+      if (usedOldIds.contains(s.id) || s.configOverridden) continue;
+      unmatchedOld.putIfAbsent(nameKey(s.config), () => []).add(s);
+    }
+    final unmatchedNew = <String, int>{};
+    for (var i = 0; i < matched.length; i++) {
+      if (matched[i] != null) continue;
+      final key = nameKey(uniqueConfigs[i]);
+      unmatchedNew[key] = (unmatchedNew[key] ?? 0) + 1;
+    }
+
+    ServerItem byName(String config) {
+      final key = nameKey(config);
+      final same = unmatchedOld[key];
+      // два сервера с одним именем по имени не различить
+      if (same != null &&
+          same.length == 1 &&
+          unmatchedNew[key] == 1 &&
+          usedOldIds.add(same.single.id)) {
+        return same.single.copyWith(config: config, namesFallbackAt: null);
+      }
+      return ServerItem.fromRaw(config, subscriptionId: input.subscriptionId);
+    }
+
+    final servers = [
+      for (var i = 0; i < matched.length; i++)
+        matched[i] ?? byName(uniqueConfigs[i]),
+    ];
+
+    // правленные руками серверы, разошедшиеся по ключу, обновление не стирает
+    servers.addAll(
+      oldServers.where(
+        (s) =>
+            s.configOverridden &&
+            !usedOldIds.contains(s.id) &&
+            !input.excludedProtocols.contains(protocolFilterKey(s.protocol)),
+      ),
+    );
+
+    return (
+      servers: servers,
+      protocolCounts: sifted.counts,
+      activeConfig: activeConfig,
+    );
+  }
+
   static Future<List<String>> _parseBodyOffThread(String content) =>
       compute(SubscriptionBodyParser.parseBody, content);
 
@@ -1971,6 +2163,11 @@ class SubscriptionService {
     CancelToken? cancelToken,
   }) async {
     try {
+      final isRealStorage = _storage.runtimeType == StorageService;
+      final existedAtStart =
+          isRealStorage &&
+          (await _storage.getSubscriptions()).any((s) => s.id == sub.id);
+
       final fetched = await _fetchOrFallback(sub, cancelToken);
       final move = await _followMove(sub, fetched, cancelToken);
       final result = move.result;
@@ -1980,103 +2177,70 @@ class SubscriptionService {
           .where((s) => s.subscriptionId == sub.id)
           .toList();
 
-      final oldByStableKey = <String, ServerItem>{
-        for (final s in oldServers) _stableKey(s.config): s,
-      };
-
-      // точный дубль давал два сервера с одним id и duplicate ValueKey в списке;
-      // выбранная или помеченная копия остаётся вместо первой, иначе выбор слетал бы при обновлении
-      final activeConfig = oldServers
-          .where((s) => s.id == activeId)
-          .firstOrNull
-          ?.config;
-      final marked = {
-        for (final s in oldServers)
-          if (s.isPinned || s.customName != null || s.autoSkip) s.config,
-      };
-      final sifted = siftProtocols(
-        withoutNameCopies(
-          result.configs,
-          rank: (c) => c == activeConfig ? 2 : (marked.contains(c) ? 1 : 0),
-        ),
-        sub.excludedProtocols,
+      final reconcileInput = (
+        subscriptionId: sub.id,
+        excludedProtocols: sub.excludedProtocols,
+        activeId: activeId,
+        oldServers: oldServers,
+        rawConfigs: result.configs,
       );
-      final uniqueConfigs = sifted.kept;
+      final useIsolate = oldServers.length + result.configs.length >= 60;
+      final reconciled = useIsolate
+          ? await OffUiIsolate.run(
+              _reconcileSubscriptionServers,
+              reconcileInput,
+              debugName: 'reconcileSubscriptionServers',
+            )
+          : _reconcileSubscriptionServers(reconcileInput);
+      var servers = reconciled.servers;
+      final activeConfig = reconciled.activeConfig;
 
-      final oldByExactConfig = <String, List<ServerItem>>{};
-      for (final s in oldServers) {
-        oldByExactConfig.putIfAbsent(s.config, () => []).add(s);
-      }
-
-      // близкие конфиги могут сойтись на одном stable-ключе, второму новый id
-      final usedOldIds = <String>{};
-      final matched = uniqueConfigs.map((config) {
-        final exactCandidates = oldByExactConfig[config];
-        if (exactCandidates != null) {
-          for (final candidate in exactCandidates) {
-            if (usedOldIds.add(candidate.id)) return candidate;
-          }
+      if (isRealStorage) {
+        final baselineById = {for (final s in oldServers) s.id: s};
+        final merged = await _storage.mergeAndReplaceServersBySubscription(
+          sub.id,
+          servers,
+          abortIfSubscriptionMissing: existedAtStart,
+          merge: (liveAll, rec) {
+            final liveSub = [
+              for (final s in liveAll)
+                if (s.subscriptionId == sub.id) s,
+            ];
+            final liveSubById = {for (final s in liveSub) s.id: s};
+            final overrideRemovedOrReverted = oldServers.any((old) {
+              if (!old.configOverridden) return false;
+              final live = liveSubById[old.id];
+              return live == null || !live.configOverridden;
+            });
+            if (overrideRemovedOrReverted) {
+              return _reconcileSubscriptionServers((
+                subscriptionId: sub.id,
+                excludedProtocols: sub.excludedProtocols,
+                activeId: _storage.getActiveServerId(),
+                oldServers: liveSub,
+                rawConfigs: result.configs,
+              )).servers;
+            }
+            return _mergeConcurrentMetadata(
+              baselineById: baselineById,
+              latestServers: liveAll,
+              subscriptionId: sub.id,
+              excludedProtocols: sub.excludedProtocols,
+              reconciled: rec,
+            );
+          },
+        );
+        if (merged == null) {
+          return UpdateResult(
+            success: false,
+            subscription: sub,
+            error: 'Subscription removed',
+          );
         }
-
-        final key = _stableKey(config);
-        final stableMatch = oldByStableKey[key];
-        if (stableMatch != null && usedOldIds.add(stableMatch.id)) {
-          // правленный руками конфиг не затираем, пока сервер тот же
-          if (stableMatch.configOverridden) return stableMatch;
-          // узел мог смениться, запасной режим проверится заново
-          return stableMatch.copyWith(config: config, namesFallbackAt: null);
-        }
-        return null;
-      }).toList();
-
-      // провайдер сменил адрес, uuid или первый выход json-сервера: узнаём по имени и протоколу,
-      // иначе сервер приходил новым, без пинга и выбранным сервером переставал быть
-      String nameKey(String config) {
-        final probe = ServerItem.fromRaw(config);
-        return '${probe.protocol}|${probe.derivedName}';
+        servers = merged;
+      } else {
+        await _storage.replaceServersBySubscription(sub.id, servers);
       }
-
-      final unmatchedOld = <String, List<ServerItem>>{};
-      for (final s in oldServers) {
-        if (usedOldIds.contains(s.id) || s.configOverridden) continue;
-        unmatchedOld.putIfAbsent(nameKey(s.config), () => []).add(s);
-      }
-      final unmatchedNew = <String, int>{};
-      for (var i = 0; i < matched.length; i++) {
-        if (matched[i] != null) continue;
-        final key = nameKey(uniqueConfigs[i]);
-        unmatchedNew[key] = (unmatchedNew[key] ?? 0) + 1;
-      }
-
-      ServerItem byName(String config) {
-        final key = nameKey(config);
-        final same = unmatchedOld[key];
-        // два сервера с одним именем по имени не различить
-        if (same != null &&
-            same.length == 1 &&
-            unmatchedNew[key] == 1 &&
-            usedOldIds.add(same.single.id)) {
-          return same.single.copyWith(config: config, namesFallbackAt: null);
-        }
-        return ServerItem.fromRaw(config, subscriptionId: sub.id);
-      }
-
-      final servers = [
-        for (var i = 0; i < matched.length; i++)
-          matched[i] ?? byName(uniqueConfigs[i]),
-      ];
-
-      // правленные руками серверы, разошедшиеся по ключу, обновление не стирает
-      servers.addAll(
-        oldServers.where(
-          (s) =>
-              s.configOverridden &&
-              !usedOldIds.contains(s.id) &&
-              !sub.excludedProtocols.contains(protocolFilterKey(s.protocol)),
-        ),
-      );
-
-      await _storage.replaceServersBySubscription(sub.id, servers);
       // серверы уже записаны: без шаблона они работают узлами, как раньше
       try {
         await _storage.setClashTemplate(sub.id, result.clashTemplate);
@@ -2102,7 +2266,8 @@ class SubscriptionService {
           if (_storage.getActiveServerId() == activeId) {
             await _storage.setActiveServerId(replacement);
           }
-        } else if (current.sameServerKey != sameServerKeyOf(activeConfig) &&
+        } else if (!current.configOverridden &&
+            current.sameServerKey != sameServerKeyOf(activeConfig) &&
             await _autoSelectionFor(sub.id, activeId) != null &&
             _storage.getActiveServerId() == activeId) {
           await AutoSelectFollowStore.save(activeId);
@@ -2118,7 +2283,7 @@ class SubscriptionService {
             totalBytes: result.totalBytes,
             expiresAt: result.expiresAt,
             serverCount: servers.length,
-            protocolCounts: sifted.counts,
+            protocolCounts: reconciled.protocolCounts,
             // закреплённый UA не сохраняем как рабочий, иначе после выключения подмены он действовал бы молча
             userAgent: sub.fetchIdentity.activeUserAgent != null
                 ? null
@@ -2190,7 +2355,12 @@ class SubscriptionService {
       if (selection == null || _storage.getActiveServerId() != goneId) {
         return null;
       }
-      final pick = AutoServerSelect.pick(servers, subscriptionId: sub.id);
+      final currentNet = await NetworkTagService.current();
+      final pick = AutoServerSelect.pick(
+        servers,
+        subscriptionId: sub.id,
+        currentNetwork: currentNet,
+      );
       if (pick == null) return null;
       if (selection.home != null) {
         await AutoSelectHomeStore.save(

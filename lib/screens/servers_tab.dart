@@ -58,6 +58,7 @@ import '../providers/traffic_split_provider.dart';
 import '../services/auto_server_select.dart';
 import '../services/exit_ip_service.dart';
 import '../services/file_dialog_service.dart';
+import '../services/network_tag_service.dart';
 import '../services/qr_image_decoder.dart';
 import '../services/screen_qr_capture.dart';
 import '../ui/desktop/desktop_connection_mode.dart';
@@ -328,6 +329,7 @@ class _ServersTabState extends ConsumerState<ServersTab>
 
   bool _handlingLaunchAction = false;
   bool _appInForeground = true;
+  int _selectSeq = 0;
 
   final _headerKey = GlobalKey();
   final _plaqueKey = GlobalKey();
@@ -371,11 +373,34 @@ class _ServersTabState extends ConsumerState<ServersTab>
     });
   }
 
+  static final bool _isTest = Platform.environment.containsKey('FLUTTER_TEST');
+  Timer? _resumePingTimer;
+
+  void _scheduleDesktopResumePing({int attempt = 0}) {
+    _resumePingTimer?.cancel();
+    _resumePingTimer = Timer(
+      Duration(milliseconds: attempt == 0 ? 3500 : 2000),
+      () {
+        _resumePingTimer = null;
+        if (!mounted || !ref.read(desktopUiVisibleProvider)) return;
+        final vpnStatus = ref.read(vpnStateProvider).value?.status;
+        if (vpnStatus == VpnStatus.connecting ||
+            vpnStatus == VpnStatus.disconnecting) {
+          if (attempt < 5) _scheduleDesktopResumePing(attempt: attempt + 1);
+          return;
+        }
+        unawaited(ref.read(serversProvider.notifier).autoPingAll());
+      },
+    );
+  }
+
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     VpnNativeBridge.registerLaunchHandler(null);
     _waveSettleTimer?.cancel();
+    _resumePingTimer?.cancel();
+    _resumePingTimer = null;
     _tickerMode?.removeListener(_onTickerMode);
     _waveCtrl.dispose();
     _stateCtrl.dispose();
@@ -420,13 +445,19 @@ class _ServersTabState extends ConsumerState<ServersTab>
         (!isDesktop && state == AppLifecycleState.inactive);
 
     if (background) {
+      _resumePingTimer?.cancel();
+      _resumePingTimer = null;
       _appInForeground = false;
       _syncHeaderAnimations();
     } else {
       _appInForeground = true;
       _syncHeaderAnimations();
       if (state == AppLifecycleState.resumed) {
-        unawaited(ref.read(serversProvider.notifier).autoPingAll());
+        if (isDesktop && !_isTest) {
+          _scheduleDesktopResumePing();
+        } else {
+          unawaited(ref.read(serversProvider.notifier).autoPingAll());
+        }
       }
       if (Platform.isAndroid && state == AppLifecycleState.resumed) {
         unawaited(_syncVpnStateFromNative());
@@ -676,6 +707,12 @@ class _ServersTabState extends ConsumerState<ServersTab>
     });
 
     if (Platform.isWindows || Platform.isLinux || Platform.isMacOS) {
+      ref.listen<bool>(desktopUiVisibleProvider, (_, visible) {
+        if (!visible) {
+          _resumePingTimer?.cancel();
+          _resumePingTimer = null;
+        }
+      });
       ref.listen<int>(homeTabIndexProvider, (prev, next) {
         final wasVisible = (prev ?? 0) == 0;
         final isVisible = next == 0;
@@ -694,13 +731,15 @@ class _ServersTabState extends ConsumerState<ServersTab>
     final bottomInset = MediaQuery.paddingOf(context).bottom;
 
     // ключи переносят шапку и список между раскладками при повороте вместе с состоянием
-    final header = _ConnectHeader(
-      key: _headerKey,
-      waveCtrl: _waveCtrl,
-      onToggle: _toggleVpn,
-      onJumpToActive: _jumpToActiveServer,
-      plaqueKey: _plaqueKey,
-      buttonKey: _buttonKey,
+    final header = RepaintBoundary(
+      child: _ConnectHeader(
+        key: _headerKey,
+        waveCtrl: _waveCtrl,
+        onToggle: _toggleVpn,
+        onJumpToActive: _jumpToActiveServer,
+        plaqueKey: _plaqueKey,
+        buttonKey: _buttonKey,
+      ),
     );
 
     final modern = ref.watch(
@@ -1427,13 +1466,16 @@ class _ServersTabState extends ConsumerState<ServersTab>
   }
 
   Future<void> _selectServer(ServerItem server) async {
+    final seq = ++_selectSeq;
     final vpnStatus = ref.read(vpnStateProvider).value?.status;
     final tunnelActive =
         vpnStatus == VpnStatus.connected || vpnStatus == VpnStatus.connecting;
     // до проверки на тот же сервер: нажатие на него возвращает ему главную группу шаблона
     await ref.read(subscriptionsProvider.notifier).releaseMainGroup(server);
+    if (!mounted || seq != _selectSeq) return;
     if (tunnelActive &&
-        server.id == ref.read(serversProvider).activeServer?.id) {
+        server.id == ref.read(serversProvider).activeServer?.id &&
+        ref.read(storageProvider).isActiveServerPersisted(server.id)) {
       return;
     }
     final subs = ref.read(subscriptionsProvider).value ?? const [];
@@ -1442,7 +1484,19 @@ class _ServersTabState extends ConsumerState<ServersTab>
         ref.read(subscriptionsProvider.notifier).handAutoSelectTo(null),
       );
     }
-    await ref.read(serversProvider.notifier).setActive(server);
+    try {
+      await ref.read(serversProvider.notifier).setActive(server);
+    } catch (e, st) {
+      AppLogger.instance.warn(
+        'Active server not persisted',
+        error: e,
+        stackTrace: st,
+      );
+      if (mounted && seq == _selectSeq && !tunnelActive) {
+        _showSnack(_shortError(e, context));
+      }
+    }
+    if (!mounted || seq != _selectSeq) return;
     if (tunnelActive) {
       try {
         await ref.read(vpnStateProvider.notifier).reconnectToActiveServer();

@@ -23,6 +23,7 @@ import '../utils/doh_lookup.dart';
 import '../utils/hysteria_uri.dart';
 import '../utils/mihomo_config_gen.dart';
 import '../utils/multi_ping_config.dart';
+import '../utils/off_ui_isolate.dart';
 import '../utils/pooled.dart';
 import '../utils/vpn_core_support.dart';
 
@@ -773,34 +774,57 @@ class PingService {
       return {only.probeId: result};
     }
 
-    final probes = <PingProbe>[];
-    final measured = <_MultiCandidate>[];
-    final out = <String, PingResult>{};
+    final slots =
+        <
+          ({
+            String probeId,
+            String config,
+            String? exitTag,
+            String? resolvedIp,
+            int port,
+          })
+        >[];
     for (final candidate in candidates) {
-      final server = candidate.server;
       final port = await _freePort(avoid: takenPorts);
       takenPorts.add(port);
-      try {
-        probes.add((
-          id: candidate.probeId,
-          configJson: _pingConfigFor(
-            core,
-            server.config,
-            settings,
-            socksPort: port,
-            resolvedServerIp: ips[server.id],
-            outboundInterface: outboundInterface,
-            customOutboundTag: candidate.exitTag,
-          ),
-          port: port,
-        ));
+      slots.add((
+        probeId: candidate.probeId,
+        config: candidate.server.config,
+        exitTag: candidate.exitTag,
+        resolvedIp: ips[candidate.server.id],
+        port: port,
+      ));
+    }
+
+    final batchInput = (
+      slots: slots,
+      settings: settings,
+      core: core,
+      outboundInterface: outboundInterface,
+      httpInbound: !Platform.isAndroid,
+    );
+    final built = slots.length >= 4
+        ? await OffUiIsolate.run(
+            _buildMultiPingBatchSync,
+            batchInput,
+            debugName: 'buildMultiPingBatch',
+          )
+        : _buildMultiPingBatchSync(batchInput);
+
+    final measured = <_MultiCandidate>[];
+    final out = <String, PingResult>{};
+    for (var i = 0; i < candidates.length; i++) {
+      final candidate = candidates[i];
+      final err = built.errorsByIndex[i];
+      if (err == null) {
         measured.add(candidate);
-      } catch (e) {
+      } else {
+        final server = candidate.server;
         final result = PingResult(
           serverId: server.id,
           serverName: server.displayName,
           success: false,
-          error: e.toString(),
+          error: err,
           pingType: PingType.url,
         );
         if (emitImmediate != null && emitImmediate(candidate, result)) {
@@ -809,7 +833,7 @@ class PingService {
         out[candidate.probeId] = result;
       }
     }
-    if (probes.isEmpty) return out;
+    if (built.probes.isEmpty) return out;
 
     final byProbeId = {for (final c in measured) c.probeId: c};
     PingResult toResult(
@@ -828,41 +852,46 @@ class PingService {
     final reported = <String>{};
 
     List<ServerUrlTestResult>? raw;
-    try {
-      raw = await _engine.xrayUrlTestMulti(
-        config: core == VpnBackend.mihomo
-            ? MultiPingConfig.mergeMihomo(
-                probes,
-                httpListeners: !Platform.isAndroid,
-              )
-            : MultiPingConfig.mergeXray(probes),
-        probes: [for (final probe in probes) (probe.id, probe.port)],
-        core: core,
-        testUrl: testUrl,
-        timeoutMs: timeoutMs,
-        keepAlive: settings.pingKeepAlive,
-        onEach: (onResult == null || emitImmediate == null)
-            ? null
-            : (item) {
-                final candidate = byProbeId[item.id];
-                if (candidate == null) return;
-                final result = toResult(
-                  candidate.server,
-                  item.success,
-                  item.latencyMs,
-                  item.error,
-                );
-                if (!emitImmediate(candidate, result)) return;
-                if (!reported.add(item.id)) return;
-                onResult(result);
-              },
+    if (built.mergedConfig != null) {
+      try {
+        raw = await _engine.xrayUrlTestMulti(
+          config: built.mergedConfig!,
+          probes: built.probes,
+          core: core,
+          testUrl: testUrl,
+          timeoutMs: timeoutMs,
+          keepAlive: settings.pingKeepAlive,
+          onEach: (onResult == null || emitImmediate == null)
+              ? null
+              : (item) {
+                  final candidate = byProbeId[item.id];
+                  if (candidate == null) return;
+                  final result = toResult(
+                    candidate.server,
+                    item.success,
+                    item.latencyMs,
+                    item.error,
+                  );
+                  if (!emitImmediate(candidate, result)) return;
+                  if (!reported.add(item.id)) return;
+                  onResult(result);
+                },
+        );
+      } catch (e) {
+        AppLogger.instance.debug(
+          'Multi-ping batch failed, splitting',
+          error: e,
+        );
+        raw = null;
+      }
+    } else if (built.mergeError != null) {
+      AppLogger.instance.debug(
+        'Multi-ping batch merge failed, splitting',
+        error: built.mergeError,
       );
-    } catch (e) {
-      AppLogger.instance.debug('Multi-ping batch failed, splitting', error: e);
-      raw = null;
     }
 
-    if (raw == null || raw.length != probes.length) {
+    if (raw == null || raw.length != built.probes.length) {
       final half = measured.length ~/ 2;
       final left = await _runMultiCandidates(
         measured.sublist(0, half),
@@ -926,6 +955,87 @@ class PingService {
     return choice.backend == VpnBackend.mihomo
         ? VpnBackend.mihomo
         : VpnBackend.xray;
+  }
+
+  static ({
+    List<(String, int)> probes,
+    Map<int, String> errorsByIndex,
+    String? mergedConfig,
+    String? mergeError,
+  })
+  _buildMultiPingBatchSync(
+    ({
+      List<
+        ({
+          String probeId,
+          String config,
+          String? exitTag,
+          String? resolvedIp,
+          int port,
+        })
+      >
+      slots,
+      AppSettings settings,
+      VpnBackend core,
+      String? outboundInterface,
+      bool httpInbound,
+    })
+    input,
+  ) {
+    final probes = <PingProbe>[];
+    final errorsByIndex = <int, String>{};
+    for (var i = 0; i < input.slots.length; i++) {
+      final slot = input.slots[i];
+      try {
+        final configJson = input.core == VpnBackend.mihomo
+            ? MihomoConfigGen.generatePingConfig(
+                slot.config,
+                input.settings,
+                socksPort: slot.port,
+                resolvedServerIp: slot.resolvedIp,
+                httpInbound: input.httpInbound,
+                outboundInterface: input.outboundInterface,
+              )
+            : ConfigGeneratorV2.generatePingConfig(
+                slot.config,
+                input.settings,
+                socksPort: slot.port,
+                resolvedServerIp: slot.resolvedIp,
+                httpInbound: input.httpInbound,
+                outboundInterface: input.outboundInterface,
+                customOutboundTag: slot.exitTag,
+              );
+        probes.add((id: slot.probeId, configJson: configJson, port: slot.port));
+      } catch (e) {
+        errorsByIndex[i] = e.toString();
+      }
+    }
+    if (probes.isEmpty) {
+      return (
+        probes: const [],
+        errorsByIndex: errorsByIndex,
+        mergedConfig: null,
+        mergeError: null,
+      );
+    }
+    String? mergedConfig;
+    String? mergeError;
+    try {
+      mergedConfig = input.core == VpnBackend.mihomo
+          ? MultiPingConfig.mergeMihomo(
+              probes,
+              httpListeners: input.httpInbound,
+            )
+          : MultiPingConfig.mergeXray(probes);
+    } catch (e) {
+      mergeError = e.toString();
+    }
+    return (
+      probes: [for (final probe in probes) (probe.id, probe.port)],
+      errorsByIndex: errorsByIndex,
+      mergedConfig: mergedConfig,
+      mergeError: mergeError,
+    );
   }
 
   static String _pingConfigFor(

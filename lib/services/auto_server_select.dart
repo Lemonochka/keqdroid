@@ -8,15 +8,102 @@ abstract final class AutoServerSelect {
 
   static const failurePenalty = 1000;
 
-  static int? latencyScore(ServerItem server, DateTime now) {
-    final last = server.pingMs;
-    final type = server.lastPingType;
-    if (last == null) return null;
-    if (type != null && !PingSample.latencyTypes.contains(type)) return null;
-    final recent = [
+  static String? _cleanNet(String? currentNetwork) =>
+      (currentNetwork != null && currentNetwork.isNotEmpty)
+      ? currentNetwork
+      : null;
+
+  static List<PingSample> _samplesForNetwork(ServerItem server, String net) {
+    final exact = [
       for (final s in server.pingSamples)
-        if (s.type == type && now.difference(s.at).abs() <= historyWindow) s,
+        if (PingSample.latencyTypes.contains(s.type) && s.network == net) s,
     ];
+    if (exact.isNotEmpty) return exact;
+    return [
+      for (final s in server.pingSamples)
+        if (PingSample.latencyTypes.contains(s.type) && s.network == null) s,
+    ];
+  }
+
+  static bool _onlyForeignSamples(ServerItem server, String? net) =>
+      net != null &&
+      server.pingSamples.isNotEmpty &&
+      server.pingSamples.every(
+        (s) =>
+            !PingSample.latencyTypes.contains(s.type) ||
+            (s.network != null && s.network != net),
+      );
+
+  static bool _expiredFailureOnNetwork(
+    ServerItem server,
+    DateTime now,
+    String? net,
+  ) {
+    if (net == null) return false;
+    final sameNet = _samplesForNetwork(server, net);
+    if (sameNet.isEmpty) return false;
+    final latest = sameNet.last;
+    return latest.ms == null && now.difference(latest.at).abs() > historyWindow;
+  }
+
+  static bool _isRecentlyUrlTested(
+    ServerItem server,
+    DateTime now,
+    String? net,
+  ) {
+    if (net != null && server.pingSamples.isNotEmpty) {
+      final sameNet = _samplesForNetwork(server, net);
+      if (sameNet.isEmpty) return false;
+      final latest = sameNet.last;
+      return latest.type == 'url' &&
+          latest.ms != null &&
+          now.difference(latest.at).abs() <= _recentSelectionWindow;
+    }
+    final testedAt = server.lastTestedAt;
+    return server.lastPingType == 'url' &&
+        server.pingMs != null &&
+        testedAt != null &&
+        now.difference(testedAt).abs() <= _recentSelectionWindow;
+  }
+
+  static int? latencyScore(
+    ServerItem server,
+    DateTime now, {
+    String? currentNetwork,
+  }) {
+    final type = server.lastPingType;
+    final net = _cleanNet(currentNetwork);
+    if (net == null) {
+      final last = server.pingMs;
+      if (last == null) return null;
+      if (type != null && !PingSample.latencyTypes.contains(type)) return null;
+      final recent = [
+        for (final s in server.pingSamples)
+          if (s.type == type && now.difference(s.at).abs() <= historyWindow) s,
+      ];
+      return _scoreSamples(recent, last);
+    }
+
+    // отказы чужой сети (например мобильных БС) обнуляют pingMs, поэтому для знакомой сети берём её последний замер
+    final sameNet = _samplesForNetwork(server, net);
+    if (sameNet.isNotEmpty) {
+      final latest = sameNet.last;
+      final last = latest.ms;
+      if (last == null) return null;
+      final recent = [
+        for (final s in sameNet)
+          if (s.type == latest.type &&
+              now.difference(s.at).abs() <= historyWindow)
+            s,
+      ];
+      return _scoreSamples(recent, last);
+    }
+    if (_onlyForeignSamples(server, net)) return null;
+    if (type != null && !PingSample.latencyTypes.contains(type)) return null;
+    return server.pingMs;
+  }
+
+  static int _scoreSamples(List<PingSample> recent, int last) {
     final answered = [
       for (final s in recent)
         if (s.ms != null) s.ms!,
@@ -31,11 +118,20 @@ abstract final class AutoServerSelect {
   static int? _speedKbps(ServerItem server) =>
       server.lastPingType == 'speed' ? server.pingMs : null;
 
-  static List<ServerItem> _ranked(Iterable<ServerItem> servers, DateTime now) {
+  static List<ServerItem> _ranked(
+    Iterable<ServerItem> servers,
+    DateTime now, {
+    String? currentNetwork,
+  }) {
+    final net = _cleanNet(currentNetwork);
     int tier(ServerItem s) {
-      if (latencyScore(s, now) != null) return 0;
+      if (latencyScore(s, now, currentNetwork: net) != null) return 0;
       if (_speedKbps(s) != null) return 1;
-      if (s.lastTestedAt == null) return 2;
+      if (s.lastTestedAt == null ||
+          _onlyForeignSamples(s, net) ||
+          _expiredFailureOnNetwork(s, now, net)) {
+        return 2;
+      }
       return 3;
     }
 
@@ -47,7 +143,11 @@ abstract final class AutoServerSelect {
       final byTier = tier(a).compareTo(tier(b));
       if (byTier != 0) return byTier;
       final byValue = switch (tier(a)) {
-        0 => latencyScore(a, now)!.compareTo(latencyScore(b, now)!),
+        0 => latencyScore(
+          a,
+          now,
+          currentNetwork: net,
+        )!.compareTo(latencyScore(b, now, currentNetwork: net)!),
         1 => _speedKbps(b)!.compareTo(_speedKbps(a)!),
         _ => 0,
       };
@@ -94,6 +194,7 @@ abstract final class AutoServerSelect {
     String? exclude,
     String? excludeHost,
     String? preferRecentlyTested,
+    String? currentNetwork,
     DateTime? now,
   }) {
     final group = eligible(
@@ -119,18 +220,14 @@ abstract final class AutoServerSelect {
     final pool = candidates.isEmpty ? group : candidates;
 
     final at = now ?? DateTime.now();
+    final net = _cleanNet(currentNetwork);
     final preferred = pool
         .where((s) => s.id == preferRecentlyTested)
         .firstOrNull;
-    final testedAt = preferred?.lastTestedAt;
-    if (preferred != null &&
-        preferred.lastPingType == 'url' &&
-        preferred.pingMs != null &&
-        testedAt != null &&
-        at.difference(testedAt).abs() <= _recentSelectionWindow) {
+    if (preferred != null && _isRecentlyUrlTested(preferred, at, net)) {
       return preferred;
     }
-    return _ranked(pool, at).first;
+    return _ranked(pool, at, currentNetwork: net).first;
   }
 
   static List<ServerItem> candidatesToMeasure(
@@ -140,6 +237,7 @@ abstract final class AutoServerSelect {
     int limit = 10,
     Set<String> include = const {},
     Set<String> skip = const {},
+    String? currentNetwork,
     DateTime? now,
   }) {
     final group = [
@@ -156,6 +254,7 @@ abstract final class AutoServerSelect {
     final others = _ranked(
       group.where((s) => !include.contains(s.id) && !skip.contains(s.id)),
       now ?? DateTime.now(),
+      currentNetwork: currentNetwork,
     );
     return [current, ...forced, ...others].take(limit).toList();
   }
@@ -165,6 +264,7 @@ abstract final class AutoServerSelect {
     required Iterable<String> subscriptionIds,
     required int perSubscription,
     Set<String> skip = const {},
+    String? currentNetwork,
     DateTime? now,
   }) {
     final at = now ?? DateTime.now();
@@ -175,6 +275,7 @@ abstract final class AutoServerSelect {
             servers.where((s) => s.subscriptionId == id),
           ).where((s) => !skip.contains(s.id)),
           at,
+          currentNetwork: currentNetwork,
         ).take(perSubscription),
     ];
   }
@@ -201,11 +302,24 @@ abstract final class AutoServerSelect {
       results.any((r) => r.success);
 
   // на переезде решает не один удачный ответ: ровный сервер обходит того, кто сегодня скакал и падал
-  static int switchScore(ServerItem? server, int latencyMs, DateTime now) {
+  static int switchScore(
+    ServerItem? server,
+    int latencyMs,
+    DateTime now, {
+    String? currentNetwork,
+  }) {
     if (server == null) return latencyMs;
+    final net = _cleanNet(currentNetwork);
+    final hasExactNet =
+        net != null &&
+        server.pingSamples.any((s) => s.type == 'url' && s.network == net);
     final recent = [
       for (final s in server.pingSamples)
-        if (s.type == 'url' && now.difference(s.at).abs() <= historyWindow) s,
+        if (s.type == 'url' &&
+            now.difference(s.at).abs() <= historyWindow &&
+            (net == null ||
+                (hasExactNet ? s.network == net : s.network == null)))
+          s,
     ];
     final answered = [
       latencyMs,

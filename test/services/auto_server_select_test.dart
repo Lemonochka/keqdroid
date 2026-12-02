@@ -560,4 +560,334 @@ void main() {
       expect(verdict.nextId, 'steady');
     });
   });
+
+  group('разделение штрафов по сетям (БС против дома)', () {
+    final now = DateTime(2026, 11, 2, 18);
+
+    PingSample sample(int minutesAgo, int? ms, String net) => PingSample(
+      at: now.subtract(Duration(minutes: minutesAgo)),
+      ms: ms,
+      type: 'url',
+      network: net,
+    );
+
+    test(
+      'провалы под мобильными БС не уводят на Обход БС после возврата на домашний Wi-Fi',
+      () {
+        final de = _server(
+          'de',
+          sub: 's1',
+          ping: null,
+          tested: now.subtract(const Duration(minutes: 10)),
+          type: 'url',
+          samples: [
+            sample(300, 55, 'wifi:home'),
+            sample(295, 60, 'wifi:home'),
+            sample(30, null, 'cell'),
+            sample(20, null, 'cell'),
+            sample(10, null, 'cell'),
+          ],
+        );
+        final bypassBs = _server(
+          'bypass-bs',
+          sub: 's1',
+          ping: 165,
+          tested: now.subtract(const Duration(minutes: 10)),
+          type: 'url',
+          samples: [
+            sample(300, 170, 'wifi:home'),
+            sample(295, 180, 'wifi:home'),
+            sample(30, 168, 'cell'),
+            sample(20, 166, 'cell'),
+            sample(10, 165, 'cell'),
+          ],
+        );
+
+        expect(
+          AutoServerSelect.pick(
+            [de, bypassBs],
+            subscriptionId: 's1',
+            currentNetwork: 'cell',
+            now: now,
+          )?.id,
+          'bypass-bs',
+        );
+        expect(
+          AutoServerSelect.latencyScore(de, now, currentNetwork: 'cell'),
+          isNull,
+        );
+
+        expect(
+          AutoServerSelect.pick(
+            [de, bypassBs],
+            subscriptionId: 's1',
+            currentNetwork: 'wifi:home',
+            now: now,
+          )?.id,
+          'de',
+        );
+        expect(
+          AutoServerSelect.switchScore(
+            de,
+            58,
+            now,
+            currentNetwork: 'wifi:home',
+          ),
+          lessThan(
+            AutoServerSelect.switchScore(
+              bypassBs,
+              170,
+              now,
+              currentNetwork: 'wifi:home',
+            ),
+          ),
+        );
+      },
+    );
+
+    test(
+      'раздача Wi-Fi с телефона под БС и домашний Wi-Fi не портят оценки друг другу',
+      () {
+        final fi = _server(
+          'fi',
+          sub: 's1',
+          ping: 62,
+          tested: now,
+          type: 'url',
+          samples: [
+            sample(40, null, 'wifi:hotspot'),
+            sample(35, null, 'wifi:hotspot'),
+            sample(1, 62, 'wifi:home'),
+          ],
+        );
+        final bypassBs = _server(
+          'bypass-bs',
+          sub: 's1',
+          ping: 160,
+          tested: now,
+          type: 'url',
+          samples: [
+            sample(40, 162, 'wifi:hotspot'),
+            sample(35, 158, 'wifi:hotspot'),
+            sample(1, 160, 'wifi:home'),
+          ],
+        );
+
+        expect(
+          AutoServerSelect.pick(
+            [fi, bypassBs],
+            subscriptionId: 's1',
+            currentNetwork: 'wifi:home',
+            now: now,
+          )?.id,
+          'fi',
+        );
+        expect(
+          AutoServerSelect.switchScore(
+            fi,
+            64,
+            now,
+            currentNetwork: 'wifi:home',
+          ),
+          66,
+        );
+      },
+    );
+
+    test(
+      'первый вход в новую сеть после установки под БС не хоронит обычные серверы',
+      () {
+        final failedOnCell = _server(
+          'nl',
+          sub: 's1',
+          ping: null,
+          tested: now.subtract(const Duration(minutes: 5)),
+          type: 'url',
+          samples: [sample(5, null, 'cell')],
+        );
+        final deadOnHome = _server(
+          'dead-home',
+          sub: 's1',
+          ping: null,
+          tested: now.subtract(const Duration(minutes: 2)),
+          type: 'url',
+          samples: [sample(2, null, 'wifi:home')],
+        );
+        final current = _server('cur', sub: 's1', ping: 200, tested: now);
+
+        // падавший только в cell идёт как непроверенный раньше упавшего дома
+        final batch = AutoServerSelect.candidatesToMeasure(
+          [current, deadOnHome, failedOnCell],
+          subscriptionId: 's1',
+          current: current,
+          limit: 2,
+          currentNetwork: 'wifi:home',
+          now: now,
+        );
+        expect(batch.map((s) => s.id), ['cur', 'nl']);
+      },
+    );
+
+    test(
+      'протухший отказ старше суток, чужой pingMs и старый сэмпл без метки не искажают выбор',
+      () {
+        final expiredHomeFail = _server(
+          'office-old-fail',
+          sub: 's1',
+          ping: 55,
+          tested: now.subtract(const Duration(minutes: 10)),
+          type: 'url',
+          samples: [
+            PingSample(
+              at: now.subtract(const Duration(days: 3)),
+              ms: null,
+              type: 'url',
+              network: 'wifi:office',
+            ),
+            sample(10, 55, 'cell'),
+          ],
+        );
+        final freshOfficeFail = _server(
+          'office-dead-now',
+          sub: 's1',
+          ping: null,
+          tested: now.subtract(const Duration(minutes: 5)),
+          type: 'url',
+          samples: [sample(5, null, 'wifi:office')],
+        );
+        final current = _server('cur', sub: 's1', ping: 200, tested: now);
+
+        final batch = AutoServerSelect.candidatesToMeasure(
+          [current, freshOfficeFail, expiredHomeFail],
+          subscriptionId: 's1',
+          current: current,
+          limit: 2,
+          currentNetwork: 'wifi:office',
+          now: now,
+        );
+        expect(batch.map((s) => s.id), ['cur', 'office-old-fail']);
+
+        // сервер с историей wifi:home не штрафуется обезличенным сэмплом network: null и упавшим speed в cell
+        final homeWithUntaggedNoise = _server(
+          'de',
+          sub: 's1',
+          ping: null,
+          tested: now.subtract(const Duration(minutes: 1)),
+          type: 'speed',
+          samples: [
+            sample(3, 55, 'wifi:home'),
+            PingSample(
+              at: now.subtract(const Duration(minutes: 2)),
+              ms: null,
+              type: 'url',
+            ),
+            sample(1, null, 'cell'),
+          ],
+        );
+        final cellFlakyFast = _server(
+          'cell-only',
+          sub: 's1',
+          ping: 40,
+          tested: now.subtract(const Duration(minutes: 1)),
+          type: 'url',
+          samples: [
+            sample(10, null, 'cell'),
+            sample(5, null, 'cell'),
+            sample(1, 40, 'cell'),
+          ],
+        );
+        final homeSteady = _server(
+          'home-steady',
+          sub: 's1',
+          ping: 95,
+          tested: now.subtract(const Duration(minutes: 2)),
+          type: 'url',
+          samples: [sample(2, 95, 'wifi:home')],
+        );
+
+        expect(
+          AutoServerSelect.latencyScore(
+            homeWithUntaggedNoise,
+            now,
+            currentNetwork: 'wifi:home',
+          ),
+          55,
+        );
+        expect(
+          AutoServerSelect.switchScore(
+            homeWithUntaggedNoise,
+            57,
+            now,
+            currentNetwork: 'wifi:home',
+          ),
+          59,
+        );
+        expect(
+          AutoServerSelect.pick(
+            [cellFlakyFast, homeSteady],
+            subscriptionId: 's1',
+            currentNetwork: 'wifi:home',
+            now: now,
+          )?.id,
+          'home-steady',
+        );
+        expect(
+          AutoServerSelect.pick(
+            [homeSteady, homeWithUntaggedNoise],
+            subscriptionId: 's1',
+            preferRecentlyTested: 'de',
+            currentNetwork: 'wifi:home',
+            now: now,
+          )?.id,
+          'de',
+        );
+        expect(
+          AutoServerSelect.pick(
+            [homeSteady, cellFlakyFast],
+            subscriptionId: 's1',
+            preferRecentlyTested: 'cell-only',
+            currentNetwork: 'wifi:home',
+            now: now,
+          )?.id,
+          'home-steady',
+        );
+      },
+    );
+
+    test(
+      'нестабильный сервер в этой же сети по-прежнему получает полный штраф',
+      () {
+        final flakyHome = _server(
+          'flaky',
+          sub: 's1',
+          ping: 60,
+          tested: now,
+          type: 'url',
+          samples: [
+            sample(15, 65, 'wifi:home'),
+            sample(10, null, 'wifi:home'),
+            sample(5, 60, 'wifi:home'),
+          ],
+        );
+        final steadyHome = _server(
+          'steady',
+          sub: 's1',
+          ping: 150,
+          tested: now,
+          type: 'url',
+          samples: [sample(15, 148, 'wifi:home'), sample(5, 150, 'wifi:home')],
+        );
+
+        expect(
+          AutoServerSelect.pick(
+            [flakyHome, steadyHome],
+            subscriptionId: 's1',
+            currentNetwork: 'wifi:home',
+            now: now,
+          )?.id,
+          'steady',
+        );
+      },
+    );
+  });
 }

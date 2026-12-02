@@ -11,6 +11,7 @@ import 'package:keqdroid/providers/providers.dart';
 import 'package:keqdroid/services/auto_select_home.dart';
 import 'package:keqdroid/services/core_dial_failures.dart';
 import 'package:keqdroid/services/names_fallback.dart';
+import 'package:keqdroid/services/network_tag_service.dart';
 import 'package:keqdroid/services/ping_service.dart';
 import 'package:keqdroid/services/vpn_engine.dart';
 import 'package:keqdroid/tunnel/tunnel_backend.dart';
@@ -1211,5 +1212,56 @@ void main() {
       expect(rig.backend.measured, unorderedEquals(['nb1', 'own1']));
       expect(rig.active, 'nb1');
     });
+
+    test(
+      'после поездки под БС дома не кидает на Обход БС и исправно возвращает на прежний сервер',
+      () async {
+        addTearDown(() => NetworkTagService.debugOverride = null);
+
+        NetworkTagService.debugOverride = 'wifi:home';
+        final rig = await _rig();
+        rig.backend.latency.addAll({'own1': 50, 'own2': 65, 'own3': 180});
+        await rig.vpn.debugAutoSelectRecheck();
+        await rig.recheckAfter(const Duration(minutes: 4, seconds: 30));
+        await rig.recheckAfter(const Duration(minutes: 4, seconds: 30));
+        expect(rig.active, 'own1');
+
+        // сотовая сеть с БС: живой только own3, отказы own1 и own2 пишутся в cell
+        _wait(const Duration(minutes: 15));
+        NetworkTagService.debugOverride = 'cell';
+        rig.backend.latency
+          ..clear()
+          ..addAll({'own3': 175});
+        await rig.stall();
+        await _drain();
+        expect(rig.active, 'own3');
+        expect((await AutoSelectHomeStore.load())?.homeId, 'own1');
+
+        for (var i = 0; i < 4; i++) {
+          await rig.recheckAfter(const Duration(minutes: 5));
+          await _drain();
+        }
+        expect(rig.active, 'own3');
+
+        // дома прежний own1 отвечает дважды подряд, сторож возвращает на него
+        _wait(const Duration(minutes: 15));
+        NetworkTagService.debugOverride = 'wifi:home';
+        rig.backend.latency.addAll({'own1': 50, 'own2': 65, 'own3': 180});
+        await rig.recheckAfter(const Duration(minutes: 5));
+        await _drain();
+        expect((await AutoSelectHomeStore.load())?.aliveStreak, 1);
+        await rig.recheckAfter(const Duration(minutes: 5));
+        await _drain();
+        expect(rig.active, 'own1');
+        expect(await AutoSelectHomeStore.load(), isNull);
+
+        // при сбое own1 дома выбирается быстрый own2, а не own3 из-за дневных отказов в cell
+        rig.backend.latency.remove('own1');
+        _wait(const Duration(minutes: 15));
+        await rig.stall();
+        await _drain();
+        expect(rig.active, 'own2');
+      },
+    );
   });
 }

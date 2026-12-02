@@ -333,4 +333,54 @@ class VpnServiceRulesTest {
             ),
         )
     }
+
+    @Test
+    fun `physical network tag separates cellular, hotspot Wi-Fi, and home Wi-Fi while staying stable across DHCP renewals`() {
+        assertEquals(
+            "cell",
+            physicalNetworkTagOf(
+                kind = "cell",
+                metered = true,
+                iface = "rmnet_data0",
+                ipv4Subnets = listOf("10.120.0.0/16"),
+                ipv4Gateways = emptyList(),
+                ipv4Dns = listOf("83.149.24.2"),
+            ),
+        )
+
+        val sub1 = ipv4SubnetOf(byteArrayOf(192.toByte(), 168.toByte(), 1, 104), 24)!!
+        val sub2 = ipv4SubnetOf(byteArrayOf(192.toByte(), 168.toByte(), 1, 219.toByte()), 24)!!
+        assertEquals("192.168.1.0/24", sub1)
+        assertEquals(sub1, sub2)
+
+        val home1 = physicalNetworkTagOf(
+            kind = "wifi",
+            metered = false,
+            iface = "wlan0",
+            ipv4Subnets = listOf(sub1),
+            ipv4Gateways = listOf("192.168.1.1"),
+            ipv4Dns = listOf("192.168.1.1"),
+            ipv6Prefixes = listOf("2a00111122223333/64"),
+        )
+        val homeAfterDhcpAndIpv6Rotation = physicalNetworkTagOf(
+            kind = "wifi",
+            metered = false,
+            iface = "wlan0",
+            ipv4Subnets = listOf(sub2),
+            ipv4Gateways = listOf("192.168.1.1"),
+            ipv4Dns = listOf("192.168.1.1"),
+            ipv6Prefixes = listOf("2a00999988887777/64"),
+        )
+        assertEquals(home1, homeAfterDhcpAndIpv6Rotation)
+
+        val hotspotSameSubnet = physicalNetworkTagOf(
+            kind = "wifi",
+            metered = true,
+            iface = "wlan0",
+            ipv4Subnets = listOf("192.168.1.0/24"),
+            ipv4Gateways = listOf("192.168.1.1"),
+            ipv4Dns = listOf("192.168.1.1"),
+        )
+        assertTrue(home1 != hotspotSameSubnet)
+    }
 }

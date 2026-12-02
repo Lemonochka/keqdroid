@@ -595,7 +595,15 @@ class VpnStateNotifier extends AsyncNotifier<VpnState> {
     _awaitingSessionStart = true;
 
     try {
-      await ref.read(serversProvider.notifier).setActive(server);
+      try {
+        await ref.read(serversProvider.notifier).setActive(server);
+      } catch (e, st) {
+        AppLogger.instance.warn(
+          'Active server not persisted before connect',
+          error: e,
+          stackTrace: st,
+        );
+      }
 
       final engine = ref.read(vpnEngineProvider);
 
@@ -801,12 +809,11 @@ class VpnStateNotifier extends AsyncNotifier<VpnState> {
 
     // маршрут на сервер без своего выхода (пропал, совпал с активным, не встаёт в ядро) уходит через VPN.
     // неизвестные geo-коды выбрасываем: xray на них падает целиком (SOCKS port not ready)
-    var settings = await GeoAssetService.sanitizeRules(
-      foldRoutes(
-        stored,
-        routes,
-        serverUsable: (r) => routeServers.any((o) => o.serverId == r.serverId),
-      ),
+    final usableServerIds = {for (final o in routeServers) o.serverId};
+    var settings = await GeoAssetService.sanitizeFoldedRoutes(
+      stored,
+      routes,
+      usableServerIds: usableServerIds,
     );
     if (settings.xrayCore.dnsUseCustom) {
       final onMihomo = choice.backend == VpnBackend.mihomo;
@@ -910,6 +917,8 @@ class VpnStateNotifier extends AsyncNotifier<VpnState> {
 
     final creds = reuse?.creds ?? await engine.fetchSocksCredentials();
     if (expectedIntent != null && _intent != expectedIntent) return null;
+    final String socksUser;
+    final String socksPass;
     // в режиме прокси логин и пароль вписывают руками в чужое приложение, а сессионные устаревали бы при каждом переподключении
     if (Platform.isAndroid &&
         connectionMode == ConnectionMode.proxy &&
@@ -924,10 +933,13 @@ class VpnStateNotifier extends AsyncNotifier<VpnState> {
           (saved) => saved.copyWith(proxyModeUser: user, proxyModePass: pass),
         );
       }
-      Socks5Credentials().init(user, pass);
+      socksUser = user;
+      socksPass = pass;
     } else {
-      Socks5Credentials().init(creds.username, creds.password);
+      socksUser = creds.username;
+      socksPass = creds.password;
     }
+    Socks5Credentials().init(socksUser, socksPass);
 
     final serverIp =
         await _resolveFirstAddress(
@@ -1063,35 +1075,6 @@ class VpnStateNotifier extends AsyncNotifier<VpnState> {
       }
     }
 
-    final mihomoConfig = mihomoPicked
-        ? MihomoConfigGen.generate(
-            runConfig,
-            settings,
-            socksPort: settings.localPort,
-            // Dart HttpClient не умеет SOCKS, а пакет приложения исключён из TUN, так что http-порт нужен и тут
-            httpPort: settings.httpPort,
-            resolvedServerIp: serverIp,
-            localInboundsNoAuth: proxyModeNoAuth,
-            apiPort: mihomoApi.port,
-            apiSecret: mihomoApi.secret,
-            tun: mihomoTun,
-            routingMode: routingMode,
-            managedProcessNames: switch (routingMode) {
-              AppRoutingMode.onlySelected ||
-              AppRoutingMode.allExceptSelected => processNames,
-              AppRoutingMode.allProxy => const <String>[],
-            },
-            appProcessName: Platform.isAndroid
-                ? ''
-                : p.basename(Platform.resolvedExecutable),
-            ruleLists: ruleLists,
-            routeServers: routeServers,
-            appRoutes: appRoutes,
-            ownerGuard: ownerGuard,
-            geoIndex: clashGeoIndex,
-          )
-        : null;
-
     final customGeoIndex = server.protocol == 'custom'
         ? await GeoAssetService.index()
         : null;
@@ -1154,43 +1137,58 @@ class VpnStateNotifier extends AsyncNotifier<VpnState> {
       );
     }
 
-    final listedSettings = mihomoPicked ? settings : ruleLists.expand(settings);
-
-    final xrayConfig = mihomoPicked
+    final appProcessName = Platform.isAndroid
         ? ''
-        : ConfigGeneratorV2.generateConfig(
-            server.config,
-            listedSettings,
-            resolvedServerIp: serverIp,
-            localInboundsNoAuth: proxyModeNoAuth,
-            geoIndex: customGeoIndex,
-            nativeTunInbound:
-                Platform.isAndroid &&
-                connectionMode == ConnectionMode.tun &&
-                !mihomoPicked,
-            nativeTunIpv6: Platform.isAndroid && ipv6ViaVpn,
-            desktopTun: xrayDesktopTun
-                ? DesktopTunOptions(
-                    windows: Platform.isWindows,
-                    macos: Platform.isMacOS,
-                    mtu: settings.tun.mtu,
-                    autoRoute: settings.tun.autoRoute,
-                    strictRoute: strictRoute,
-                    captureIpv6: captureIpv6,
-                    passIpv6: ipv6ViaVpn,
-                    udpTimeoutSec: settings.tun.udpTimeoutSec,
-                    routingMode: routingMode,
-                    managedProcessNames: routingMode == AppRoutingMode.allProxy
-                        ? const []
-                        : processNames,
-                    appProcessName: p.basename(Platform.resolvedExecutable),
-                  )
-                : null,
-            routeServers: routeServers,
-            appRoutes: appRoutes,
-            ownerGuard: ownerGuard,
-            resolveTargets: resolveTargets,
-          );
+        : p.basename(Platform.resolvedExecutable);
+    final generated = await OffUiIsolate.run(_generateSessionConfigsSync, (
+      mihomoPicked: mihomoPicked,
+      runConfig: runConfig,
+      serverConfig: server.config,
+      settings: settings,
+      serverIp: serverIp,
+      proxyModeNoAuth: proxyModeNoAuth,
+      socksUser: socksUser,
+      socksPass: socksPass,
+      apiPort: mihomoApi.port,
+      apiSecret: mihomoApi.secret,
+      mihomoTun: mihomoTun,
+      routingMode: routingMode,
+      processNames: processNames,
+      appProcessName: appProcessName,
+      ruleLists: ruleLists,
+      routeServers: routeServers,
+      appRoutes: appRoutes,
+      ownerGuard: ownerGuard,
+      clashGeoIndex: clashGeoIndex,
+      customGeoIndex: customGeoIndex,
+      nativeTunInbound:
+          Platform.isAndroid &&
+          connectionMode == ConnectionMode.tun &&
+          !mihomoPicked,
+      nativeTunIpv6: Platform.isAndroid && ipv6ViaVpn,
+      desktopTun: xrayDesktopTun
+          ? DesktopTunOptions(
+              windows: Platform.isWindows,
+              macos: Platform.isMacOS,
+              mtu: settings.tun.mtu,
+              autoRoute: settings.tun.autoRoute,
+              strictRoute: strictRoute,
+              captureIpv6: captureIpv6,
+              passIpv6: ipv6ViaVpn,
+              udpTimeoutSec: settings.tun.udpTimeoutSec,
+              routingMode: routingMode,
+              managedProcessNames: routingMode == AppRoutingMode.allProxy
+                  ? const []
+                  : processNames,
+              appProcessName: appProcessName,
+            )
+          : null,
+      resolveTargets: resolveTargets,
+    ), debugName: 'generateSessionConfig');
+    if (expectedIntent != null && _intent != expectedIntent) return null;
+    final listedSettings = generated.listedSettings;
+    final mihomoConfig = generated.mihomoConfig;
+    final xrayConfig = generated.xrayConfig;
 
     final session = TunnelSessionBuilder.build(
       settings: listedSettings,
@@ -1411,3 +1409,86 @@ typedef _LiveSession = ({
   bool namesCheck,
   bool resolvesTargets,
 });
+
+typedef _SessionGenInput = ({
+  bool mihomoPicked,
+  String runConfig,
+  String serverConfig,
+  AppSettings settings,
+  String serverIp,
+  bool proxyModeNoAuth,
+  String socksUser,
+  String socksPass,
+  int? apiPort,
+  String apiSecret,
+  MihomoTunOptions? mihomoTun,
+  AppRoutingMode routingMode,
+  List<String> processNames,
+  String appProcessName,
+  RuleListDomains ruleLists,
+  List<RouteServerOutbound> routeServers,
+  List<RouteAppRules> appRoutes,
+  OwnerGuard ownerGuard,
+  GeoAssetIndex? clashGeoIndex,
+  GeoAssetIndex? customGeoIndex,
+  bool nativeTunInbound,
+  bool nativeTunIpv6,
+  DesktopTunOptions? desktopTun,
+  bool resolveTargets,
+});
+
+({AppSettings listedSettings, String? mihomoConfig, String xrayConfig})
+_generateSessionConfigsSync(_SessionGenInput input) {
+  Socks5Credentials().init(input.socksUser, input.socksPass);
+  if (input.mihomoPicked) {
+    final mihomoConfig = MihomoConfigGen.generate(
+      input.runConfig,
+      input.settings,
+      socksPort: input.settings.localPort,
+      // Dart HttpClient не умеет SOCKS, а пакет приложения исключён из TUN, так что http-порт нужен и тут
+      httpPort: input.settings.httpPort,
+      resolvedServerIp: input.serverIp,
+      localInboundsNoAuth: input.proxyModeNoAuth,
+      apiPort: input.apiPort,
+      apiSecret: input.apiSecret,
+      tun: input.mihomoTun,
+      routingMode: input.routingMode,
+      managedProcessNames: switch (input.routingMode) {
+        AppRoutingMode.onlySelected ||
+        AppRoutingMode.allExceptSelected => input.processNames,
+        AppRoutingMode.allProxy => const <String>[],
+      },
+      appProcessName: input.appProcessName,
+      ruleLists: input.ruleLists,
+      routeServers: input.routeServers,
+      appRoutes: input.appRoutes,
+      ownerGuard: input.ownerGuard,
+      geoIndex: input.clashGeoIndex,
+    );
+    return (
+      listedSettings: input.settings,
+      mihomoConfig: mihomoConfig,
+      xrayConfig: '',
+    );
+  }
+  final listedSettings = input.ruleLists.expand(input.settings);
+  final xrayConfig = ConfigGeneratorV2.generateConfig(
+    input.serverConfig,
+    listedSettings,
+    resolvedServerIp: input.serverIp,
+    localInboundsNoAuth: input.proxyModeNoAuth,
+    geoIndex: input.customGeoIndex,
+    nativeTunInbound: input.nativeTunInbound,
+    nativeTunIpv6: input.nativeTunIpv6,
+    desktopTun: input.desktopTun,
+    routeServers: input.routeServers,
+    appRoutes: input.appRoutes,
+    ownerGuard: input.ownerGuard,
+    resolveTargets: input.resolveTargets,
+  );
+  return (
+    listedSettings: listedSettings,
+    mihomoConfig: null,
+    xrayConfig: xrayConfig,
+  );
+}

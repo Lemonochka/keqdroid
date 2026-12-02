@@ -494,6 +494,13 @@ class MainActivity : FlutterFragmentActivity() {
                                 "changes" to KeqdisVpnService.networkChanges,
                             ),
                         )
+                        "getPhysicalNetworkTag" -> mainScope.launch {
+                            result.success(
+                                withContext(Dispatchers.IO) {
+                                    KeqdisVpnService.collectPhysicalNetworkTag(applicationContext)
+                                },
+                            )
+                        }
                         "getPing" -> {
                             val addr = call.argument<String>("address") ?: ""
                             val port = call.argument<Int>("port") ?: 0

@@ -165,6 +165,19 @@ class VpnNativeBridge {
     }
   }
 
+  static Future<String?> physicalNetworkTag({bool preferWifi = false}) async {
+    if (!Platform.isAndroid && !Platform.isWindows) return null;
+    try {
+      final tag = await channel.invokeMethod<String>(
+        'getPhysicalNetworkTag',
+        Platform.isWindows ? {'preferWifi': preferWifi} : null,
+      );
+      return (tag != null && tag.isNotEmpty) ? tag : null;
+    } catch (_) {
+      return null;
+    }
+  }
+
   static Future<List<String>> resolveConnectionOwners(
     List<Map<String, Object?>> connections,
   ) async {

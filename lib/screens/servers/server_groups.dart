@@ -14,8 +14,8 @@ class _ServersListPanel extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    // пометку «Авто» плитка ловит сама, весь список на неё не перестраивается
-    ref.watch(serversProvider.select((s) => s.shape));
+    // пометку Авто и выбор сервера плитки ловят сами, весь список на них не перестраивается
+    ref.watch(serversProvider.select((s) => s.listShape));
     final serversState = ref.read(serversProvider);
     final subs = ref.watch(subscriptionsProvider).value ?? [];
 
@@ -874,14 +874,15 @@ class _AutoSelectButton extends ConsumerWidget {
   final Key? buttonKey;
 
   Future<void> _toggle(WidgetRef ref, BuildContext context) async {
+    final container = ProviderScope.containerOf(context, listen: false);
     final on = subscription.autoSelect;
-    final subs = ref.read(subscriptionsProvider.notifier);
+    final subs = container.read(subscriptionsProvider.notifier);
     if (on) {
       await subs.editMeta(subscription.id, autoSelect: false);
       return;
     }
     await subs.handAutoSelectTo(subscription.id);
-    await _autoSelectNow(ref, subscription.id, keepRecentSelection: true);
+    await _autoSelectNow(container, subscription.id, keepRecentSelection: true);
   }
 
   @override
@@ -903,27 +904,41 @@ class _AutoSelectButton extends ConsumerWidget {
   }
 }
 
+// строку автопропуска и кнопку Авто морф может размонтировать до завершения выбора, поэтому читаем из контейнера
 Future<void> _autoSelectNow(
-  WidgetRef ref,
+  ProviderContainer container,
   String subscriptionId, {
   bool keepRecentSelection = false,
 }) async {
-  final servers = ref.read(serversProvider);
+  final currentNet = await NetworkTagService.current();
+  final servers = container.read(serversProvider);
   final pick = AutoServerSelect.pick(
     servers.servers,
     subscriptionId: subscriptionId,
     preferRecentlyTested: keepRecentSelection ? servers.activeServerId : null,
+    currentNetwork: currentNet,
   );
   if (pick == null) return;
-  await ref.read(subscriptionsProvider.notifier).releaseMainGroup(pick);
-  final active = ref.read(serversProvider).activeServer;
-  if (pick.id == active?.id) return;
-  await ref.read(serversProvider.notifier).setActive(pick);
+  await container.read(subscriptionsProvider.notifier).releaseMainGroup(pick);
+  final active = container.read(serversProvider).activeServer;
+  if (pick.id == active?.id &&
+      container.read(storageProvider).isActiveServerPersisted(pick.id)) {
+    return;
+  }
+  try {
+    await container.read(serversProvider.notifier).setActive(pick);
+  } catch (e, st) {
+    AppLogger.instance.warn(
+      'Active server not persisted after pick',
+      error: e,
+      stackTrace: st,
+    );
+  }
 
-  final status = ref.read(vpnStateProvider).value?.status;
+  final status = container.read(vpnStateProvider).value?.status;
   if (status != VpnStatus.connected && status != VpnStatus.connecting) return;
   try {
-    await ref.read(vpnStateProvider.notifier).reconnectToActiveServer();
+    await container.read(vpnStateProvider.notifier).reconnectToActiveServer();
   } catch (e) {
     AppLogger.instance.warn('Reconnect after server pick failed', error: e);
   }
@@ -942,14 +957,15 @@ class _AutoSkipPickRow extends ConsumerWidget {
   final Key? doneKey;
 
   void _done(WidgetRef ref) {
-    ref.read(autoSkipPickingProvider.notifier).set(null);
-    unawaited(ref.read(serversProvider.notifier).flushAutoSkip());
-    final active = ref.read(serversProvider).activeServer;
+    final container = ProviderScope.containerOf(ref.context, listen: false);
+    container.read(autoSkipPickingProvider.notifier).set(null);
+    unawaited(container.read(serversProvider.notifier).flushAutoSkip());
+    final active = container.read(serversProvider).activeServer;
     if (subscription.autoSelect &&
         active != null &&
         active.subscriptionId == subscription.id &&
         active.autoSkip) {
-      unawaited(_autoSelectNow(ref, subscription.id));
+      unawaited(_autoSelectNow(container, subscription.id));
     }
   }
 
@@ -1444,6 +1460,14 @@ class _SubCardState extends ConsumerState<_SubCard>
   List<ServerItem>? _sortedCache;
   List<ServerItem>? _sortedSource;
   ServerSortMode? _sortedMode;
+  List<ServerItem>? _idsSource;
+  Set<String> _groupIds = const {};
+
+  Set<String> _idsFor(List<ServerItem> source) {
+    if (identical(source, _idsSource)) return _groupIds;
+    _idsSource = source;
+    return _groupIds = {for (final s in source) s.id};
+  }
 
   // Пинг раз в 200 мс перестраивает группу целиком. Плитка, у которой ничего не поменялось, уходит прежним
   // виджетом и не собирается заново, свой пинг она и так слушает сама
@@ -1562,8 +1586,12 @@ class _SubCardState extends ConsumerState<_SubCard>
       ref.watch(serverSortModesProvider.select((m) => m[collapseKey])),
     );
     final sortedServers = _sortedFor(widget.servers, sortMode);
+    final groupIds = _idsFor(widget.servers);
     final activeServerId = ref.watch(
-      serversProvider.select((s) => s.activeServerId),
+      serversProvider.select((s) {
+        final id = s.activeServerId;
+        return id != null && groupIds.contains(id) ? id : null;
+      }),
     );
 
     final template = sub == null
@@ -1708,7 +1736,7 @@ class _SubCardState extends ConsumerState<_SubCard>
     final columns = layout.columns;
     final direction = Directionality.of(context);
     _shown = servers;
-    final ids = {for (final s in servers) s.id};
+    final ids = _idsFor(widget.servers);
     _tiles.removeWhere((id, _) => !ids.contains(id));
     Widget tileAt(int index) {
       final server = servers[index];

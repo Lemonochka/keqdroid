@@ -4,6 +4,7 @@ import 'package:flutter/services.dart';
 
 import '../core/app_logger.dart';
 import '../models/app_settings.dart';
+import 'storage_service.dart';
 import 'windows_prefs_store.dart';
 import 'windows_tun_service.dart';
 
@@ -223,6 +224,7 @@ class WindowsDesktopService {
 
   // настройки и журнал пишутся не в потоке интерфейса, а нативный выход гасит процесс сразу
   static Future<void> _flushBeforeNativeExit() async {
+    await StorageService.flushInstance();
     await WindowsPrefsStore.flushInstance();
     await AppLogger.instance.flush();
   }

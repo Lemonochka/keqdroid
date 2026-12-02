@@ -60,6 +60,7 @@ class _AutoSelectMonitor {
   SubscriptionOutage _outage = const SubscriptionOutage();
   int _deadRounds = 0;
   int? _networkMark;
+  String? _currentNetTag;
   String? _searchServerId;
   final _checkedBackups = <String>{};
 
@@ -109,6 +110,7 @@ class _AutoSelectMonitor {
     _outage = const SubscriptionOutage();
     _deadRounds = 0;
     _networkMark = null;
+    _currentNetTag = null;
     _searchServerId = null;
     _checkedBackups.clear();
     _stopForegroundTimers();
@@ -248,7 +250,14 @@ class _AutoSelectMonitor {
     ref.read(serversProvider).servers.where((s) => s.id == id).firstOrNull,
     latencyMs,
     _now(),
+    currentNetwork: _currentNetTag,
   );
+
+  void _setNetTag(String? next) {
+    if (next == _currentNetTag) return;
+    _currentNetTag = next;
+    _checkedBackups.clear();
+  }
 
   ServerItem? _eligibleServer(ServersState state, String id) {
     final server = state.byId[id];
@@ -305,6 +314,7 @@ class _AutoSelectMonitor {
     AppLogger.instance.info(
       'Auto select: the network changed, checking right away',
     );
+    NetworkTagService.invalidate();
     _quietUntil = null;
     _dialQuietUntil = null;
     _wokeTrafficAt = null;
@@ -337,6 +347,7 @@ class _AutoSelectMonitor {
           limit: limit,
           include: include,
           skip: skip,
+          currentNetwork: _currentNetTag,
         );
 
     var batch = candidates(recovery ? _checkedBackups : const {});
@@ -347,14 +358,14 @@ class _AutoSelectMonitor {
     return _measure(batch);
   }
 
-  Future<void> _record(List<PingResult> results) =>
+  Future<void> _record(List<PingResult> results, {String? network}) =>
       ref.read(serversProvider.notifier).updatePingResults({
         for (final r in results)
           r.serverId: (
             pingMs: r.success ? r.latencyMs : null,
             lastPingType: PingService.pingTypeToStored(r.pingType),
           ),
-      });
+      }, network: network);
 
   _AutoSelectMeasure _measure(List<ServerItem> servers, {bool record = true}) {
     final generation = _generation;
@@ -363,6 +374,10 @@ class _AutoSelectMonitor {
         (id: r.serverId, success: r.success, latencyMs: r.latencyMs);
     measure.done = () async {
       try {
+        final netTag = record
+            ? await NetworkTagService.current(forceRefresh: true)
+            : null;
+        if (!_validRound(generation)) return;
         final storage = ref.read(storageProvider);
         final settings = await storage.getSettings();
         if (!_validRound(generation)) return;
@@ -387,9 +402,14 @@ class _AutoSelectMonitor {
         }
         measure.pings = results;
         if (!record || !_validRound(generation)) return;
+        final afterTag = await NetworkTagService.current(forceRefresh: true);
+        if (!_validRound(generation)) return;
+        final handedOver =
+            netTag != null && afterTag != null && netTag != afterTag;
         unawaited(ref.read(serversProvider.notifier).refreshIpv6Exits(results));
-        if (AutoServerSelect.worthRecording(measure.results.values)) {
-          unawaited(_record(results));
+        if (!handedOver &&
+            AutoServerSelect.worthRecording(measure.results.values)) {
+          unawaited(_record(results, network: afterTag ?? netTag));
         }
       } catch (e, st) {
         AppLogger.instance.debug(
@@ -485,6 +505,7 @@ class _AutoSelectMonitor {
       return;
     }
     if (await _offline()) return;
+    _setNetTag(await NetworkTagService.current(forceRefresh: true));
     if (!await _stillCurrent(target, generation)) return;
     await _decide(
       target,
@@ -574,6 +595,8 @@ class _AutoSelectMonitor {
         return;
       }
     }
+    _setNetTag(await NetworkTagService.current(forceRefresh: true));
+    if (!await _stillCurrent(target, generation)) return;
     await _decide(
       target,
       _startMeasure(
@@ -692,7 +715,15 @@ class _AutoSelectMonitor {
       switched = true;
       _switches.add(now);
       _lastTargetServerId = next.id;
-      await ref.read(serversProvider.notifier).setActive(next);
+      try {
+        await ref.read(serversProvider.notifier).setActive(next);
+      } catch (e, st) {
+        AppLogger.instance.warn(
+          'Auto select: active server not persisted',
+          error: e,
+          stackTrace: st,
+        );
+      }
       if (_selectionUnchanged(target, generation, next.id)) {
         await _reconnect();
       }
@@ -762,6 +793,7 @@ class _AutoSelectMonitor {
       ],
       perSubscription: AutoSelectWatchdog.controlsPerSubscription,
       skip: own.results.keys.toSet(),
+      currentNetwork: _currentNetTag,
     );
     if (controls.isEmpty) {
       AppLogger.instance.info(
@@ -793,8 +825,18 @@ class _AutoSelectMonitor {
       );
       return (nextId: null, answered: false);
     }
-    // сеть жива, поэтому отказы своей подписки настоящие
-    unawaited(_record(own.pings));
+    // сеть жива, поэтому отказы своей подписки настоящие, если сеть за время замера не сменилась
+    final afterControlNet = await NetworkTagService.current(forceRefresh: true);
+    if (!await _stillCurrent(target, generation)) {
+      return (nextId: null, answered: true);
+    }
+    final controlHandedOver =
+        _currentNetTag != null &&
+        afterControlNet != null &&
+        _currentNetTag != afterControlNet;
+    if (!controlHandedOver) {
+      unawaited(_record(own.pings, network: afterControlNet ?? _currentNetTag));
+    }
     if (!_outage.shouldJump) {
       AppLogger.instance.info(
         'Auto select: the subscription is silent while a neighbour answers '
@@ -840,6 +882,8 @@ class _AutoSelectMonitor {
       _homePace = const NeighbourHomePace();
       return;
     }
+    _setNetTag(await NetworkTagService.current(forceRefresh: true));
+    if (!_validRound(generation)) return;
     final away = target.subId != target.ownerId;
     String? homeId;
     if (home != null) {
@@ -855,6 +899,7 @@ class _AutoSelectMonitor {
           homeId = AutoServerSelect.pick(
             servers,
             subscriptionId: target.ownerId,
+            currentNetwork: _currentNetTag,
             now: _now(),
           )?.id;
           if (homeId != null) {
@@ -962,7 +1007,15 @@ class _AutoSelectMonitor {
     _switches.add(now);
     _lastTargetServerId = back.id;
     try {
-      await ref.read(serversProvider.notifier).setActive(back);
+      try {
+        await ref.read(serversProvider.notifier).setActive(back);
+      } catch (e, st) {
+        AppLogger.instance.warn(
+          'Auto select: home server not persisted',
+          error: e,
+          stackTrace: st,
+        );
+      }
       if (_selectionUnchanged(target, generation, back.id)) {
         await _reconnect();
       }

@@ -1,23 +1,80 @@
 part of 'providers.dart';
 
 class SubscriptionsNotifier extends AsyncNotifier<List<Subscription>> {
+  static final bool _isTest = Platform.environment.containsKey('FLUTTER_TEST');
+  static final bool _isDesktop =
+      Platform.isWindows || Platform.isLinux || Platform.isMacOS;
+
   Timer? _syncTimer;
+  Timer? _resumeTimer;
   bool _autoUpdateRunning = false;
   DateTime _lastAutoUpdateCheck = DateTime.fromMillisecondsSinceEpoch(0);
+
+  Future<void> _handleResumeSync({int attempt = 0}) async {
+    if (!ref.mounted) return;
+    if (_isDesktop && !_isTest && !ref.read(desktopUiVisibleProvider)) return;
+    if (Platform.isAndroid && attempt == 0) {
+      await _syncSubscriptionsFromStorage();
+      if (!ref.mounted) return;
+    }
+    final vpnStatus = ref.read(vpnStateProvider).value?.status;
+    if (vpnStatus == VpnStatus.connecting ||
+        vpnStatus == VpnStatus.disconnecting) {
+      if (!_isTest && attempt < 5) {
+        _resumeTimer?.cancel();
+        _resumeTimer = Timer(const Duration(seconds: 2), () {
+          _resumeTimer = null;
+          unawaited(_handleResumeSync(attempt: attempt + 1));
+        });
+      }
+      return;
+    }
+    if (!Platform.isAndroid) {
+      await _syncSubscriptionsFromStorage();
+      if (!ref.mounted) return;
+    }
+    await _runInAppAutoUpdateTick(force: true);
+    if (!ref.mounted) return;
+    await _syncSubscriptionsFromStorage();
+  }
 
   @override
   Future<List<Subscription>> build() async {
     // WorkManager пишет в SharedPreferences из другого изолята, без reloadFromDisk кэш устаревший
     final listener = AppLifecycleListener(
       onResume: () {
-        Future(() async {
-          await _syncSubscriptionsFromStorage();
-          await _runInAppAutoUpdateTick(force: true);
-          await _syncSubscriptionsFromStorage();
-        });
+        _resumeTimer?.cancel();
+        if (_isDesktop && !_isTest) {
+          _resumeTimer = Timer(const Duration(milliseconds: 2500), () {
+            _resumeTimer = null;
+            unawaited(_handleResumeSync());
+          });
+          return;
+        }
+        Future(_handleResumeSync);
+      },
+      onHide: () {
+        _resumeTimer?.cancel();
+        _resumeTimer = null;
+      },
+      onPause: () {
+        _resumeTimer?.cancel();
+        _resumeTimer = null;
+      },
+      onDetach: () {
+        _resumeTimer?.cancel();
+        _resumeTimer = null;
       },
     );
     ref.onDispose(listener.dispose);
+    if (_isDesktop) {
+      ref.listen<bool>(desktopUiVisibleProvider, (_, visible) {
+        if (!visible) {
+          _resumeTimer?.cancel();
+          _resumeTimer = null;
+        }
+      });
+    }
     _syncTimer ??= Timer.periodic(const Duration(seconds: 60), (_) async {
       final ls = WidgetsBinding.instance.lifecycleState;
       if (ls == AppLifecycleState.hidden ||
@@ -30,6 +87,8 @@ class SubscriptionsNotifier extends AsyncNotifier<List<Subscription>> {
     ref.onDispose(() {
       _syncTimer?.cancel();
       _syncTimer = null;
+      _resumeTimer?.cancel();
+      _resumeTimer = null;
     });
 
     final subs = await ref.read(storageProvider).getSubscriptions();
@@ -55,21 +114,26 @@ class SubscriptionsNotifier extends AsyncNotifier<List<Subscription>> {
 
   Future<void> _syncSubscriptionsFromStorage() async {
     if (ref.read(subscriptionReorderInProgressProvider)) return;
-    try {
-      await ref.read(storageProvider).reloadFromDisk();
-    } catch (e, st) {
-      AppLogger.instance.warn(
-        'Failed to reload subscriptions from storage',
-        error: e,
-        stackTrace: st,
-      );
+    if (Platform.isAndroid) {
+      try {
+        await ref.read(storageProvider).reloadFromDisk();
+      } catch (e, st) {
+        AppLogger.instance.warn(
+          'Failed to reload subscriptions from storage',
+          error: e,
+          stackTrace: st,
+        );
+      }
     }
+    if (!ref.mounted) return;
     final latest = await ref.read(storageProvider).getSubscriptions();
+    if (!ref.mounted) return;
     final current = state.value;
     if (current == null) return;
     if (_hasSubscriptionsChanged(current, latest)) {
       state = AsyncData(latest);
       await _reloadServers();
+      if (!ref.mounted) return;
       // фоновый воркер мог записать и профиль провайдера
       ref.invalidate(routingProfilesProvider);
       // обновил фоновый воркер: пингуем то, что он принёс
@@ -80,6 +144,7 @@ class SubscriptionsNotifier extends AsyncNotifier<List<Subscription>> {
         }
       }
     }
+    if (!ref.mounted) return;
     await notifyExpired(latest);
   }
 
@@ -468,16 +533,16 @@ class SubscriptionsNotifier extends AsyncNotifier<List<Subscription>> {
   Future<bool> releaseMainGroup(ServerItem server) async {
     final id = server.subscriptionId;
     if (id == null) return false;
+    final sub = state.value?.where((s) => s.id == id).firstOrNull;
+    if (sub == null || sub.groupChoices.isEmpty) return false;
     // subscriptionTemplateProvider следит за этим же провайдером: через него было бы кольцо
     final settings = ref.read(settingsNotifierProvider).value;
+    if (settings == null || !clashTemplateApplies(settings)) return false;
     final raw = ref.read(storageProvider).getClashTemplate(id);
-    final template =
-        settings == null || raw == null || !clashTemplateApplies(settings)
-        ? null
-        : ClashTemplate.fromBody(raw);
-    final sub = state.value?.where((s) => s.id == id).firstOrNull;
-    if (template == null || sub == null) return false;
-    if (template.mainChoice(sub.groupChoices) == null) return false;
+    final template = raw == null ? null : ClashTemplate.fromBody(raw);
+    if (template == null || template.mainChoice(sub.groupChoices) == null) {
+      return false;
+    }
     await _saveGroupChoice(id, template.mainGroup, null);
     if (!ref.mounted) return true;
     final node = template.nodeFor(server);
@@ -504,8 +569,8 @@ class SubscriptionsNotifier extends AsyncNotifier<List<Subscription>> {
       choices[group] = member;
     }
     final updated = subs[idx].copyWith(groupChoices: choices);
-    await ref.read(storageProvider).upsertSubscription(updated);
     state = AsyncData([...subs]..[idx] = updated);
+    await ref.read(storageProvider).upsertSubscription(updated);
     return true;
   }
 

@@ -10,6 +10,7 @@ import '../models/routing_rule.dart';
 import '../models/server_item.dart';
 import '../models/subscription.dart';
 import '../models/traffic_route.dart';
+import '../utils/off_ui_isolate.dart';
 import '../utils/traffic_routes.dart';
 
 class StorageService {
@@ -37,9 +38,25 @@ class StorageService {
   static const _kClashTemplatePrefix = 'keqdis_clash_template_';
 
   final SharedPreferences _prefs;
-  StorageService(this._prefs);
+  StorageService(this._prefs)
+    : _persistedActiveId = _prefs.getString(_kActiveId);
 
   AppSettings? _settingsCache;
+  String? _serversCacheRaw;
+  List<ServerItem>? _serversCache;
+  int _queuedSaveSeq = 0;
+  List<ServerItem>? _queuedSaveSnapshot;
+  List<ServerItem>? _inFlightWriteSnapshot;
+  String? _subscriptionsCacheRaw;
+  List<Subscription>? _subscriptionsCache;
+  int _activeIdSeq = 0;
+  String? _pendingActiveId;
+  bool _hasPendingActiveId = false;
+  String? _persistedActiveId;
+  bool _activeIdPersistedOk = true;
+
+  static String _encodeServersSync(List<ServerItem> servers) =>
+      jsonEncode([for (final s in servers) s.toJson()]);
 
   // всё по одной очереди: reload() откатывал кэш поверх параллельного set*, а два цикла
   // чтение-правка-запись затирали друг друга. _serial не реентерабелен, внутри только сырые _write* и get*
@@ -75,10 +92,39 @@ class StorageService {
     return out;
   }
 
-  Future<void> reloadFromDisk() => _serial(() async {
-    await _prefs.reload();
-    _settingsCache = null;
-  });
+  Future<void> reloadFromDisk() {
+    final activeSeq = _activeIdSeq;
+    final saveSeq = _queuedSaveSeq;
+    return _serial(() async {
+      await _prefs.reload();
+      _settingsCache = null;
+      _serversCacheRaw = null;
+      _serversCache = null;
+      if (saveSeq == _queuedSaveSeq) {
+        _queuedSaveSnapshot = null;
+      }
+      _subscriptionsCacheRaw = null;
+      _subscriptionsCache = null;
+      if (activeSeq == _activeIdSeq) {
+        _hasPendingActiveId = false;
+        _persistedActiveId = _prefs.getString(_kActiveId);
+        _activeIdPersistedOk = true;
+      }
+    });
+  }
+
+  Future<void> flush() async {
+    while (true) {
+      final current = _opChain;
+      await current;
+      if (identical(current, _opChain)) break;
+    }
+  }
+
+  static Future<void> flushInstance() async {
+    final existing = _instance;
+    if (existing != null) await existing.flush();
+  }
 
   // один экземпляр на изолят: вторая очередь поверх тех же prefs вернула бы гонки
   static StorageService? _instance;
@@ -90,30 +136,70 @@ class StorageService {
     return _instance = StorageService(prefs);
   }
 
-  Future<List<ServerItem>> getServers() async {
+  List<ServerItem> _readServersSync() {
     try {
       final raw = _prefs.getString(_kServers);
-      if (raw == null) return [];
-      return _decodeListResilient(raw, ServerItem.fromJson, 'server');
+      if (raw == null) {
+        _serversCacheRaw = null;
+        _serversCache = null;
+        return [];
+      }
+      if (identical(raw, _serversCacheRaw) && _serversCache != null) {
+        return List<ServerItem>.of(_serversCache!);
+      }
+      final parsed = _decodeListResilient(raw, ServerItem.fromJson, 'server');
+      _serversCacheRaw = raw;
+      _serversCache = List<ServerItem>.unmodifiable(parsed);
+      return parsed;
     } catch (e) {
       throw StorageException('Failed to load servers', cause: e);
     }
   }
 
+  Future<List<ServerItem>> getServers() async {
+    final pending = _queuedSaveSnapshot ?? _inFlightWriteSnapshot;
+    if (pending != null) return List<ServerItem>.of(pending);
+    return _readServersSync();
+  }
+
   Future<void> _writeServers(List<ServerItem> servers) async {
+    final snapshot = List<ServerItem>.unmodifiable(servers);
+    _inFlightWriteSnapshot = snapshot;
     try {
-      final raw = jsonEncode(servers.map((s) => s.toJson()).toList());
+      final raw = snapshot.length >= 80
+          ? await OffUiIsolate.run(
+              _encodeServersSync,
+              snapshot,
+              debugName: 'encodeServers',
+            )
+          : _encodeServersSync(snapshot);
       await _prefs.setString(_kServers, raw);
+      _serversCacheRaw = _prefs.getString(_kServers) ?? raw;
+      _serversCache = snapshot;
     } catch (e) {
       throw StorageException('Failed to save servers', cause: e);
+    } finally {
+      _inFlightWriteSnapshot = null;
     }
   }
 
-  Future<void> saveServers(List<ServerItem> servers) =>
-      _serial(() => _writeServers(servers));
+  Future<void> saveServers(List<ServerItem> servers) {
+    final seq = ++_queuedSaveSeq;
+    final snapshot = List<ServerItem>.unmodifiable(servers);
+    _queuedSaveSnapshot = snapshot;
+    return _serial(() async {
+      try {
+        await _writeServers(snapshot);
+      } finally {
+        if (seq == _queuedSaveSeq) {
+          _queuedSaveSnapshot = null;
+        }
+      }
+    });
+  }
 
   Future<void> upsertServer(ServerItem server) => _serial(() async {
-    final servers = await getServers();
+    final servers = _readServersSync();
     final idx = servers.indexWhere((s) => s.id == server.id);
     if (idx == -1) {
       servers.add(server);
@@ -124,7 +210,7 @@ class StorageService {
   });
 
   Future<void> upsertServers(Iterable<ServerItem> changed) => _serial(() async {
-    final servers = await getServers();
+    final servers = _readServersSync();
     for (final server in changed) {
       final idx = servers.indexWhere((s) => s.id == server.id);
       if (idx == -1) {
@@ -137,7 +223,7 @@ class StorageService {
   });
 
   Future<void> deleteServer(String id) => _serial(() async {
-    final servers = await getServers();
+    final servers = _readServersSync();
     servers.removeWhere((s) => s.id == id);
     await _writeServers(servers);
   });
@@ -146,14 +232,35 @@ class StorageService {
     String subscriptionId,
     List<ServerItem> newServers,
   ) => _serial(() async {
-    final all = await getServers();
+    final all = _readServersSync();
     final kept = all.where((s) => s.subscriptionId != subscriptionId).toList();
     await _writeServers([...kept, ...newServers]);
   });
 
+  Future<List<ServerItem>?> mergeAndReplaceServersBySubscription(
+    String subscriptionId,
+    List<ServerItem> reconciled, {
+    required bool abortIfSubscriptionMissing,
+    required List<ServerItem> Function(
+      List<ServerItem> liveAll,
+      List<ServerItem> reconciled,
+    )
+    merge,
+  }) => _serial(() async {
+    if (abortIfSubscriptionMissing) {
+      final subs = _readSubscriptionsSync();
+      if (!subs.any((s) => s.id == subscriptionId)) return null;
+    }
+    final all = _readServersSync();
+    final merged = merge(all, reconciled);
+    final kept = all.where((s) => s.subscriptionId != subscriptionId).toList();
+    await _writeServers([...kept, ...merged]);
+    return merged;
+  });
+
   Future<void> deleteServersBySubscription(String subscriptionId) =>
       _serial(() async {
-        final all = await getServers();
+        final all = _readServersSync();
         await _writeServers(
           all.where((s) => s.subscriptionId != subscriptionId).toList(),
         );
@@ -161,24 +268,35 @@ class StorageService {
 
   Future<List<ServerItem>> applyPingUpdates(
     Map<String, ({int? pingMs, String? lastPingType})> updates,
-    DateTime testedAt,
-  ) => _serial(() async {
-    final servers = await getServers();
+    DateTime testedAt, {
+    String? network,
+    bool recordSamples = true,
+  }) => _serial(() async {
+    final cleanNet = (network != null && network.isNotEmpty) ? network : null;
+    final servers = _readServersSync();
     var changed = false;
     final out = servers.map((s) {
       final u = updates[s.id];
       if (u == null) return s;
+      if (!recordSamples && u.pingMs == null) return s;
       changed = true;
       var item = s.copyWith(pingMs: u.pingMs, lastTestedAt: testedAt);
       if (u.lastPingType != null) {
         item = item.copyWith(lastPingType: u.lastPingType);
       }
       final type = item.lastPingType;
-      if (type != null && PingSample.latencyTypes.contains(type)) {
+      if (recordSamples &&
+          type != null &&
+          PingSample.latencyTypes.contains(type)) {
         item = item.copyWith(
           pingSamples: PingSample.append(
             item.pingSamples,
-            PingSample(at: testedAt, ms: u.pingMs, type: type),
+            PingSample(
+              at: testedAt,
+              ms: u.pingMs,
+              type: type,
+              network: cleanNet,
+            ),
           ),
         );
       }
@@ -192,7 +310,7 @@ class StorageService {
     Map<String, bool> results,
     DateTime checkedAt,
   ) => _serial(() async {
-    final servers = await getServers();
+    final servers = _readServersSync();
     var changed = false;
     final out = servers.map((s) {
       final hasIpv6 = results[s.id];
@@ -206,7 +324,7 @@ class StorageService {
 
   Future<List<ServerItem>> applyNamesFallback(String serverId, DateTime? at) =>
       _serial(() async {
-        final servers = await getServers();
+        final servers = _readServersSync();
         var changed = false;
         final out = servers.map((s) {
           if (s.id != serverId || s.namesFallbackAt == at) return s;
@@ -217,20 +335,41 @@ class StorageService {
         return out;
       });
 
-  Future<List<Subscription>> getSubscriptions() async {
+  List<Subscription> _readSubscriptionsSync() {
     try {
       final raw = _prefs.getString(_kSubscriptions);
-      if (raw == null) return [];
-      return _decodeListResilient(raw, Subscription.fromJson, 'subscription');
+      if (raw == null) {
+        _subscriptionsCacheRaw = null;
+        _subscriptionsCache = null;
+        return [];
+      }
+      if (identical(raw, _subscriptionsCacheRaw) &&
+          _subscriptionsCache != null) {
+        return List<Subscription>.of(_subscriptionsCache!);
+      }
+      final parsed = _decodeListResilient(
+        raw,
+        Subscription.fromJson,
+        'subscription',
+      );
+      _subscriptionsCacheRaw = raw;
+      _subscriptionsCache = List<Subscription>.unmodifiable(parsed);
+      return parsed;
     } catch (e) {
       throw StorageException('Failed to load subscriptions', cause: e);
     }
   }
 
+  Future<List<Subscription>> getSubscriptions() async =>
+      _readSubscriptionsSync();
+
   Future<void> _writeSubscriptions(List<Subscription> subs) async {
     try {
-      final raw = jsonEncode(subs.map((s) => s.toJson()).toList());
+      final snapshot = List<Subscription>.unmodifiable(subs);
+      final raw = jsonEncode([for (final s in snapshot) s.toJson()]);
       await _prefs.setString(_kSubscriptions, raw);
+      _subscriptionsCacheRaw = _prefs.getString(_kSubscriptions) ?? raw;
+      _subscriptionsCache = snapshot;
     } catch (e) {
       throw StorageException('Failed to save subscriptions', cause: e);
     }
@@ -240,7 +379,7 @@ class StorageService {
       _serial(() => _writeSubscriptions(subs));
 
   Future<void> upsertSubscription(Subscription sub) => _serial(() async {
-    final subs = await getSubscriptions();
+    final subs = _readSubscriptionsSync();
     final idx = subs.indexWhere((s) => s.id == sub.id);
     if (idx == -1) {
       subs.add(sub);
@@ -264,11 +403,11 @@ class StorageService {
       });
 
   Future<void> deleteSubscription(String id) => _serial(() async {
-    final subs = await getSubscriptions();
+    final subs = _readSubscriptionsSync();
     subs.removeWhere((s) => s.id == id);
     await _writeSubscriptions(subs);
     await _prefs.remove('$_kClashTemplatePrefix$id');
-    final all = await getServers();
+    final all = _readServersSync();
     await _writeServers(all.where((s) => s.subscriptionId != id).toList());
   });
 
@@ -351,15 +490,39 @@ class StorageService {
   static String _encodeRoutes(List<TrafficRoute> routes) =>
       jsonEncode([for (final r in routes) r.toJson()]);
 
-  String? getActiveServerId() => _prefs.getString(_kActiveId);
+  String? getActiveServerId() =>
+      _hasPendingActiveId ? _pendingActiveId : _prefs.getString(_kActiveId);
 
-  Future<void> setActiveServerId(String? id) => _serial(() async {
-    if (id == null) {
-      await _prefs.remove(_kActiveId);
-    } else {
-      await _prefs.setString(_kActiveId, id);
-    }
-  });
+  bool isActiveServerPersisted(String? id) =>
+      !_hasPendingActiveId &&
+      _activeIdPersistedOk &&
+      _persistedActiveId == id &&
+      _prefs.getString(_kActiveId) == id;
+
+  Future<void> setActiveServerId(String? id) {
+    final seq = ++_activeIdSeq;
+    _pendingActiveId = id;
+    _hasPendingActiveId = true;
+    _activeIdPersistedOk = false;
+    return _serial(() async {
+      if (seq != _activeIdSeq) return;
+      try {
+        final ok = id == null
+            ? await _prefs.remove(_kActiveId)
+            : await _prefs.setString(_kActiveId, id);
+        if (ok) {
+          _persistedActiveId = id;
+        }
+        if (seq == _activeIdSeq) {
+          _activeIdPersistedOk = ok;
+        }
+      } finally {
+        if (seq == _activeIdSeq) {
+          _hasPendingActiveId = false;
+        }
+      }
+    });
+  }
 
   List<String> getExcludePackages() =>
       _prefs.getStringList(_kExcludePkgs) ?? [];

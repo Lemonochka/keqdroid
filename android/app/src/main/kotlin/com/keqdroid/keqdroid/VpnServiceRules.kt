@@ -102,6 +102,71 @@ internal fun <K> pickPhysicalUnderlying(
         ?: candidates.filter { !it.isVpn && it.hasDefaultRoute && it.hasAddress }.maxByOrNull { it.transportRank }?.network
 }
 
+internal fun ipv4SubnetOf(raw: ByteArray, prefixLength: Int): String? {
+    if (raw.size != 4) return null
+    val a = raw[0].toInt() and 0xff
+    val b = raw[1].toInt() and 0xff
+    if (a == 127 || (a == 169 && b == 254)) return null
+    val bits = prefixLength.coerceIn(0, 32)
+    val addr = (a shl 24) or
+        (b shl 16) or
+        ((raw[2].toInt() and 0xff) shl 8) or
+        (raw[3].toInt() and 0xff)
+    val mask = if (bits == 0) 0 else (-1 shl (32 - bits))
+    val net = addr and mask
+    return "${(net ushr 24) and 0xff}.${(net ushr 16) and 0xff}.${(net ushr 8) and 0xff}.${net and 0xff}/$bits"
+}
+
+internal fun ipv6Prefix64Of(raw: ByteArray, prefixLength: Int): String? {
+    if (raw.size != 16) return null
+    val b0 = raw[0].toInt() and 0xff
+    val b1 = raw[1].toInt() and 0xff
+    // loopback ::1, unspecified :: и link-local fe80::/10 не годятся в признак сети
+    if (raw.all { it.toInt() == 0 }) return null
+    if (raw.take(15).all { it.toInt() == 0 } && (raw[15].toInt() and 0xff) == 1) return null
+    if (b0 == 0xfe && (b1 and 0xc0) == 0x80) return null
+    val bits = prefixLength.coerceIn(0, 64)
+    val out = ByteArray(8)
+    for (i in 0 until 8) {
+        val rem = bits - i * 8
+        out[i] = when {
+            rem >= 8 -> raw[i]
+            rem <= 0 -> 0
+            else -> (raw[i].toInt() and (0xff shl (8 - rem))).toByte()
+        }
+    }
+    val hex = out.joinToString("") { "%02x".format(it.toInt() and 0xff) }
+    return "$hex/$bits"
+}
+
+// без SSID и геолокации: сотовые вышки идут одной меткой cell, а разные Wi-Fi различаются подсетью, шлюзом и тарификацией
+internal fun physicalNetworkTagOf(
+    kind: String,
+    metered: Boolean,
+    iface: String,
+    ipv4Subnets: Collection<String>,
+    ipv4Gateways: Collection<String>,
+    ipv4Dns: Collection<String>,
+    ipv6Prefixes: Collection<String> = emptyList(),
+): String? {
+    if (kind.isEmpty()) return null
+    if (kind == "cell") return "cell"
+    val body = if (ipv4Subnets.isNotEmpty() || ipv4Gateways.isNotEmpty()) {
+        "$kind|m=${if (metered) 1 else 0}|if=$iface" +
+            "|sub=${ipv4Subnets.toSortedSet().joinToString(",")}" +
+            "|gw=${ipv4Gateways.toSortedSet().joinToString(",")}" +
+            "|dns=${ipv4Dns.toSortedSet().joinToString(",")}"
+    } else if (ipv6Prefixes.isNotEmpty()) {
+        "$kind|m=${if (metered) 1 else 0}|if=$iface|v6=${ipv6Prefixes.toSortedSet().joinToString(",")}"
+    } else {
+        "$kind|m=${if (metered) 1 else 0}|if=$iface"
+    }
+    val digest = java.security.MessageDigest.getInstance("SHA-256")
+        .digest(body.toByteArray(Charsets.UTF_8))
+    val shortHex = digest.take(5).joinToString("") { "%02x".format(it.toInt() and 0xff) }
+    return "$kind:$shortHex"
+}
+
 internal class MemoryWatch {
     private var last = 0L
     private var threshold = 1024L * 1024 * 1024
