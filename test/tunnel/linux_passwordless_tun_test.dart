@@ -14,10 +14,14 @@ void main() {
     expect(body, contains('HELPER=$helper\n'));
   });
 
-  test('the polkit rule allows exactly that path', () {
+  test('the polkit rule allows both standard and ostree realpath helper locations', () {
+    final rule = LinuxTunnelBackend.polkitRuleForTest;
+    expect(rule, contains('action.lookup("program") == "$helper"'));
     expect(
-      LinuxTunnelBackend.polkitRuleForTest,
-      contains('action.lookup("program") == "$helper"'),
+      rule,
+      contains(
+        'action.lookup("program") == "/var/usrlocal/lib/keqdroid/core-tun-root"',
+      ),
     );
   });
 
@@ -73,8 +77,8 @@ void main() {
   });
 
   group('SELinux on Fedora lets systemd-run launch the TUN core', () {
-    test('helper mark is bumped past v6 so broken installs get replaced', () {
-      expect(mark, '[wrap v8');
+    test('helper mark is bumped past v8 so broken installs get replaced', () {
+      expect(mark, '[wrap v9');
     });
 
     test('systemd-run writes logs without passing append fds via dbus-broker', () {
@@ -83,7 +87,7 @@ void main() {
       expect(body, contains(r'-p StandardError="append:$LOGF"'));
     });
 
-    test('trusted cores live in a bin_t path and get labeled on SELinux', () async {
+    test('trusted cores and polkit artifacts get SELinux labels after creation', () async {
       expect(body, contains('CORES=/usr/local/libexec/keqdroid/bin\n'));
       expect(body, isNot(contains('CORES=/usr/local/lib/keqdroid/cores')));
       expect(
@@ -98,22 +102,42 @@ void main() {
       );
       expect(script, contains("'/usr/local/libexec/keqdroid/bin'"));
       expect(script, contains("rm -rf '/usr/local/lib/keqdroid/keqrnel-tun-root' '/usr/local/lib/keqdroid/cores'"));
-      expect(script, contains("chcon -R -h -t bin_t '/usr/local/libexec/keqdroid/bin'"));
+      expect(script, contains('command -v setpriv >/dev/null 2>&1 || exit 5'));
+      expect(script, isNot(contains('[ ! -L ')));
+
+      final helperPos = script.indexOf('KEQDROID_HELPER_EOF');
+      final rulePos = script.indexOf('KEQDROID_RULE_EOF');
+      final policyPos = script.indexOf('KEQDROID_POLICY_EOF');
+      final restoreconPos = script.indexOf(
+        "restorecon -RF /usr/local/libexec/keqdroid /usr/local/lib/keqdroid '/etc/polkit-1/rules.d/49-keqdroid-tun.rules'",
+      );
+      final chconPos = script.indexOf(
+        "chcon -R -h -t bin_t '/usr/local/libexec/keqdroid/bin'",
+      );
+      expect(helperPos, greaterThan(0));
+      expect(rulePos, greaterThan(helperPos));
+      expect(policyPos, greaterThan(rulePos));
+      expect(restoreconPos, greaterThan(policyPos));
+      expect(chconPos, greaterThan(restoreconPos));
     });
 
-    test('one-off password runs stage the core out of /tmp before chcon', () {
+    test('one-off password runs stage out of /tmp and fall back if /run is noexec', () {
+      expect(body, contains(r'STAGE=/usr/local/libexec/keqdroid/run-$OWNER'));
       expect(
         body,
         contains(
-          'else\n  as_owner cat -- "\$SB" >"\$RUN/\$NAME" && chmod 0755 "\$RUN/\$NAME" || exit 5\n  SB=\$RUN/\$NAME\nfi',
+          'else\n  as_owner cat -- "\$SB" >"\$RUN/\$NAME" && chmod 0755 "\$RUN/\$NAME" || exit 5\n  SB=\$RUN/\$NAME\n  if [ ! -x "\$SB" ]; then',
         ),
       );
+      expect(body, contains(r'SB=$STAGE/$NAME'));
+      expect(body, contains(r'rm -rf "$STAGE"'));
     });
 
-    test('removing passwordless TUN cleans both current and legacy core dirs', () {
+    test('removing passwordless TUN cleans current, legacy and ephemeral core dirs', () {
       final remove = LinuxTunnelBackend.removeScriptForTest;
       expect(remove, contains("'/usr/local/libexec/keqdroid/bin'"));
       expect(remove, contains("'/usr/local/lib/keqdroid/cores'"));
+      expect(remove, contains('/usr/local/libexec/keqdroid/run-*'));
     });
   });
 
