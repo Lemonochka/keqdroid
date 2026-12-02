@@ -5,24 +5,54 @@ import 'package:keqdroid/models/server_item.dart';
 import 'package:keqdroid/providers/providers.dart';
 import 'package:keqdroid/services/linux_background_service.dart';
 import 'package:keqdroid/services/linux_tray_vpn.dart';
+import 'package:keqdroid/services/macos_background_service.dart';
+import 'package:keqdroid/services/macos_tray_vpn.dart';
 import 'package:keqdroid/services/vpn_engine.dart';
 import 'package:tray_manager/tray_manager.dart';
 
 class _Servers extends ServersNotifier {
-  static final _server = ServerItem(
+  static final _poland = ServerItem(
     id: 'pl',
     config:
         'vless://00000000-0000-0000-0000-000000000000@pl.example.com:443'
-        '#Poland',
+        '#🇵🇱 Poland',
+    type: ServerItemType.manual,
+  );
+  static final _germany = ServerItem(
+    id: 'de',
+    config:
+        'vless://00000000-0000-0000-0000-000000000000@de.example.com:443'
+        '#🇩🇪 Германия #1',
+    type: ServerItemType.manual,
+  );
+
+  static final _flagOnly = ServerItem(
+    id: 'flag',
+    config:
+        'vless://00000000-0000-0000-0000-000000000000@jp.example.com:443'
+        '#🇯🇵',
     type: ServerItemType.manual,
   );
 
   @override
-  ServersState build() =>
-      ServersState(servers: [_server], activeServerId: 'pl');
+  ServersState build() => ServersState(
+    servers: [_poland, _germany, _flagOnly],
+    activeServerId: 'pl',
+  );
 
   void choose(String? id) =>
-      state = ServersState(servers: [_server], activeServerId: id);
+      state = ServersState(servers: state.servers, activeServerId: id);
+
+  void renameActive(String customName) {
+    final activeId = state.activeServerId;
+    state = ServersState(
+      servers: [
+        for (final s in state.servers)
+          if (s.id == activeId) s.copyWith(customName: customName) else s,
+      ],
+      activeServerId: activeId,
+    );
+  }
 }
 
 class _Vpn extends VpnStateNotifier {
@@ -54,15 +84,29 @@ void main() {
   final messenger =
       TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
   late List<String> items;
+  late List<List<String>> menus;
 
   setUp(() {
     items = [];
+    menus = [];
     messenger.setMockMethodCallHandler(trayChannel, (call) async {
       if (call.method == 'setContextMenu') {
-        final first = ((call.arguments as Map)['menu'] as Map)['items'] as List;
-        final item = first.first as Map;
+        final rawItems =
+            (((call.arguments as Map)['menu'] as Map)['items'] as List)
+                .cast<Map<Object?, Object?>>();
+        menus.add([
+          for (final m in rawItems)
+            if (m['type'] == 'separator')
+              '---'
+            else
+              '${m['label']}${m['disabled'] == true ? ' (off)' : ''}',
+        ]);
+        final vpnItem = rawItems.firstWhere(
+          (m) => m['key'] == 'vpn',
+          orElse: () => rawItems.first,
+        );
         items.add(
-          '${item['label']}${item['disabled'] == true ? ' (off)' : ''}',
+          '${vpnItem['label']}${vpnItem['disabled'] == true ? ' (off)' : ''}',
         );
       }
       return true;
@@ -81,6 +125,7 @@ void main() {
       disconnect: 'Disconnect',
     );
     items.clear();
+    menus.clear();
     final provider = Provider<LinuxTrayVpn>((ref) {
       final vpn = LinuxTrayVpn(ref, tray);
       ref.onDispose(vpn.dispose);
@@ -177,5 +222,89 @@ void main() {
     await pumpEventQueue();
 
     expect(vpn.calls, isEmpty);
+  });
+
+  test(
+    'shows non-clickable current profile above the three actions and updates on switch, rename, or empty state',
+    () async {
+      final (container, _, screen) = await start();
+      expect(menus.last, [
+        'Poland (off)',
+        '---',
+        'Connect',
+        '---',
+        'Open',
+        '---',
+        'Exit',
+      ]);
+
+      // окно в трее: смена и переименование профиля обновляют верхнюю строку
+      screen.pause();
+      final servers = container.read(serversProvider.notifier) as _Servers;
+      servers.choose('de');
+      await pumpEventQueue();
+      expect(menus.last.first, 'Германия #1 (off)');
+
+      servers.renameActive('Дом');
+      await pumpEventQueue();
+      expect(menus.last.first, 'Дом (off)');
+
+      // если имя состоит только из флага, строка всё равно остаётся видимой
+      servers.choose('flag');
+      await pumpEventQueue();
+      expect(menus.last.first, '🇯🇵 (off)');
+
+      // без выбранного сервера пустая заглушка не висит
+      servers.choose(null);
+      await pumpEventQueue();
+      expect(menus.last, [
+        'Connect (off)',
+        '---',
+        'Open',
+        '---',
+        'Exit',
+      ]);
+    },
+  );
+
+  test('macOS menu bar tray mirrors the non-clickable current profile header', () async {
+    final tray = MacosBackgroundService.forTesting();
+    await tray.setTrayLabels(
+      show: 'Open',
+      quit: 'Exit',
+      connect: 'Connect',
+      disconnect: 'Disconnect',
+    );
+    menus.clear();
+    final provider = Provider<MacosTrayVpn>((ref) {
+      final vpn = MacosTrayVpn(ref, tray);
+      ref.onDispose(vpn.dispose);
+      vpn.init();
+      return vpn;
+    });
+    final container = ProviderContainer(
+      overrides: [
+        vpnStateProvider.overrideWith(_Vpn.new),
+        serversProvider.overrideWith(_Servers.new),
+      ],
+    );
+    addTearDown(container.dispose);
+    await container.read(vpnStateProvider.future);
+    container.listen(provider, (_, _) {});
+    await pumpEventQueue();
+
+    expect(menus.last, [
+      'Poland (off)',
+      '---',
+      'Connect',
+      '---',
+      'Open',
+      '---',
+      'Exit',
+    ]);
+
+    (container.read(serversProvider.notifier) as _Servers).choose('de');
+    await pumpEventQueue();
+    expect(menus.last.first, 'Германия #1 (off)');
   });
 }

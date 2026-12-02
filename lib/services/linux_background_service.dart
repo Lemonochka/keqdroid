@@ -42,7 +42,7 @@ class LinuxBackgroundService with WindowListener, TrayListener {
   String _connectLabel = 'Connect';
   String _disconnectLabel = 'Disconnect';
 
-  ({bool connected, bool enabled})? _vpnItem;
+  ({bool connected, bool enabled, String? serverName})? _vpnItem;
   bool _togglingVpn = false;
 
   Future<void> Function()? onToggleVpn;
@@ -171,6 +171,10 @@ class LinuxBackgroundService with WindowListener, TrayListener {
       Menu(
         items: [
           if (vpn != null) ...[
+            if (vpn.serverName != null) ...[
+              MenuItem(key: 'server', label: vpn.serverName!, disabled: true),
+              MenuItem.separator(),
+            ],
             MenuItem(
               key: 'vpn',
               label: vpn.connected ? _disconnectLabel : _connectLabel,
@@ -199,12 +203,15 @@ class LinuxBackgroundService with WindowListener, TrayListener {
   Future<void> setTrayVpn({
     required VpnStatus status,
     required bool hasServer,
+    String? serverName,
   }) async {
     final connected =
         status == VpnStatus.connected || status == VpnStatus.connecting;
+    final trimmed = serverName?.trim();
     final item = (
       connected: connected,
       enabled: connected || (hasServer && status != VpnStatus.disconnecting),
+      serverName: (trimmed != null && trimmed.isNotEmpty) ? trimmed : null,
     );
     if (item == _vpnItem) return;
     _vpnItem = item;
