@@ -12,6 +12,7 @@
   libepoxy,
   libx11,
   xdg-utils,
+  zlib,
 }:
 let
   source = lib.importJSON ./source.json;
@@ -37,6 +38,7 @@ stdenv.mkDerivation (finalAttrs: {
     libepoxy
     libx11
     stdenv.cc.cc.lib
+    zlib
   ];
 
   dontBuild = true;
