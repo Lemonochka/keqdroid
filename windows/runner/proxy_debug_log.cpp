@@ -11,10 +11,19 @@
 
 namespace {
 
-std::mutex g_mutex;
-std::deque<std::string> g_lines;
 constexpr std::size_t kMaxBufferedLines = 2000;
-std::wstring g_log_file_path;
+
+// без atexit-деструктора: фоновый поток пробы системного прокси может дописывать при выходе из wWinMain
+struct ProxyDebugState {
+  std::mutex mutex;
+  std::deque<std::string> lines;
+  std::wstring log_file_path;
+};
+
+ProxyDebugState& LogState() {
+  static ProxyDebugState* state = new ProxyDebugState();
+  return *state;
+}
 
 std::string WideToUtf8(const std::wstring& wide) {
   if (wide.empty()) {
@@ -32,27 +41,27 @@ std::string WideToUtf8(const std::wstring& wide) {
   return utf8;
 }
 
-void EnsureLogFilePathUnlocked() {
-  if (!g_log_file_path.empty()) {
+void EnsureLogFilePathUnlocked(ProxyDebugState& state) {
+  if (!state.log_file_path.empty()) {
     return;
   }
   wchar_t temp[MAX_PATH] = {};
   const DWORD len = ::GetTempPathW(MAX_PATH, temp);
   if (len == 0 || len >= MAX_PATH) {
-    g_log_file_path = L"keqdis_proxy_debug.log";
+    state.log_file_path = L"keqdis_proxy_debug.log";
     return;
   }
-  g_log_file_path = std::wstring(temp) + L"keqdis_proxy_debug.log";
+  state.log_file_path = std::wstring(temp) + L"keqdis_proxy_debug.log";
 }
 
-void AppendLineUnlocked(const std::string& line) {
-  g_lines.push_back(line);
-  while (g_lines.size() > kMaxBufferedLines) {
-    g_lines.pop_front();
+void AppendLineUnlocked(ProxyDebugState& state, const std::string& line) {
+  state.lines.push_back(line);
+  while (state.lines.size() > kMaxBufferedLines) {
+    state.lines.pop_front();
   }
 
-  EnsureLogFilePathUnlocked();
-  std::ofstream out(g_log_file_path, std::ios::app);
+  EnsureLogFilePathUnlocked(state);
+  std::ofstream out(state.log_file_path, std::ios::app);
   if (out) {
     out << line << '\n';
   }
@@ -64,10 +73,11 @@ void AppendLineUnlocked(const std::string& line) {
 }  // namespace
 
 void ProxyDebugClear() {
-  std::lock_guard<std::mutex> lock(g_mutex);
-  g_lines.clear();
-  EnsureLogFilePathUnlocked();
-  std::ofstream out(g_log_file_path, std::ios::trunc);
+  auto& state = LogState();
+  std::lock_guard<std::mutex> lock(state.mutex);
+  state.lines.clear();
+  EnsureLogFilePathUnlocked(state);
+  std::ofstream out(state.log_file_path, std::ios::trunc);
 }
 
 void ProxyDebugLog(const char* fmt, ...) {
@@ -85,33 +95,37 @@ void ProxyDebugLog(const char* fmt, ...) {
            st.wMonth, st.wDay, st.wHour, st.wMinute, st.wSecond, st.wMilliseconds,
            message);
 
-  std::lock_guard<std::mutex> lock(g_mutex);
-  AppendLineUnlocked(line);
+  auto& state = LogState();
+  std::lock_guard<std::mutex> lock(state.mutex);
+  AppendLineUnlocked(state, line);
 }
 
 std::string ProxyDebugGetLogs(const std::size_t max_lines) {
-  std::lock_guard<std::mutex> lock(g_mutex);
-  if (g_lines.empty()) {
-    EnsureLogFilePathUnlocked();
+  auto& state = LogState();
+  std::lock_guard<std::mutex> lock(state.mutex);
+  if (state.lines.empty()) {
+    EnsureLogFilePathUnlocked(state);
     return std::string("(proxy debug log empty — file: ") +
-           WideToUtf8(g_log_file_path) + ")";
+           WideToUtf8(state.log_file_path) + ")";
   }
 
   const std::size_t count =
-      max_lines == 0 ? g_lines.size() : (max_lines < g_lines.size() ? max_lines : g_lines.size());
-  const std::size_t start = g_lines.size() - count;
+      max_lines == 0 ? state.lines.size()
+                     : (max_lines < state.lines.size() ? max_lines : state.lines.size());
+  const std::size_t start = state.lines.size() - count;
 
   std::string out;
   out.reserve(count * 80);
-  for (std::size_t i = start; i < g_lines.size(); ++i) {
-    out += g_lines[i];
+  for (std::size_t i = start; i < state.lines.size(); ++i) {
+    out += state.lines[i];
     out += '\n';
   }
   return out;
 }
 
 std::string ProxyDebugGetLogFilePathUtf8() {
-  std::lock_guard<std::mutex> lock(g_mutex);
-  EnsureLogFilePathUnlocked();
-  return WideToUtf8(g_log_file_path);
+  auto& state = LogState();
+  std::lock_guard<std::mutex> lock(state.mutex);
+  EnsureLogFilePathUnlocked(state);
+  return WideToUtf8(state.log_file_path);
 }

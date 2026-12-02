@@ -49,8 +49,13 @@ FlutterWindow::FlutterWindow(const flutter::DartProject& project)
     : project_(project) {}
 
 // деструктор unique_ptr удаляет, не обнулив указатель, и WM_PARENTNOTIFY от гибнущего вида Flutter
-// ушёл бы в HandleTopLevelWindowProc уже без вида; так выходит window_manager destroy()
-FlutterWindow::~FlutterWindow() { flutter_controller_ = nullptr; }
+// ушёл бы в HandleTopLevelWindowProc уже без вида; при внешнем WM_QUIT сперва штатно сносим окно и прокси
+FlutterWindow::~FlutterWindow() {
+  if (GetHandle() != nullptr) {
+    Destroy();
+  }
+  flutter_controller_ = nullptr;
+}
 
 bool FlutterWindow::OnCreate() {
   if (!Win32Window::OnCreate()) {

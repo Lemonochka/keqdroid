@@ -29,6 +29,7 @@
 #include <queue>
 #include <string>
 #include <thread>
+#include <unordered_map>
 #include <vector>
 
 #ifndef INTERNET_OPTION_PROXY_SETTINGS_CHANGED
@@ -59,7 +60,11 @@ static const wchar_t kPerConnBypass[] =
 static const wchar_t kLegacyProxyBypass[] = L"127.0.0.1;<local>;::1;localhost";
 static const wchar_t kLegacyPerConnBypass[] = L"localhost;127.0.0.1;::1";
 
-std::mutex g_proxy_mutex;
+// без atexit-деструктора: отсоединённые потоки прокси могут завершаться уже после возврата из wWinMain
+std::mutex& ProxyMutex() {
+  static std::mutex* mutex = new std::mutex();
+  return *mutex;
+}
 std::atomic<bool> g_shutting_down{false};
 
 static const wchar_t kInternetSettingsKey[] =
@@ -585,6 +590,16 @@ int ProbeHttpViaWinInetPreconfig() {
                   static_cast<unsigned long>(GetLastProxyError()));
     return -static_cast<int>(GetLastProxyError());
   }
+  DWORD timeout_ms = 4000;
+  DWORD retries = 1;
+  InternetSetOptionW(internet, INTERNET_OPTION_CONNECT_TIMEOUT, &timeout_ms,
+                     sizeof(timeout_ms));
+  InternetSetOptionW(internet, INTERNET_OPTION_CONNECT_RETRIES, &retries,
+                     sizeof(retries));
+  InternetSetOptionW(internet, INTERNET_OPTION_SEND_TIMEOUT, &timeout_ms,
+                     sizeof(timeout_ms));
+  InternetSetOptionW(internet, INTERNET_OPTION_RECEIVE_TIMEOUT, &timeout_ms,
+                     sizeof(timeout_ms));
 
   HINTERNET url = InternetOpenUrlW(
       internet, L"http://connectivitycheck.gstatic.com/generate_204", nullptr, 0,
@@ -623,6 +638,7 @@ int ProbeHttpViaWinHttpSystemProxy() {
                   static_cast<unsigned long>(GetLastProxyError()));
     return -static_cast<int>(GetLastProxyError());
   }
+  WinHttpSetTimeouts(session, 4000, 4000, 4000, 4000);
 
   HINTERNET connect = WinHttpConnect(session, L"connectivitycheck.gstatic.com",
                                      INTERNET_DEFAULT_HTTP_PORT, 0);
@@ -674,7 +690,7 @@ ProxyApplyResult ApplySystemProxy(bool enabled,
                                   const std::wstring& browser_proxy,
                                   const std::wstring& winhttp_proxy,
                                   bool run_probes = false) {
-  std::lock_guard<std::mutex> lock(g_proxy_mutex);
+  std::lock_guard<std::mutex> lock(ProxyMutex());
   ProxyApplyResult result;
   if (enabled && g_shutting_down.load()) {
     return result;
@@ -890,19 +906,54 @@ bool RestartAsAdministrator() {
 // работаем в своём потоке, ответ возвращаем через окно-сообщения в главном цикле
 constexpr UINT kRunOnPlatformThreadMsg = WM_APP + 0x71;
 
-std::mutex g_task_mutex;
-std::queue<std::function<void()>> g_task_queue;
-HWND g_marshal_window = nullptr;
+using PendingMethodResult =
+    std::unique_ptr<flutter::MethodResult<flutter::EncodableValue>>;
+
+// состояние в куче и ответы в таблице: фоновые std::thread держат только числовой id и не разрушают ReplyManager в atexit
+struct PlatformDispatchState {
+  std::mutex mutex;
+  std::queue<std::function<void()>> task_queue;
+  HWND marshal_window = nullptr;
+  uint64_t next_result_id = 1;
+  std::unordered_map<uint64_t, PendingMethodResult> pending_results;
+};
+
+PlatformDispatchState& DispatchState() {
+  static PlatformDispatchState* state = new PlatformDispatchState();
+  return *state;
+}
+
+uint64_t ParkMethodResult(PendingMethodResult result) {
+  if (!result) return 0;
+  auto& state = DispatchState();
+  std::lock_guard<std::mutex> lock(state.mutex);
+  if (g_shutting_down.load()) return 0;
+  const uint64_t id = state.next_result_id++;
+  state.pending_results.emplace(id, std::move(result));
+  return id;
+}
+
+PendingMethodResult TakeMethodResult(uint64_t id) {
+  if (id == 0) return nullptr;
+  auto& state = DispatchState();
+  std::lock_guard<std::mutex> lock(state.mutex);
+  const auto it = state.pending_results.find(id);
+  if (it == state.pending_results.end()) return nullptr;
+  PendingMethodResult out = std::move(it->second);
+  state.pending_results.erase(it);
+  return out;
+}
 
 void DrainPlatformThreadTasks() {
   if (g_shutting_down.load()) return;
+  auto& state = DispatchState();
   for (;;) {
     std::function<void()> task;
     {
-      std::lock_guard<std::mutex> lock(g_task_mutex);
-      if (g_task_queue.empty() || g_shutting_down.load()) break;
-      task = std::move(g_task_queue.front());
-      g_task_queue.pop();
+      std::lock_guard<std::mutex> lock(state.mutex);
+      if (state.task_queue.empty() || g_shutting_down.load()) break;
+      task = std::move(state.task_queue.front());
+      state.task_queue.pop();
     }
     if (task && !g_shutting_down.load()) task();
   }
@@ -919,26 +970,35 @@ LRESULT CALLBACK MarshalWndProc(HWND hwnd, UINT msg, WPARAM wparam,
 
 // один раз, на потоке платформы
 void EnsureMarshalWindow() {
-  if (g_marshal_window != nullptr) return;
+  auto& state = DispatchState();
+  {
+    std::lock_guard<std::mutex> lock(state.mutex);
+    if (state.marshal_window != nullptr) return;
+  }
   WNDCLASSW wc = {};
   wc.lpfnWndProc = MarshalWndProc;
   wc.hInstance = GetModuleHandleW(nullptr);
   wc.lpszClassName = L"KeqdroidProxyMarshalWindow";
   RegisterClassW(&wc);
-  g_marshal_window =
+  HWND created =
       CreateWindowExW(0, wc.lpszClassName, L"", 0, 0, 0, 0, 0, HWND_MESSAGE,
                       nullptr, wc.hInstance, nullptr);
+  std::lock_guard<std::mutex> lock(state.mutex);
+  state.marshal_window = created;
 }
 
 void PostToPlatformThread(std::function<void()> task) {
   if (g_shutting_down.load()) return;
+  HWND marshal_hwnd = nullptr;
   {
-    std::lock_guard<std::mutex> lock(g_task_mutex);
+    auto& state = DispatchState();
+    std::lock_guard<std::mutex> lock(state.mutex);
     if (g_shutting_down.load()) return;
-    g_task_queue.push(std::move(task));
+    state.task_queue.push(std::move(task));
+    marshal_hwnd = state.marshal_window;
   }
-  if (g_marshal_window != nullptr) {
-    PostMessageW(g_marshal_window, kRunOnPlatformThreadMsg, 0, 0);
+  if (marshal_hwnd != nullptr) {
+    PostMessageW(marshal_hwnd, kRunOnPlatformThreadMsg, 0, 0);
   }
 }
 
@@ -1047,7 +1107,7 @@ void KeqdroidClearStaleSystemProxy() {
 // Без WM_SETTINGCHANGE: сеанс кончается, а две рассылки по закрывающимся окнам съели бы до десяти секунд на выход.
 // Без самой уборки после перезагрузки системный трафик шёл в мёртвый порт до открытия приложения
 void KeqdroidClearSystemProxyOnSessionEnd() {
-  std::lock_guard<std::mutex> lock(g_proxy_mutex);
+  std::lock_guard<std::mutex> lock(ProxyMutex());
   std::wstring server;
   if (!OurSystemProxyActive(&server)) {
     return;
@@ -1064,17 +1124,24 @@ void KeqdroidClearSystemProxyOnSessionEnd() {
 void KeqdroidShutdownTunnelChannel() {
   g_shutting_down.store(true);
   g_vpn_channel.reset();
+  HWND marshal_hwnd = nullptr;
+  std::queue<std::function<void()>> dropped_tasks;
+  std::unordered_map<uint64_t, PendingMethodResult> dropped_results;
   {
-    std::lock_guard<std::mutex> lock(g_task_mutex);
-    std::queue<std::function<void()>> empty;
-    std::swap(g_task_queue, empty);
+    auto& state = DispatchState();
+    std::lock_guard<std::mutex> lock(state.mutex);
+    std::swap(state.task_queue, dropped_tasks);
+    std::swap(state.pending_results, dropped_results);
+    marshal_hwnd = state.marshal_window;
+    state.marshal_window = nullptr;
   }
-  if (g_marshal_window != nullptr) {
-    ::DestroyWindow(g_marshal_window);
-    g_marshal_window = nullptr;
+  dropped_tasks = {};
+  dropped_results.clear();
+  if (marshal_hwnd != nullptr) {
+    ::DestroyWindow(marshal_hwnd);
   }
 
-  std::lock_guard<std::mutex> lock(g_proxy_mutex);
+  std::lock_guard<std::mutex> lock(ProxyMutex());
   std::wstring server;
   if (!OurSystemProxyActive(&server)) {
     return;
@@ -1217,23 +1284,25 @@ void RegisterKeqdroidTunnelChannel(flutter::FlutterEngine* engine) {
               "(SOCKS is not written to system proxy)",
               enabled ? 1 : 0, host.c_str(), socks_port, http_port);
 
-          std::shared_ptr<flutter::MethodResult<flutter::EncodableValue>>
-              shared_result(result.release());
+          const uint64_t reply_id = ParkMethodResult(std::move(result));
+          if (reply_id == 0) return;
 
           std::thread([enabled, run_probes, settings_ui_proxy, browser_proxy,
-                       winhttp_proxy, shared_result]() {
+                       winhttp_proxy, reply_id]() {
+            if (g_shutting_down.load()) return;
             const ProxyApplyResult apply = ApplySystemProxy(
                 enabled, settings_ui_proxy, browser_proxy, winhttp_proxy,
                 run_probes);
 
             bool applied = false;
             std::wstring applied_server;
-            if (apply.success) {
+            if (apply.success && !g_shutting_down.load()) {
               ReadRegistryProxy(&applied, &applied_server);
             }
 
-            PostToPlatformThread([apply, applied, applied_server,
-                                  shared_result]() {
+            PostToPlatformThread([apply, applied, applied_server, reply_id]() {
+              auto pending = TakeMethodResult(reply_id);
+              if (!pending) return;
               if (!apply.success) {
                 char message[512];
                 snprintf(
@@ -1258,8 +1327,8 @@ void RegisterKeqdroidTunnelChannel(flutter::FlutterEngine* engine) {
                 details[flutter::EncodableValue("wininetError")] =
                     flutter::EncodableValue(
                         static_cast<int32_t>(apply.wininet_error));
-                shared_result->Error("PROXY_FAILED", message,
-                                     flutter::EncodableValue(details));
+                pending->Error("PROXY_FAILED", message,
+                               flutter::EncodableValue(details));
                 return;
               }
 
@@ -1276,19 +1345,32 @@ void RegisterKeqdroidTunnelChannel(flutter::FlutterEngine* engine) {
                   flutter::EncodableValue(apply.wininet_probe_http_status);
               response[flutter::EncodableValue("winHttpProbeStatus")] =
                   flutter::EncodableValue(apply.winhttp_probe_http_status);
-              shared_result->Success(flutter::EncodableValue(response));
+              pending->Success(flutter::EncodableValue(response));
             });
           }).detach();
           return;
         }
 
         if (call.method_name() == "testSystemProxyHttp") {
-          flutter::EncodableMap response;
-          response[flutter::EncodableValue("winInet")] =
-              flutter::EncodableValue(ProbeHttpViaWinInetPreconfig());
-          response[flutter::EncodableValue("winHttp")] =
-              flutter::EncodableValue(ProbeHttpViaWinHttpSystemProxy());
-          result->Success(flutter::EncodableValue(response));
+          const uint64_t reply_id = ParkMethodResult(std::move(result));
+          if (reply_id == 0) return;
+          std::thread([reply_id]() {
+            if (g_shutting_down.load()) return;
+            const int win_inet = ProbeHttpViaWinInetPreconfig();
+            if (g_shutting_down.load()) return;
+            const int win_http = ProbeHttpViaWinHttpSystemProxy();
+            if (g_shutting_down.load()) return;
+            PostToPlatformThread([win_inet, win_http, reply_id]() {
+              auto pending = TakeMethodResult(reply_id);
+              if (!pending) return;
+              flutter::EncodableMap response;
+              response[flutter::EncodableValue("winInet")] =
+                  flutter::EncodableValue(win_inet);
+              response[flutter::EncodableValue("winHttp")] =
+                  flutter::EncodableValue(win_http);
+              pending->Success(flutter::EncodableValue(response));
+            });
+          }).detach();
           return;
         }
 
@@ -1524,15 +1606,17 @@ void RegisterKeqdroidTunnelChannel(flutter::FlutterEngine* engine) {
               }
             }
           }
-          std::shared_ptr<flutter::MethodResult<flutter::EncodableValue>>
-              shared_result = std::move(result);
-          std::thread([ids, shared_result]() {
+          const uint64_t reply_id = ParkMethodResult(std::move(result));
+          if (reply_id == 0) return;
+          std::thread([ids, reply_id]() {
+            if (g_shutting_down.load()) return;
             flutter::EncodableList removed;
             for (const auto& id : KeqdroidRemoveStaleWintunAdapters(ids)) {
               removed.emplace_back(WideToUtf8(id));
             }
-            PostToPlatformThread([shared_result, removed]() {
-              shared_result->Success(flutter::EncodableValue(removed));
+            PostToPlatformThread([reply_id, removed]() {
+              auto pending = TakeMethodResult(reply_id);
+              if (pending) pending->Success(flutter::EncodableValue(removed));
             });
           }).detach();
           return;
@@ -1557,15 +1641,17 @@ void RegisterKeqdroidTunnelChannel(flutter::FlutterEngine* engine) {
             return;
           }
           // иконку тоже в рабочем потоке: список сплита просит её на каждую строку, и прокрутка дёргалась
-          std::shared_ptr<flutter::MethodResult<flutter::EncodableValue>>
-              shared_result = std::move(result);
-          std::thread([path = Utf8ToWide(path_utf8), shared_result]() {
+          const uint64_t reply_id = ParkMethodResult(std::move(result));
+          if (reply_id == 0) return;
+          std::thread([path = Utf8ToWide(path_utf8), reply_id]() {
+            if (g_shutting_down.load()) return;
             // SHDefExtractIcon и SHGetFileInfo требуют COM на своём потоке
             const HRESULT com = ::CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
             const std::string icon = GetWindowsAppIconBase64(path);
             if (SUCCEEDED(com)) ::CoUninitialize();
-            PostToPlatformThread([shared_result, icon]() {
-              shared_result->Success(flutter::EncodableValue(icon));
+            PostToPlatformThread([reply_id, icon]() {
+              auto pending = TakeMethodResult(reply_id);
+              if (pending) pending->Success(flutter::EncodableValue(icon));
             });
           }).detach();
           return;
@@ -1701,15 +1787,18 @@ void RegisterKeqdroidTunnelChannel(flutter::FlutterEngine* engine) {
         if (call.method_name() == "getPhysicalNetworkTag") {
           const auto* args = std::get_if<flutter::EncodableMap>(call.arguments());
           const bool prefer_wifi = ArgBool(args, "preferWifi", false);
-          std::shared_ptr<flutter::MethodResult<flutter::EncodableValue>>
-              shared_result = std::move(result);
-          std::thread([shared_result, prefer_wifi]() {
+          const uint64_t reply_id = ParkMethodResult(std::move(result));
+          if (reply_id == 0) return;
+          std::thread([reply_id, prefer_wifi]() {
+            if (g_shutting_down.load()) return;
             const std::string fp = GetPhysicalNetworkFingerprint(prefer_wifi);
-            PostToPlatformThread([shared_result, fp]() {
+            PostToPlatformThread([reply_id, fp]() {
+              auto pending = TakeMethodResult(reply_id);
+              if (!pending) return;
               if (fp.empty()) {
-                shared_result->Success();
+                pending->Success();
               } else {
-                shared_result->Success(flutter::EncodableValue(fp));
+                pending->Success(flutter::EncodableValue(fp));
               }
             });
           }).detach();
@@ -1725,8 +1814,8 @@ void RegisterKeqdroidTunnelChannel(flutter::FlutterEngine* engine) {
         }
 
         if (call.method_name() == "captureScreenForQr") {
-          std::shared_ptr<flutter::MethodResult<flutter::EncodableValue>>
-              shared_result(result.release());
+          const uint64_t reply_id = ParkMethodResult(std::move(result));
+          if (reply_id == 0) return;
           HWND hwnd = WindowsTrayGetMainHwnd();
           const bool hide = hwnd != nullptr && ::IsWindowVisible(hwnd) &&
                             !::IsIconic(hwnd);
@@ -1737,14 +1826,15 @@ void RegisterKeqdroidTunnelChannel(flutter::FlutterEngine* engine) {
                                     sizeof(off));
             ::ShowWindow(hwnd, SW_HIDE);
           }
-          std::thread([shared_result, hwnd, hide]() {
+          std::thread([reply_id, hwnd, hide]() {
             // кадр DWM уже без окна: с запасом на 30 Гц и медленный композитор в ВМ
             if (hide) ::Sleep(150);
+            if (g_shutting_down.load()) return;
             std::vector<uint8_t> gray;
             int width = 0;
             int height = 0;
             const bool ok = KeqdroidCaptureScreenGray(&gray, &width, &height);
-            PostToPlatformThread([shared_result, hwnd, hide, ok,
+            PostToPlatformThread([reply_id, hwnd, hide, ok,
                                   gray = std::move(gray), width, height]() {
               if (hide && ::IsWindow(hwnd)) {
                 ::ShowWindow(hwnd, SW_SHOW);
@@ -1753,12 +1843,14 @@ void RegisterKeqdroidTunnelChannel(flutter::FlutterEngine* engine) {
                 ::DwmSetWindowAttribute(hwnd, DWMWA_TRANSITIONS_FORCEDISABLED,
                                         &on, sizeof(on));
               }
+              auto pending = TakeMethodResult(reply_id);
+              if (!pending) return;
               if (!ok) {
-                shared_result->Error("CAPTURE_FAILED",
-                                     "Could not capture the screen");
+                pending->Error("CAPTURE_FAILED",
+                               "Could not capture the screen");
                 return;
               }
-              shared_result->Success(flutter::EncodableValue(flutter::EncodableMap{
+              pending->Success(flutter::EncodableValue(flutter::EncodableMap{
                   {flutter::EncodableValue("width"), flutter::EncodableValue(width)},
                   {flutter::EncodableValue("height"),
                    flutter::EncodableValue(height)},
@@ -1770,12 +1862,15 @@ void RegisterKeqdroidTunnelChannel(flutter::FlutterEngine* engine) {
         }
 
         if (call.method_name() == "stopVpn") {
-          std::shared_ptr<flutter::MethodResult<flutter::EncodableValue>>
-              shared_result(result.release());
-          std::thread([shared_result]() {
+          const uint64_t reply_id = ParkMethodResult(std::move(result));
+          if (reply_id == 0) return;
+          std::thread([reply_id]() {
+            if (g_shutting_down.load()) return;
             ApplySystemProxy(false, L"", L"", L"");
-            PostToPlatformThread(
-                [shared_result]() { shared_result->Success(); });
+            PostToPlatformThread([reply_id]() {
+              auto pending = TakeMethodResult(reply_id);
+              if (pending) pending->Success();
+            });
           }).detach();
           return;
         }
