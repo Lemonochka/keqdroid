@@ -5,6 +5,12 @@ Widget appearanceGeneralTabForTest(
   Future<void> Function(AppSettings)? onSave,
 }) => _AppearanceGeneralTab(current: current, onSave: onSave ?? (_) async {});
 
+@visibleForTesting
+Widget themePresetGridForTest(
+  AppSettings current, {
+  Future<void> Function(AppSettings)? onSave,
+}) => _ThemePresetGrid(current: current, onSave: onSave ?? (_) async {});
+
 class _ThemeCustomizationCard extends ConsumerWidget {
   final AsyncValue<AppSettings> settingsAsync;
   const _ThemeCustomizationCard({required this.settingsAsync});
@@ -205,8 +211,9 @@ class _AppearanceGeneralTab extends ConsumerWidget {
                   height: 48,
                 ),
               ),
-              // нижняя панель на ПК своя
-              if (!PlatformBootstrap.isDesktop) ...[
+              // нижняя панель на ПК и ТВ своя
+              if (!PlatformBootstrap.isDesktop &&
+                  !PlatformBootstrap.isTelevision) ...[
                 _ScreenPartTile(
                   icon: Icons.vertical_align_bottom_rounded,
                   label: l10n.appearancePartBottom,
@@ -847,23 +854,34 @@ class _ThemePresetGrid extends StatelessWidget {
 
     return SliverLayoutBuilder(
       builder: (context, constraints) {
+        if (constraints.crossAxisExtent <= 0) {
+          return const SliverToBoxAdapter(child: SizedBox.shrink());
+        }
         final columns = (constraints.crossAxisExtent / _targetTileWidth)
             .floor()
             .clamp(2, 6);
         final tileWidth = constraints.crossAxisExtent / columns;
-        final mockWidth =
-            tileWidth - ExpressiveListSegment.gap * 2 - _padding * 2;
-        final labelHeight =
-            MediaQuery.textScalerOf(
-              context,
-            ).scale(theme.textTheme.labelLarge?.fontSize ?? 14) *
-            1.4;
-        final tileHeight =
+        final mockWidth = math.max(
+          0.0,
+          tileWidth - ExpressiveListSegment.gap * 2 - _padding * 2,
+        );
+        final scaledFont = MediaQuery.textScalerOf(
+          context,
+        ).scale(theme.textTheme.labelLarge?.fontSize ?? 14);
+        final labelHeight = scaledFont * 1.4;
+        final minTileHeight =
             _padding * 2 +
-            mockWidth / _ThemeScreenMock.aspectRatio +
             ExpressiveSpacing.small +
-            labelHeight +
+            math.max(ExpressiveIconSize.inline, scaledFont * 2.0) +
             ExpressiveListSegment.gap;
+        final tileHeight = math.max(
+          minTileHeight,
+          _padding * 2 +
+              mockWidth / _ThemeScreenMock.aspectRatio +
+              ExpressiveSpacing.small +
+              labelHeight +
+              ExpressiveListSegment.gap,
+        );
 
         final l10n = AppLocalizations.of(context)!;
         final customSeed = parseThemeSeed(current.customThemeSeed);

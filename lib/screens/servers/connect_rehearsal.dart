@@ -30,17 +30,19 @@ class _RehearsalVpn extends VpnStateNotifier {
 class _ConnectRehearsalState extends ConsumerState<ConnectRehearsal> {
   static const _pointer = ConnectRehearsal.pointerId;
 
-  final _clock = PacedClock()..repeat();
+  final _clock = PacedClock();
   final _plaque = GlobalKey();
   final _button = GlobalKey();
   final _script = ValueNotifier(VpnState.disconnected);
   final _timers = <Timer>[];
+  ValueListenable<TickerModeData>? _tickerMode;
   HitTestResult? _pressed;
   Offset _at = Offset.zero;
 
   @override
   void initState() {
     super.initState();
+    _clock.repeat();
     void at(int ms, VoidCallback f) => _timers.add(
       Timer(Duration(milliseconds: ms), () {
         if (mounted) f();
@@ -144,11 +146,35 @@ class _ConnectRehearsalState extends ConsumerState<ConnectRehearsal> {
     }
   }
 
+  void _followTickerMode() {
+    final notifier = TickerMode.getValuesNotifier(context);
+    if (notifier != _tickerMode) {
+      _tickerMode?.removeListener(_onTickerMode);
+      _tickerMode = notifier..addListener(_onTickerMode);
+    }
+    _onTickerMode();
+  }
+
+  void _onTickerMode() => _clock.muted = !(_tickerMode?.value.enabled ?? true);
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _followTickerMode();
+  }
+
+  @override
+  void activate() {
+    super.activate();
+    _followTickerMode();
+  }
+
   @override
   void dispose() {
     for (final t in _timers) {
       t.cancel();
     }
+    _tickerMode?.removeListener(_onTickerMode);
     _clock.dispose();
     _script.dispose();
     super.dispose();
@@ -173,12 +199,15 @@ class _ConnectRehearsalState extends ConsumerState<ConnectRehearsal> {
         type: MaterialType.transparency,
         child: LayoutBuilder(
           builder: (context, constraints) {
+            if (constraints.maxWidth <= 0 || constraints.maxHeight <= 0) {
+              return const SizedBox.shrink();
+            }
             // раскладка как у вкладки: шейдер зависит и от того, где фигура лежит под обрезкой
             final width = min(
               constraints.maxWidth,
               DesktopBreakpoints.serversContentMaxWidth,
             );
-            final inner = width - 2 * _listSideInset;
+            final inner = max(0.0, width - 2 * _listSideInset);
             final layout = _ServerListLayout.resolve(
               wantedColumns: wantedColumns,
               width: inner,

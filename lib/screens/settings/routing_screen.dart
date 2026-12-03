@@ -657,7 +657,7 @@ class _RoutingScreenState extends ConsumerState<_RoutingScreen> {
       title: l10n.settingsRoutingFinalTitle,
       current: current,
     );
-    if (picked == null) return;
+    if (picked == null || !context.mounted) return;
     await _saveFinalOutbound(ref, profileId, _finalOutboundOf(picked));
   }
 }

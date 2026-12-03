@@ -608,9 +608,14 @@ class ServersNotifier extends Notifier<ServersState> {
       stopPinging(done);
     }
 
-    final settings = await ref.read(storageProvider).getSettings();
+    if (!ref.mounted) return results;
+    final storage = ref.read(storageProvider);
+    final settings = await storage.getSettings();
+    if (!ref.mounted) return results;
     netTag = await NetworkTagService.current();
+    if (!ref.mounted) return results;
     final vpnState = await _vpnStateForPing();
+    if (!ref.mounted) return results;
     final vpnConnected = vpnState?.status == VpnStatus.connected;
     final tunMode = vpnState?.activeMode == ConnectionMode.tun;
     final pingType = PingService.pingTypeForConnectionState(
@@ -620,10 +625,7 @@ class ServersNotifier extends Notifier<ServersState> {
     );
     final testUrl = PingTestConfig.resolveTestUrl(settings);
 
-    final activeProxyPort = _activeLocalHttpProxyPort(
-      ref,
-      ref.read(storageProvider),
-    );
+    final activeProxyPort = _activeLocalHttpProxyPort(ref, storage);
     Future<String?> resolveServerIp(ServerItem server) => _resolveFirstAddress(
       server.address,
       settings: settings,
@@ -661,7 +663,7 @@ class ServersNotifier extends Notifier<ServersState> {
         templateServers: templateServerIds(
           servers,
           settings,
-          ref.read(storageProvider).getClashTemplate,
+          storage.getClashTemplate,
         ),
         onResult: (result) {
           results.add(result);
@@ -686,20 +688,23 @@ class ServersNotifier extends Notifier<ServersState> {
       final handedOver =
           netTag != null && afterTag != null && netTag != afterTag;
       // сливаем со списком из storage: снимок провайдера затёр бы подписку, обновлённую за время пинга
-      final merged = await ref
-          .read(storageProvider)
-          .applyPingUpdates(
-            pending,
-            DateTime.now(),
-            network: afterTag ?? netTag,
-            recordSamples: !handedOver,
-          );
+      final merged = await storage.applyPingUpdates(
+        pending,
+        DateTime.now(),
+        network: afterTag ?? netTag,
+        recordSamples: !handedOver,
+      );
       if (ref.mounted) {
         state = state.copyWith(servers: _preserveUnflushedAutoSkip(merged));
       }
     }
     if (ref.mounted) {
-      unawaited(refreshIpv6Exits(results));
+      unawaited(
+        refreshIpv6Exits(
+          results,
+          localHttpProxyPort: _activeLocalHttpProxyPort(ref, storage),
+        ),
+      );
     }
     return results;
   }
@@ -714,7 +719,11 @@ class ServersNotifier extends Notifier<ServersState> {
 
   bool _ipv6Probing = false;
 
-  Future<void> refreshIpv6Exits(List<PingResult> results) async {
+  Future<void> refreshIpv6Exits(
+    List<PingResult> results, {
+    Map<String, String>? resolvedIps,
+    int? localHttpProxyPort,
+  }) async {
     if (_ipv6Probing || !ref.mounted) return;
     _ipv6Probing = true;
     try {
@@ -728,9 +737,13 @@ class ServersNotifier extends Notifier<ServersState> {
         DateTime.now(),
       );
       if (due.isEmpty) return;
+      final activeProxyPort =
+          localHttpProxyPort ?? _activeLocalHttpProxyPort(ref, storage);
       final probed = await PingService.probeIpv6Exits(
         due,
         settings,
+        resolvedIps: resolvedIps,
+        localHttpProxyPort: activeProxyPort,
         templateServers: templateServerIds(
           due,
           settings,
@@ -812,6 +825,7 @@ class ServersNotifier extends Notifier<ServersState> {
   }
 
   Future<void> pingSingle(String serverId) async {
+    if (!ref.mounted) return;
     ref
         .read(pingingServerIdsProvider.notifier)
         .update((set) => {...set, serverId});
@@ -826,8 +840,11 @@ class ServersNotifier extends Notifier<ServersState> {
       return;
     }
     try {
-      final settings = await ref.read(storageProvider).getSettings();
+      final storage = ref.read(storageProvider);
+      final settings = await storage.getSettings();
+      if (!ref.mounted) return;
       final vpnState = await _vpnStateForPing();
+      if (!ref.mounted) return;
       final vpnConnected = vpnState?.status == VpnStatus.connected;
       final tunMode = vpnState?.activeMode == ConnectionMode.tun;
       final pingType = PingService.pingTypeForConnectionState(
@@ -838,16 +855,14 @@ class ServersNotifier extends Notifier<ServersState> {
       String? serverIp;
       final effectiveType = PingService.effectivePingType(server, pingType);
       if (effectiveType == PingType.url || effectiveType == PingType.speed) {
-        final activeProxyPort = _activeLocalHttpProxyPort(
-          ref,
-          ref.read(storageProvider),
-        );
+        final activeProxyPort = _activeLocalHttpProxyPort(ref, storage);
         serverIp = await _resolveFirstAddress(
           server.address,
           settings: settings,
           localHttpProxyPort: activeProxyPort,
           allowDirectFallback: activeProxyPort == null,
         );
+        if (!ref.mounted) return;
       }
       final netBefore = await NetworkTagService.current();
       if (!ref.mounted) return;
@@ -865,10 +880,12 @@ class ServersNotifier extends Notifier<ServersState> {
         templateServers: templateServerIds(
           [server],
           settings,
-          ref.read(storageProvider).getClashTemplate,
+          storage.getClashTemplate,
         ),
       );
+      if (!ref.mounted) return;
       final netAfter = await NetworkTagService.current(forceRefresh: true);
+      if (!ref.mounted) return;
       final handedOver =
           netBefore != null && netAfter != null && netBefore != netAfter;
       await updatePingResults(
@@ -882,7 +899,13 @@ class ServersNotifier extends Notifier<ServersState> {
         recordSamples: !handedOver,
       );
       if (ref.mounted) {
-        unawaited(refreshIpv6Exits([result]));
+        unawaited(
+          refreshIpv6Exits(
+            [result],
+            resolvedIps: serverIp != null ? {server.id: serverIp} : null,
+            localHttpProxyPort: _activeLocalHttpProxyPort(ref, storage),
+          ),
+        );
       }
       if (!result.success) {
         throw Exception(result.error.isEmpty ? 'Ping failed' : result.error);

@@ -176,145 +176,151 @@ class _UpdateDialogState extends ConsumerState<_UpdateDialog> {
         ? sanitizeReleaseNotes(notes)
         : null;
 
-    return AlertDialog(
-      title: Row(
-        children: [
-          Container(
-            padding: const EdgeInsets.all(8),
-            decoration: BoxDecoration(
-              color: accent.withValues(alpha: 0.15),
-              shape: BoxShape.circle,
-            ),
-            child: Icon(Icons.system_update_rounded, color: accent, size: 22),
-          ),
-          const SizedBox(width: 12),
-          Expanded(child: Text(context.l10n.updateTitle)),
-        ],
-      ),
-      content: SingleChildScrollView(
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
+    return PopScope<void>(
+      canPop: !_downloading,
+      child: AlertDialog(
+        title: Row(
           children: [
-            Text(
-              'v${widget.info.displayCurrentVersion} → v${widget.info.displayLatestVersion}',
-              style: TextStyle(fontWeight: FontWeight.w600, color: textColor),
+            Container(
+              padding: const EdgeInsets.all(8),
+              decoration: BoxDecoration(
+                color: accent.withValues(alpha: 0.15),
+                shape: BoxShape.circle,
+              ),
+              child: Icon(Icons.system_update_rounded, color: accent, size: 22),
             ),
-            const SizedBox(height: 4),
-            Text(
-              context.l10n.updateSizeLabel(widget.info.formattedSize),
-              style: Theme.of(
-                context,
-              ).textTheme.bodyMedium?.copyWith(color: subtitleColor),
-            ),
-            if (sanitizedNotes != null && sanitizedNotes.isNotEmpty) ...[
-              const SizedBox(height: 12),
+            const SizedBox(width: 12),
+            Expanded(child: Text(context.l10n.updateTitle)),
+          ],
+        ),
+        content: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
               Text(
-                context.l10n.updateWhatsNew,
+                'v${widget.info.displayCurrentVersion} → v${widget.info.displayLatestVersion}',
+                style: TextStyle(fontWeight: FontWeight.w600, color: textColor),
+              ),
+              const SizedBox(height: 4),
+              Text(
+                context.l10n.updateSizeLabel(widget.info.formattedSize),
                 style: Theme.of(
                   context,
-                ).textTheme.titleSmall?.copyWith(color: textColor),
+                ).textTheme.bodyMedium?.copyWith(color: subtitleColor),
               ),
-              const SizedBox(height: 6),
-              Container(
-                constraints: const BoxConstraints(maxHeight: 140),
-                decoration: BoxDecoration(
-                  color: Theme.of(context).colorScheme.surfaceContainerHighest,
-                  borderRadius: BorderRadius.circular(ExpressiveShape.medium),
+              if (sanitizedNotes != null && sanitizedNotes.isNotEmpty) ...[
+                const SizedBox(height: 12),
+                Text(
+                  context.l10n.updateWhatsNew,
+                  style: Theme.of(
+                    context,
+                  ).textTheme.titleSmall?.copyWith(color: textColor),
                 ),
-                padding: const EdgeInsets.all(10),
-                child: SingleChildScrollView(
-                  child: MarkdownBody(
-                    data: sanitizedNotes,
-                    shrinkWrap: true,
-                    softLineBreak: true,
-                    selectable: true,
-                    imageBuilder: (_, _, _) => const SizedBox.shrink(),
-                    styleSheet: MarkdownStyleSheet(
-                      p: Theme.of(context).textTheme.bodySmall?.copyWith(
-                        color: subtitleColor,
-                        height: 1.4,
-                      ),
-                      h1: Theme.of(
-                        context,
-                      ).textTheme.titleSmall?.copyWith(color: textColor),
-                      h2: Theme.of(
-                        context,
-                      ).textTheme.titleSmall?.copyWith(color: textColor),
-                      h3: Theme.of(
-                        context,
-                      ).textTheme.labelMedium?.copyWith(color: textColor),
-                      listBullet: Theme.of(context).textTheme.bodySmall
-                          ?.copyWith(color: subtitleColor, height: 1.4),
-                      listIndent: 16,
-                      strong: Theme.of(
-                        context,
-                      ).textTheme.labelMedium?.copyWith(color: subtitleColor),
-                      em: Theme.of(context).textTheme.bodySmall?.copyWith(
-                        color: subtitleColor,
-                        fontStyle: FontStyle.italic,
-                      ),
-                      a: TextStyle(color: accent),
-                      code: Theme.of(context).textTheme.bodySmall?.copyWith(
-                        color: subtitleColor,
-                        fontFamily: 'monospace',
+                const SizedBox(height: 6),
+                Container(
+                  constraints: const BoxConstraints(maxHeight: 140),
+                  decoration: BoxDecoration(
+                    color: Theme.of(
+                      context,
+                    ).colorScheme.surfaceContainerHighest,
+                    borderRadius: BorderRadius.circular(ExpressiveShape.medium),
+                  ),
+                  padding: const EdgeInsets.all(10),
+                  child: SingleChildScrollView(
+                    child: MarkdownBody(
+                      data: sanitizedNotes,
+                      shrinkWrap: true,
+                      softLineBreak: true,
+                      selectable: true,
+                      imageBuilder: (_, _, _) => const SizedBox.shrink(),
+                      styleSheet: MarkdownStyleSheet(
+                        p: Theme.of(context).textTheme.bodySmall?.copyWith(
+                          color: subtitleColor,
+                          height: 1.4,
+                        ),
+                        h1: Theme.of(
+                          context,
+                        ).textTheme.titleSmall?.copyWith(color: textColor),
+                        h2: Theme.of(
+                          context,
+                        ).textTheme.titleSmall?.copyWith(color: textColor),
+                        h3: Theme.of(
+                          context,
+                        ).textTheme.labelMedium?.copyWith(color: textColor),
+                        listBullet: Theme.of(context).textTheme.bodySmall
+                            ?.copyWith(color: subtitleColor, height: 1.4),
+                        listIndent: 16,
+                        strong: Theme.of(context).textTheme.labelMedium
+                            ?.copyWith(color: subtitleColor),
+                        em: Theme.of(context).textTheme.bodySmall?.copyWith(
+                          color: subtitleColor,
+                          fontStyle: FontStyle.italic,
+                        ),
+                        a: TextStyle(color: accent),
+                        code: Theme.of(context).textTheme.bodySmall?.copyWith(
+                          color: subtitleColor,
+                          fontFamily: 'monospace',
+                        ),
                       ),
                     ),
                   ),
                 ),
-              ),
+              ],
+              if (_downloading) ...[
+                const SizedBox(height: 16),
+                LinearProgressIndicator(
+                  value: _applying || _progress <= 0 ? null : _progress,
+                  borderRadius: BorderRadius.circular(
+                    ExpressiveShape.extraSmall,
+                  ),
+                ),
+                const SizedBox(height: 6),
+                Text(
+                  _statusLabel(context),
+                  style: Theme.of(
+                    context,
+                  ).textTheme.bodySmall?.copyWith(color: subtitleColor),
+                ),
+              ],
             ],
-            if (_downloading) ...[
-              const SizedBox(height: 16),
-              LinearProgressIndicator(
-                value: _applying || _progress <= 0 ? null : _progress,
-                borderRadius: BorderRadius.circular(ExpressiveShape.extraSmall),
-              ),
-              const SizedBox(height: 6),
-              Text(
-                _statusLabel(context),
-                style: Theme.of(
-                  context,
-                ).textTheme.bodySmall?.copyWith(color: subtitleColor),
-              ),
-            ],
-          ],
-        ),
-      ),
-      actions: [
-        TextButton(
-          onPressed: _downloading
-              ? null
-              : () async {
-                  await UpdateService.skipVersion(widget.info.latestVersion);
-                  if (context.mounted) Navigator.pop(context);
-                },
-          child: Text(
-            context.l10n.updateActionSkip,
-            style: TextStyle(color: subtitleColor),
           ),
         ),
-        TextButton(
-          onPressed: _downloading ? null : () => Navigator.pop(context),
-          child: Text(context.l10n.updateActionLater),
-        ),
-        FilledButton(
-          onPressed: _downloading ? null : _downloadAndInstall,
-          style: FilledButton.styleFrom(
-            backgroundColor: accent,
-            shape: RoundedRectangleBorder(
-              borderRadius: BorderRadius.circular(ExpressiveShape.medium),
+        actions: [
+          TextButton(
+            onPressed: _downloading
+                ? null
+                : () async {
+                    await UpdateService.skipVersion(widget.info.latestVersion);
+                    if (context.mounted) Navigator.pop(context);
+                  },
+            child: Text(
+              context.l10n.updateActionSkip,
+              style: TextStyle(color: subtitleColor),
             ),
           ),
-          // процент живёт под полосой: в кнопке он менял её ширину, и при крупном
-          // шрифте ряд кнопок прыгал в столбик и обратно
-          child: Text(
-            widget.info.openInBrowser
-                ? context.l10n.updateOpenDownload
-                : context.l10n.updateActionNow,
+          TextButton(
+            onPressed: _downloading ? null : () => Navigator.pop(context),
+            child: Text(context.l10n.updateActionLater),
           ),
-        ),
-      ],
+          FilledButton(
+            onPressed: _downloading ? null : _downloadAndInstall,
+            style: FilledButton.styleFrom(
+              backgroundColor: accent,
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(ExpressiveShape.medium),
+              ),
+            ),
+            // процент живёт под полосой: в кнопке он менял её ширину, и при крупном
+            // шрифте ряд кнопок прыгал в столбик и обратно
+            child: Text(
+              widget.info.openInBrowser
+                  ? context.l10n.updateOpenDownload
+                  : context.l10n.updateActionNow,
+            ),
+          ),
+        ],
+      ),
     );
   }
 
@@ -325,19 +331,20 @@ class _UpdateDialogState extends ConsumerState<_UpdateDialog> {
   }
 
   Future<void> _downloadAndInstall() async {
+    final container = ProviderScope.containerOf(context, listen: false);
+    final notice = UpdateDownloadNotice.supported && !widget.info.openInBrowser
+        ? UpdateDownloadNotice(context.l10n, widget.info.displayLatestVersion)
+        : null;
     setState(() {
       _downloading = true;
       _applying = false;
       _progress = 0;
     });
-    final notice = UpdateDownloadNotice.supported && !widget.info.openInBrowser
-        ? UpdateDownloadNotice(context.l10n, widget.info.displayLatestVersion)
-        : null;
     if (notice != null) unawaited(notice.started());
 
     try {
-      final vpn = ref.read(vpnStateProvider).value;
-      final settings = await ref.read(storageProvider).getSettings();
+      final vpn = container.read(vpnStateProvider).value;
+      final settings = await container.read(storageProvider).getSettings();
       final restarting = await UpdateService.downloadAndInstall(
         widget.info,
         viaLocalProxy: vpn?.status == VpnStatus.connected,
@@ -353,12 +360,12 @@ class _UpdateDialogState extends ConsumerState<_UpdateDialog> {
         beforeRestart: Platform.isWindows || Platform.isLinux || Platform.isMacOS
             ? () async {
                 if (mounted) setState(() => _applying = true);
-                final status = ref.read(vpnStateProvider).value?.status;
+                final status = container.read(vpnStateProvider).value?.status;
                 if (status == VpnStatus.connected ||
                     status == VpnStatus.connecting) {
                   await ResumeAfterUpdate.mark();
                 }
-                await ref.read(vpnStateProvider.notifier).disconnect();
+                await container.read(vpnStateProvider.notifier).disconnect();
               }
             : null,
       );

@@ -406,7 +406,14 @@ class _AutoSelectMonitor {
         if (!_validRound(generation)) return;
         final handedOver =
             netTag != null && afterTag != null && netTag != afterTag;
-        unawaited(ref.read(serversProvider.notifier).refreshIpv6Exits(results));
+        final currentProxyPort = _vpnState?.status == VpnStatus.connected
+            ? (ActiveLocalPorts().httpPort ?? settings.httpPort)
+            : null;
+        unawaited(
+          ref
+              .read(serversProvider.notifier)
+              .refreshIpv6Exits(results, localHttpProxyPort: currentProxyPort),
+        );
         if (!handedOver &&
             AutoServerSelect.worthRecording(measure.results.values)) {
           unawaited(_record(results, network: afterTag ?? netTag));

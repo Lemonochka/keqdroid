@@ -304,13 +304,18 @@ class _EdgeFadeMaskState extends State<EdgeFadeMask> {
             Color(0x00000000),
             Color(0x00000000),
           ],
-          stops: [
-            0,
-            (widget.top / h).clamp(0.0, 1.0),
-            ((h - widget.bottomHidden - widget.bottom) / h).clamp(0.0, 1.0),
-            ((h - widget.bottomHidden) / h).clamp(0.0, 1.0),
-            1,
-          ],
+          stops: h <= 0
+              ? const [0.0, 0.0, 1.0, 1.0, 1.0]
+              : [
+                  0.0,
+                  (widget.top / h).clamp(0.0, 1.0),
+                  ((h - widget.bottomHidden - widget.bottom) / h).clamp(
+                    0.0,
+                    1.0,
+                  ),
+                  ((h - widget.bottomHidden) / h).clamp(0.0, 1.0),
+                  1.0,
+                ],
         ).createShader(bounds);
       },
       // край маски на дробном пикселе Impeller сглаживает, и в половинке строки маска не действует:

@@ -143,23 +143,24 @@ Future<int?> restoreBackupInteractive(
   if (available.isEmpty) {
     throw const FormatException('No supported sections found in backup');
   }
+  final container = ProviderScope.containerOf(context, listen: false);
+  final storage = container.read(storageProvider);
   final selected = await showBackupRestorePicker(context, available);
   if (selected == null || selected.isEmpty) return null;
 
-  final storage = ref.read(storageProvider);
   await SettingsBackupService.applyBackup(
     storage,
     backup: backup,
     sections: selected,
   );
   await storage.reloadFromDisk();
-  ref.invalidate(serversProvider);
-  ref.invalidate(subscriptionsProvider);
-  ref.invalidate(splitTunnelingProvider);
+  container.invalidate(serversProvider);
+  container.invalidate(subscriptionsProvider);
+  container.invalidate(splitTunnelingProvider);
   // без сброса импортированное доехало бы до диска, а на экране осталось прежнее до перезапуска
-  ref.invalidate(settingsNotifierProvider);
-  ref.invalidate(routesProvider);
-  ref.invalidate(routingProfilesProvider);
+  container.invalidate(settingsNotifierProvider);
+  container.invalidate(routesProvider);
+  container.invalidate(routingProfilesProvider);
   return selected.length;
 }
 
@@ -201,9 +202,9 @@ Future<void> runBackupTransferLink(
   if (link.direction == BackupTransferDirection.receive) {
     final sent = await showDialog<bool>(
       context: context,
-      builder: (_) => _BackupSendDialog(link: link, ref: ref),
+      builder: (_) => _BackupSendDialog(link: link),
     );
-    if (sent == true) {
+    if (sent == true && context.mounted) {
       messenger.showSnackBar(SnackBar(content: Text(l10n.backupTransferSent)));
     }
     return;
@@ -216,44 +217,45 @@ Future<void> runBackupTransferLink(
   if (backup == null || !context.mounted) return;
   try {
     final restored = await restoreBackupInteractive(context, ref, backup);
-    if (restored != null) {
+    if (restored != null && context.mounted) {
       messenger.showSnackBar(
         SnackBar(content: Text(l10n.settingsImportedSections(restored))),
       );
     }
   } catch (e) {
+    if (!context.mounted) return;
     messenger.showSnackBar(
       SnackBar(
         content: Text(l10n.settingsImportFailed(backupErrorText(l10n, e))),
-        backgroundColor: context.mounted ? AppTheme.red(context) : null,
+        backgroundColor: AppTheme.red(context),
       ),
     );
   }
 }
 
-class _BackupSendDialog extends StatefulWidget {
-  const _BackupSendDialog({required this.link, required this.ref});
+class _BackupSendDialog extends ConsumerStatefulWidget {
+  const _BackupSendDialog({required this.link});
 
   final BackupTransferLink link;
-  final WidgetRef ref;
 
   @override
-  State<_BackupSendDialog> createState() => _BackupSendDialogState();
+  ConsumerState<_BackupSendDialog> createState() => _BackupSendDialogState();
 }
 
-class _BackupSendDialogState extends State<_BackupSendDialog> {
+class _BackupSendDialogState extends ConsumerState<_BackupSendDialog> {
   bool _sending = false;
   String? _error;
 
   Future<void> _send() async {
     final l10n = AppLocalizations.of(context)!;
+    final storage = ref.read(storageProvider);
     setState(() {
       _sending = true;
       _error = null;
     });
     try {
       final backup = await SettingsBackupService.buildBackup(
-        widget.ref.read(storageProvider),
+        storage,
         sections: allBackupSections,
       );
       await sendBackup(

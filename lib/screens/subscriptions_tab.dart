@@ -193,8 +193,8 @@ class SubscriptionsTab extends ConsumerWidget {
                                       );
                                     },
                                     itemCount: subs.length,
-                                    itemBuilder: (_, i) =>
-                                        items[i] ??= _listItem(ref, subs, i),
+                                    itemBuilder: (_, i) => items[i] ??=
+                                        _listItem(context, ref, subs, i),
                                   ),
                                 ),
                               ),
@@ -222,14 +222,24 @@ class SubscriptionsTab extends ConsumerWidget {
     );
   }
 
-  Widget _listItem(WidgetRef ref, List<Subscription> subs, int i) {
+  Widget _listItem(
+    BuildContext context,
+    WidgetRef ref,
+    List<Subscription> subs,
+    int i,
+  ) {
     final sub = subs[i];
     final item = _SubItem(
       sub: sub,
       listIndex: i,
-      onDelete: () => ref.read(subscriptionsProvider.notifier).remove(sub.id),
-      onRefresh: () =>
-          ref.read(subscriptionsProvider.notifier).refreshTracked(sub),
+      onDelete: () {
+        if (!context.mounted) return;
+        unawaited(ref.read(subscriptionsProvider.notifier).remove(sub.id));
+      },
+      onRefresh: () async {
+        if (!context.mounted) return;
+        await ref.read(subscriptionsProvider.notifier).refreshTracked(sub);
+      },
     );
     return Padding(
       key: ValueKey(sub.id),
@@ -281,229 +291,261 @@ class SubscriptionsTab extends ConsumerWidget {
   }
 
   void _showAddSubDialog(BuildContext context, WidgetRef ref) {
-    final l10n = AppLocalizations.of(context)!;
-    final nameCtrl = TextEditingController();
-    final urlCtrl = TextEditingController();
-    // идентичность до первой загрузки: панель с привязкой по HWID считает устройство уже на ней
-    var identity = SubscriptionFetchIdentity.empty;
-    bool loading = false;
-    // снек-бар скрыт за модальным барьером, а закрытие шторки потеряло бы URL
-    String? sheetError;
-
-    final textColor = AppTheme.text(context);
-    final accentContainerColor = AppTheme.accentContainer(context);
-    final onAccentContainerColor = AppTheme.onAccentContainer(context);
-
-    showModalBottomSheet<void>(
-      context: context,
-      isScrollControlled: true,
-      showDragHandle: true,
-      builder: (ctx) => StatefulBuilder(
-        builder: (ctx, setModalState) => ScrollableSheetBody(
-          padding: const EdgeInsets.fromLTRB(24, 24, 24, 24),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              SizedBox(
-                width: double.infinity,
-                child: Text(
-                  l10n.subscriptionsAddSubscription,
-                  textAlign: TextAlign.center,
-                  style: Theme.of(context).textTheme
-                      .emphasized(Theme.of(context).textTheme.titleLarge)
-                      ?.copyWith(color: textColor),
-                ),
-              ),
-              const SizedBox(height: 20),
-              _inputField(
-                context,
-                nameCtrl,
-                l10n.subscriptionNameLabel,
-                l10n.subscriptionNameHint,
-              ),
-              const SizedBox(height: 12),
-              _inputField(
-                context,
-                urlCtrl,
-                l10n.subscriptionUrlLabel,
-                l10n.subscriptionUrlHint,
-                technical: true,
-                suffix: PlatformBootstrap.isDesktop
-                    ? null
-                    : PlatformBootstrap.isTelevision
-                    ? Builder(
-                        builder: (btnCtx) => IconButton(
-                          style: TvFocus.iconButtonStyle(
-                            btnCtx,
-                            color: AppTheme.accent(btnCtx),
-                          ),
-                          icon: const Icon(Icons.install_mobile_rounded),
-                          tooltip: l10n.tvReceiveTitle,
-                          onPressed: () {
-                            Navigator.pop(ctx);
-                            unawaited(TvReceiveScreen.open(context));
-                          },
-                        ),
-                      )
-                    : IconButton(
-                        icon: Icon(
-                          Icons.qr_code_scanner_rounded,
-                          color: AppTheme.accent(context),
-                        ),
-                        tooltip: l10n.qrScanTitle,
-                        onPressed: () async {
-                          final raw = await QrScanScreen.scan(ctx);
-                          if (raw == null || !ctx.mounted) return;
-                          final tv = TvPairing.parse(raw);
-                          if (tv != null) {
-                            Navigator.pop(ctx);
-                            if (context.mounted) {
-                              await sendSubscriptionToTv(context, ref, tv);
-                            }
-                            return;
-                          }
-                          final uri = Uri.tryParse(raw);
-                          if (uri != null &&
-                              (uri.scheme == 'http' || uri.scheme == 'https')) {
-                            urlCtrl.text = raw;
-                            setModalState(() => sheetError = null);
-                          } else {
-                            setModalState(
-                              () => sheetError = l10n.qrNotSubscriptionLink,
-                            );
-                          }
-                        },
-                      ),
-              ),
-              const SizedBox(height: 12),
-              _IdentityTile(
-                identity: identity,
-                onTap: () async {
-                  final picked = await _showIdentitySheet(
-                    ctx,
-                    initial: identity,
-                  );
-                  if (picked == null) return;
-                  setModalState(() => identity = picked);
-                },
-              ),
-              if (sheetError != null) ...[
-                const SizedBox(height: 8),
-                Text(
-                  sheetError!,
-                  style: Theme.of(
-                    context,
-                  ).textTheme.bodySmall?.copyWith(color: AppTheme.red(context)),
-                ),
-              ],
-              const SizedBox(height: 24),
-              SizedBox(
-                width: double.infinity,
-                height: 56,
-                child: FilledButton(
-                  style: FilledButton.styleFrom(
-                    backgroundColor: accentContainerColor,
-                    foregroundColor: onAccentContainerColor,
-                  ),
-                  onPressed: loading
-                      ? null
-                      : () async {
-                          if (urlCtrl.text.trim().isEmpty) return;
-                          setModalState(() {
-                            loading = true;
-                            sheetError = null;
-                          });
-                          try {
-                            final typedName = nameCtrl.text.trim();
-                            final sub = Subscription.create(
-                              name: typedName.isEmpty
-                                  ? Uri.parse(urlCtrl.text.trim()).host
-                                  : typedName,
-                              url: urlCtrl.text.trim(),
-                              nameIsAuto: typedName.isEmpty,
-                              fetchIdentity: identity,
-                            );
-                            await ref
-                                .read(subscriptionsProvider.notifier)
-                                .add(sub);
-                            if (ctx.mounted) Navigator.pop(ctx);
-                          } catch (e) {
-                            if (!ctx.mounted) return;
-                            setModalState(() {
-                              loading = false;
-                              sheetError = friendlyError(e, ctx);
-                            });
-                          }
-                        },
-                  child: loading
-                      ? ShapeLoadingIndicator(
-                          size: 20,
-                          color: onAccentContainerColor,
-                        )
-                      : Text(
-                          l10n.subscriptionsAddAndFetch,
-                          style: const TextStyle(fontWeight: FontWeight.bold),
-                        ),
-                ),
-              ),
-            ],
-          ),
+    unawaited(
+      showModalBottomSheet<void>(
+        context: context,
+        isScrollControlled: true,
+        showDragHandle: true,
+        builder: (_) => _AddSubscriptionSheet(
+          onOpenTvReceive: () {
+            if (context.mounted) {
+              unawaited(TvReceiveScreen.open(context));
+            }
+          },
+          onSendToTv: (tv) async {
+            if (context.mounted) {
+              await sendSubscriptionToTv(context, ref, tv);
+            }
+          },
         ),
       ),
     );
   }
+}
 
-  Widget _inputField(
-    BuildContext context,
-    TextEditingController ctrl,
-    String label,
-    String hint, {
-    Widget? suffix,
-    bool technical = false,
-  }) {
-    return TvTextField(
-      radius: BorderRadius.circular(ExpressiveShape.large),
-      builder: (ctx, canRequestFocus) {
-        final textColor = AppTheme.text(ctx);
-        final textLightColor = AppTheme.textLight(ctx);
-        final cardColor = AppTheme.card(ctx);
-        final accentColor = AppTheme.accent(ctx);
-        return TextField(
-          controller: ctrl,
-          canRequestFocus: canRequestFocus,
-          textDirection: technical ? technicalInputDirection : null,
-          style: Theme.of(ctx).textTheme.bodyMedium?.copyWith(color: textColor),
-          decoration: InputDecoration(
-            labelText: label,
-            hintText: hint,
-            hintTextDirection: technical ? technicalInputDirection : null,
-            suffixIcon: suffix,
-            labelStyle: TextStyle(color: textLightColor),
-            hintStyle: TextStyle(color: textLightColor.withValues(alpha: 0.5)),
-            filled: true,
-            fillColor: cardColor,
-            contentPadding: const EdgeInsets.symmetric(
-              horizontal: 16,
-              vertical: 14,
-            ),
-            border: OutlineInputBorder(
-              borderRadius: BorderRadius.circular(ExpressiveShape.large),
-              borderSide: BorderSide.none,
-            ),
-            enabledBorder: OutlineInputBorder(
-              borderRadius: BorderRadius.circular(ExpressiveShape.large),
-              borderSide: BorderSide.none,
-            ),
-            focusedBorder: OutlineInputBorder(
-              borderRadius: BorderRadius.circular(ExpressiveShape.large),
-              borderSide: BorderSide(color: accentColor, width: 2),
+class _AddSubscriptionSheet extends ConsumerStatefulWidget {
+  const _AddSubscriptionSheet({
+    required this.onOpenTvReceive,
+    required this.onSendToTv,
+  });
+
+  final VoidCallback onOpenTvReceive;
+  final Future<void> Function(TvPairing tv) onSendToTv;
+
+  @override
+  ConsumerState<_AddSubscriptionSheet> createState() =>
+      _AddSubscriptionSheetState();
+}
+
+class _AddSubscriptionSheetState extends ConsumerState<_AddSubscriptionSheet> {
+  final _nameCtrl = TextEditingController();
+  final _urlCtrl = TextEditingController();
+  // идентичность до первой загрузки: панель с привязкой по HWID считает устройство уже на ней
+  var _identity = SubscriptionFetchIdentity.empty;
+  bool _loading = false;
+  // снек-бар скрыт за модальным барьером, а закрытие шторки потеряло бы URL
+  String? _sheetError;
+
+  @override
+  void dispose() {
+    _nameCtrl.dispose();
+    _urlCtrl.dispose();
+    super.dispose();
+  }
+
+  Future<void> _submit() async {
+    if (_urlCtrl.text.trim().isEmpty) return;
+    setState(() {
+      _loading = true;
+      _sheetError = null;
+    });
+    try {
+      final typedName = _nameCtrl.text.trim();
+      final sub = Subscription.create(
+        name: typedName.isEmpty
+            ? Uri.parse(_urlCtrl.text.trim()).host
+            : typedName,
+        url: _urlCtrl.text.trim(),
+        nameIsAuto: typedName.isEmpty,
+        fetchIdentity: _identity,
+      );
+      await ref.read(subscriptionsProvider.notifier).add(sub);
+      if (mounted) Navigator.pop(context);
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _loading = false;
+        _sheetError = friendlyError(e, context);
+      });
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final l10n = AppLocalizations.of(context)!;
+    final textColor = AppTheme.text(context);
+    final accentContainerColor = AppTheme.accentContainer(context);
+    final onAccentContainerColor = AppTheme.onAccentContainer(context);
+
+    return ScrollableSheetBody(
+      padding: const EdgeInsets.fromLTRB(24, 24, 24, 24),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          SizedBox(
+            width: double.infinity,
+            child: Text(
+              l10n.subscriptionsAddSubscription,
+              textAlign: TextAlign.center,
+              style: Theme.of(context).textTheme
+                  .emphasized(Theme.of(context).textTheme.titleLarge)
+                  ?.copyWith(color: textColor),
             ),
           ),
-        );
-      },
+          const SizedBox(height: 20),
+          _subscriptionInputField(
+            _nameCtrl,
+            l10n.subscriptionNameLabel,
+            l10n.subscriptionNameHint,
+          ),
+          const SizedBox(height: 12),
+          _subscriptionInputField(
+            _urlCtrl,
+            l10n.subscriptionUrlLabel,
+            l10n.subscriptionUrlHint,
+            technical: true,
+            suffix: PlatformBootstrap.isDesktop
+                ? null
+                : PlatformBootstrap.isTelevision
+                ? Builder(
+                    builder: (btnCtx) => IconButton(
+                      style: TvFocus.iconButtonStyle(
+                        btnCtx,
+                        color: AppTheme.accent(btnCtx),
+                      ),
+                      icon: const Icon(Icons.install_mobile_rounded),
+                      tooltip: l10n.tvReceiveTitle,
+                      onPressed: () {
+                        Navigator.pop(context);
+                        widget.onOpenTvReceive();
+                      },
+                    ),
+                  )
+                : IconButton(
+                    icon: Icon(
+                      Icons.qr_code_scanner_rounded,
+                      color: AppTheme.accent(context),
+                    ),
+                    tooltip: l10n.qrScanTitle,
+                    onPressed: () async {
+                      final raw = await QrScanScreen.scan(context);
+                      if (raw == null || !context.mounted) return;
+                      final tv = TvPairing.parse(raw);
+                      if (tv != null) {
+                        Navigator.pop(context);
+                        await widget.onSendToTv(tv);
+                        return;
+                      }
+                      final uri = Uri.tryParse(raw);
+                      if (uri != null &&
+                          (uri.scheme == 'http' || uri.scheme == 'https')) {
+                        _urlCtrl.text = raw;
+                        setState(() => _sheetError = null);
+                      } else {
+                        setState(
+                          () => _sheetError = l10n.qrNotSubscriptionLink,
+                        );
+                      }
+                    },
+                  ),
+          ),
+          const SizedBox(height: 12),
+          _IdentityTile(
+            identity: _identity,
+            onTap: () async {
+              final picked = await _showIdentitySheet(
+                context,
+                initial: _identity,
+              );
+              if (picked == null || !mounted) return;
+              setState(() => _identity = picked);
+            },
+          ),
+          if (_sheetError != null) ...[
+            const SizedBox(height: 8),
+            Text(
+              _sheetError!,
+              style: Theme.of(
+                context,
+              ).textTheme.bodySmall?.copyWith(color: AppTheme.red(context)),
+            ),
+          ],
+          const SizedBox(height: 24),
+          SizedBox(
+            width: double.infinity,
+            height: 56,
+            child: FilledButton(
+              style: FilledButton.styleFrom(
+                backgroundColor: accentContainerColor,
+                foregroundColor: onAccentContainerColor,
+              ),
+              onPressed: _loading ? null : _submit,
+              child: _loading
+                  ? ShapeLoadingIndicator(
+                      size: 20,
+                      color: onAccentContainerColor,
+                    )
+                  : Text(
+                      l10n.subscriptionsAddAndFetch,
+                      style: const TextStyle(fontWeight: FontWeight.bold),
+                    ),
+            ),
+          ),
+        ],
+      ),
     );
   }
+}
+
+Widget _subscriptionInputField(
+  TextEditingController ctrl,
+  String label,
+  String hint, {
+  Widget? suffix,
+  bool technical = false,
+}) {
+  return TvTextField(
+    radius: BorderRadius.circular(ExpressiveShape.large),
+    builder: (ctx, canRequestFocus) {
+      final textColor = AppTheme.text(ctx);
+      final textLightColor = AppTheme.textLight(ctx);
+      final cardColor = AppTheme.card(ctx);
+      final accentColor = AppTheme.accent(ctx);
+      return TextField(
+        controller: ctrl,
+        canRequestFocus: canRequestFocus,
+        textDirection: technical ? technicalInputDirection : null,
+        style: Theme.of(ctx).textTheme.bodyMedium?.copyWith(color: textColor),
+        decoration: InputDecoration(
+          labelText: label,
+          hintText: hint,
+          hintTextDirection: technical ? technicalInputDirection : null,
+          suffixIcon: suffix,
+          labelStyle: TextStyle(color: textLightColor),
+          hintStyle: TextStyle(color: textLightColor.withValues(alpha: 0.5)),
+          filled: true,
+          fillColor: cardColor,
+          contentPadding: const EdgeInsets.symmetric(
+            horizontal: 16,
+            vertical: 14,
+          ),
+          border: OutlineInputBorder(
+            borderRadius: BorderRadius.circular(ExpressiveShape.large),
+            borderSide: BorderSide.none,
+          ),
+          enabledBorder: OutlineInputBorder(
+            borderRadius: BorderRadius.circular(ExpressiveShape.large),
+            borderSide: BorderSide.none,
+          ),
+          focusedBorder: OutlineInputBorder(
+            borderRadius: BorderRadius.circular(ExpressiveShape.large),
+            borderSide: BorderSide(color: accentColor, width: 2),
+          ),
+        ),
+      );
+    },
+  );
 }
 
 class _SubsErrorView extends StatelessWidget {
@@ -1250,6 +1292,7 @@ class _SubItemState extends ConsumerState<_SubItem> {
     await ref
         .read(subscriptionsProvider.notifier)
         .editMeta(widget.sub.id, url: httpsUrl);
+    if (!mounted) return;
     try {
       await widget.onRefresh();
     } catch (e) {

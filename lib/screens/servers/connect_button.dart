@@ -38,12 +38,38 @@ class _ConnectButtonState extends State<_ConnectButton>
   );
 
   ShapeMorphCycle? _cycle;
+  late final AppLifecycleListener _lifecycle;
+  ValueListenable<TickerModeData>? _ticking;
 
   @override
   void initState() {
     super.initState();
+    _lifecycle = AppLifecycleListener(onStateChange: (_) => _syncTicking());
     _syncCycle();
   }
+
+  void _followTickerMode() {
+    final notifier = TickerMode.getValuesNotifier(context);
+    if (notifier != _ticking) {
+      _ticking?.removeListener(_syncTicking);
+      _ticking = notifier..addListener(_syncTicking);
+    }
+    _syncTicking();
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _followTickerMode();
+  }
+
+  @override
+  void activate() {
+    super.activate();
+    _followTickerMode();
+  }
+
+  void _syncTicking() => _cycle?.asleep = !onScreen(_ticking);
 
   @override
   void didUpdateWidget(covariant _ConnectButton oldWidget) {
@@ -60,7 +86,7 @@ class _ConnectButtonState extends State<_ConnectButton>
     if (widget.isConnecting) {
       final running = _cycle;
       if (running == null) {
-        _cycle = ShapeMorphCycle(vsync: this);
+        _cycle = ShapeMorphCycle(vsync: this)..asleep = !onScreen(_ticking);
       } else if (running.isSettling) {
         // во время диалога разрешения VPN статус выходит из connecting, поэтому возобновляем тот же цикл
         running.resume();
@@ -84,6 +110,8 @@ class _ConnectButtonState extends State<_ConnectButton>
 
   @override
   void dispose() {
+    _ticking?.removeListener(_syncTicking);
+    _lifecycle.dispose();
     _cycle?.dispose();
     _press.dispose();
     super.dispose();

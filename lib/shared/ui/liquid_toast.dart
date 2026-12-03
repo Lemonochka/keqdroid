@@ -192,8 +192,10 @@ class _LiquidToastHostState extends State<LiquidToastHost>
     spring: _sinkSpring,
   ).orCancel.catchError((_) {});
 
-  static double _width(Size screen, double edge) =>
-      math.min(screen.width - edge - 2 * FloatingBar.margin, 560.0);
+  static double _width(Size screen, double edge) => math.max(
+    0.0,
+    math.min(screen.width - edge - 2 * FloatingBar.margin, 560.0),
+  );
 
   void _onDragUpdate(DragUpdateDetails d, bool rtl) {
     if (LiquidToast.current.value == null) return;
@@ -210,7 +212,7 @@ class _LiquidToastHostState extends State<LiquidToastHost>
       MediaQuery.sizeOf(context),
       LiquidToast.source.value ?? 0,
     );
-    if (toEdge >= 700 || _pull.value >= 0.4 * width) {
+    if (toEdge >= 700 || (width > 0 && _pull.value >= 0.4 * width)) {
       LiquidToast.hide();
       return;
     }
@@ -252,6 +254,7 @@ class _LiquidToastHostState extends State<LiquidToastHost>
     final source = LiquidToast.source.value;
     final edgeAt = source ?? 0;
     final width = _width(mq.size, edgeAt);
+    if (width <= 0) return const SizedBox.shrink();
     final rtl = Directionality.of(context) == TextDirection.rtl;
     final restBottom =
         mq.padding.bottom +

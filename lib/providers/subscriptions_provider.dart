@@ -76,6 +76,7 @@ class SubscriptionsNotifier extends AsyncNotifier<List<Subscription>> {
       });
     }
     _syncTimer ??= Timer.periodic(const Duration(seconds: 60), (_) async {
+      if (!ref.mounted) return;
       final ls = WidgetsBinding.instance.lifecycleState;
       if (ls == AppLifecycleState.hidden ||
           ls == AppLifecycleState.paused ||
@@ -92,6 +93,7 @@ class SubscriptionsNotifier extends AsyncNotifier<List<Subscription>> {
     });
 
     final subs = await ref.read(storageProvider).getSubscriptions();
+    if (!ref.mounted) return subs;
     unawaited(notifyExpired(subs));
     // на Android подписка могла обновиться в фоне, пока интерфейс был выгружен, а туннель работал
     unawaited(Future(_followAutoSelect));
@@ -101,11 +103,14 @@ class SubscriptionsNotifier extends AsyncNotifier<List<Subscription>> {
 
   // гифки шапок, выбранные до перехода на видео, перекодируются один раз в фоне
   Future<void> _migrateCardGifs() async {
+    if (!ref.mounted) return;
     for (final sub in [...?state.value]) {
       if (!sub.cardThemeId.toLowerCase().endsWith('.gif')) continue;
       try {
         final id = await CardImageService.migrateGif(sub.cardThemeId, sub.id);
+        if (!ref.mounted) return;
         if (id != null) await editMeta(sub.id, cardThemeId: id);
+        if (!ref.mounted) return;
       } catch (e) {
         AppLogger.instance.warn('Card GIF not migrated', error: e);
       }
@@ -113,7 +118,7 @@ class SubscriptionsNotifier extends AsyncNotifier<List<Subscription>> {
   }
 
   Future<void> _syncSubscriptionsFromStorage() async {
-    if (ref.read(subscriptionReorderInProgressProvider)) return;
+    if (!ref.mounted || ref.read(subscriptionReorderInProgressProvider)) return;
     if (Platform.isAndroid) {
       try {
         await ref.read(storageProvider).reloadFromDisk();
@@ -149,8 +154,10 @@ class SubscriptionsNotifier extends AsyncNotifier<List<Subscription>> {
   }
 
   Future<void> notifyExpired(List<Subscription> subs) async {
+    if (!ref.mounted) return;
+    final storage = ref.read(storageProvider);
     await remindExpiringSubscriptions(
-      ref.read(storageProvider),
+      storage,
       subs,
       now: DateTime.now(),
       show: (sub, title, body) => NotificationService.showSubscriptionExpired(
@@ -159,12 +166,12 @@ class SubscriptionsNotifier extends AsyncNotifier<List<Subscription>> {
         body: body,
       ),
     );
+    if (!ref.mounted) return;
     final expired = subs
         .where((s) => s.expiresAt != null && s.isExpired)
         .toList();
     if (expired.isEmpty) return;
 
-    final storage = ref.read(storageProvider);
     final notified = storage.getExpiryNotified();
     final pending = expired
         .where((s) => notified[s.id] != s.expiresAt!.toIso8601String())
@@ -172,6 +179,7 @@ class SubscriptionsNotifier extends AsyncNotifier<List<Subscription>> {
     if (pending.isEmpty) return;
 
     final l10n = await _resolveLocalizations();
+    if (!ref.mounted) return;
     for (final sub in pending) {
       final expiredAt = sub.expiresAt!;
       await NotificationService.showSubscriptionExpired(
@@ -193,7 +201,9 @@ class SubscriptionsNotifier extends AsyncNotifier<List<Subscription>> {
   }
 
   Future<AppLocalizations> _resolveLocalizations() async {
-    final settings = await ref.read(storageProvider).getSettings();
+    final settings = ref.mounted
+        ? await ref.read(storageProvider).getSettings()
+        : const AppSettings();
     final candidates = <Locale>[
       if (localeFromSettings(settings) != null) localeFromSettings(settings)!,
       WidgetsBinding.instance.platformDispatcher.locale,
@@ -208,7 +218,7 @@ class SubscriptionsNotifier extends AsyncNotifier<List<Subscription>> {
   }
 
   Future<void> _runInAppAutoUpdateTick({bool force = false}) async {
-    if (ref.read(subscriptionReorderInProgressProvider)) return;
+    if (!ref.mounted || ref.read(subscriptionReorderInProgressProvider)) return;
     final now = DateTime.now();
     if (_autoUpdateRunning) return;
     if (!force &&
@@ -218,12 +228,14 @@ class SubscriptionsNotifier extends AsyncNotifier<List<Subscription>> {
     _lastAutoUpdateCheck = now;
     _autoUpdateRunning = true;
     try {
+      final storage = ref.read(storageProvider);
       final service = ref.read(subscriptionServiceProvider);
       final due = await service.getDueForUpdate();
-      if (due.isEmpty) return;
+      if (due.isEmpty || !ref.mounted) return;
 
       final results = <UpdateResult>[];
       for (var i = 0; i < due.length; i += 3) {
+        if (!ref.mounted) return;
         final batch = due.skip(i).take(3).toList();
         results.addAll(
           await Future.wait(
@@ -232,12 +244,15 @@ class SubscriptionsNotifier extends AsyncNotifier<List<Subscription>> {
           ),
         );
       }
+      if (!ref.mounted) return;
       final hasSuccess = results.any((r) => r.success);
       if (!hasSuccess) return;
 
-      final latest = await ref.read(storageProvider).getSubscriptions();
+      final latest = await storage.getSubscriptions();
+      if (!ref.mounted) return;
       state = AsyncData(latest);
       await _reloadServers();
+      if (!ref.mounted) return;
       if (results.any((r) => r.routingChanged)) {
         ref.invalidate(routingProfilesProvider);
       }
@@ -251,7 +266,9 @@ class SubscriptionsNotifier extends AsyncNotifier<List<Subscription>> {
   }
 
   Future<void> _reloadServers() async {
+    if (!ref.mounted) return;
     await ref.read(serversProvider.notifier).reloadPreservingActive();
+    if (!ref.mounted) return;
     unawaited(_followAutoSelect());
   }
 
@@ -327,11 +344,13 @@ class SubscriptionsNotifier extends AsyncNotifier<List<Subscription>> {
         .updateSubscription(sub);
 
     if (result.success) {
+      if (!ref.mounted) return;
       final subs = (state.value ?? [])
           .map((s) => s.id == sub.id ? result.subscription : s)
           .toList();
       state = AsyncData(subs);
       await _reloadServers();
+      if (!ref.mounted) return;
       if (result.routingChanged) ref.invalidate(routingProfilesProvider);
       _autoPing(sub.id);
       await notifyExpired(subs);
@@ -344,6 +363,7 @@ class SubscriptionsNotifier extends AsyncNotifier<List<Subscription>> {
   }
 
   Future<void> refreshTracked(Subscription sub) async {
+    if (!ref.mounted) return;
     final id = sub.id;
     ref
         .read(subscriptionRefreshingIdsProvider.notifier)
@@ -357,14 +377,18 @@ class SubscriptionsNotifier extends AsyncNotifier<List<Subscription>> {
     try {
       await refresh(sub);
     } catch (e) {
-      ref
-          .read(subscriptionRefreshErrorsProvider.notifier)
-          .update((m) => {...m, id: e});
+      if (ref.mounted) {
+        ref
+            .read(subscriptionRefreshErrorsProvider.notifier)
+            .update((m) => {...m, id: e});
+      }
       rethrow;
     } finally {
-      ref
-          .read(subscriptionRefreshingIdsProvider.notifier)
-          .update((set) => {...set}..remove(id));
+      if (ref.mounted) {
+        ref
+            .read(subscriptionRefreshingIdsProvider.notifier)
+            .update((set) => {...set}..remove(id));
+      }
     }
   }
 

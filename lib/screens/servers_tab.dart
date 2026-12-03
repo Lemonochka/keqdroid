@@ -25,6 +25,7 @@ import 'package:keqdroid/shared/ui/halloween/pumpkin_button.dart';
 import 'package:keqdroid/shared/ui/haptics.dart';
 import 'package:keqdroid/shared/ui/liquid_bud.dart';
 import 'package:keqdroid/shared/ui/liquid_wave.dart';
+import 'package:keqdroid/shared/ui/on_screen.dart';
 import 'package:keqdroid/shared/ui/paced_clock.dart';
 import 'package:keqdroid/shared/ui/server_group_anchors.dart';
 import 'package:keqdroid/shared/ui/scroll_hidden_fab.dart';
@@ -638,6 +639,7 @@ class _ServersTabState extends ConsumerState<ServersTab>
         if (currentStatus == VpnStatus.connected ||
             currentStatus == VpnStatus.connecting) {
           await ref.read(vpnStateProvider.notifier).disconnect();
+          if (!mounted) return;
         }
         _syncConnectButtonAnimation();
         return;
@@ -1235,155 +1237,25 @@ class _ServersTabState extends ConsumerState<ServersTab>
   }
 
   void _showPasteLinksSheet(BuildContext ctx) {
-    final l10n = AppLocalizations.of(ctx)!;
-    final ctrl = TextEditingController();
-    bool loading = false;
-    // снек-бар был бы скрыт за модальным барьером
-    String? sheetError;
-    showModalBottomSheet<void>(
-      context: ctx,
-      isScrollControlled: true,
-      showDragHandle: true,
-      builder: (ctx2) => StatefulBuilder(
-        builder: (ctx2, setModalState) => ScrollableSheetBody(
-          padding: const EdgeInsets.fromLTRB(24, 24, 24, 24),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text(
-                l10n.serversAddServerTitle,
-                style: Theme.of(
-                  ctx,
-                ).textTheme.titleLarge?.copyWith(color: AppTheme.text(ctx)),
-              ),
-              const SizedBox(height: 6),
-              Text(
-                l10n.serversPasteVlessHint,
-                style: Theme.of(
-                  ctx,
-                ).textTheme.bodySmall?.copyWith(color: AppTheme.textLight(ctx)),
-              ),
-              const SizedBox(height: 16),
-              TvTextField(
-                radius: BorderRadius.circular(ExpressiveShape.large),
-                autofocus: true,
-                builder: (fieldCtx, canRequestFocus) => TextField(
-                  controller: ctrl,
-                  canRequestFocus: canRequestFocus,
-                  textDirection: technicalInputDirection,
-                  autofocus: !TvFocus.enabled,
-                  maxLines: 4,
-                  style: Theme.of(fieldCtx).textTheme.bodyMedium?.copyWith(
-                    color: AppTheme.text(fieldCtx),
-                  ),
-                  decoration: InputDecoration(
-                    hintText: l10n.serversPasteHint,
-                    hintStyle: TextStyle(
-                      color: AppTheme.textLight(
-                        fieldCtx,
-                      ).withValues(alpha: 0.5),
-                    ),
-                    filled: true,
-                    fillColor: AppTheme.card(fieldCtx),
-                    border: OutlineInputBorder(
-                      borderRadius: BorderRadius.circular(
-                        ExpressiveShape.large,
-                      ),
-                      borderSide: BorderSide.none,
-                    ),
-                    focusedBorder: OutlineInputBorder(
-                      borderRadius: BorderRadius.circular(
-                        ExpressiveShape.large,
-                      ),
-                      borderSide: BorderSide(
-                        color: AppTheme.accent(fieldCtx),
-                        width: 2,
-                      ),
-                    ),
-                  ),
-                ),
-              ),
-              if (sheetError != null) ...[
-                const SizedBox(height: 8),
-                Text(
-                  sheetError!,
-                  style: Theme.of(
-                    ctx,
-                  ).textTheme.bodySmall?.copyWith(color: AppTheme.red(ctx)),
-                ),
-              ],
-              const SizedBox(height: 16),
-              SizedBox(
-                width: double.infinity,
-                height: 52,
-                child: ElevatedButton(
-                  style: ElevatedButton.styleFrom(
-                    backgroundColor: AppTheme.accentContainer(ctx),
-                    foregroundColor: AppTheme.onAccentContainer(ctx),
-                    shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(
-                        ExpressiveShape.large,
-                      ),
-                    ),
-                  ),
-                  onPressed: loading
-                      ? null
-                      : () async {
-                          final raw = ctrl.text.trim();
-                          if (raw.isEmpty) return;
-                          setModalState(() {
-                            loading = true;
-                            sheetError = null;
-                          });
-                          final result = await importPastedLinksInto(
-                            ref,
-                            raw,
-                            routingFallbackName: l10n.routingProfileNew,
-                          );
-                          if (!ctx2.mounted) return;
-                          if (result.firstError == null) {
-                            Navigator.pop(ctx2);
-                            // подписка и профиль в списке серверов сразу не появятся, без снекбара вставка выглядела бы пропавшей
-                            if (result.routingProfiles.isNotEmpty ||
-                                result.subscriptionHosts.isNotEmpty) {
-                              final summary = pastedLinksSummary(l10n, result);
-                              if (summary != null) _showSnack(summary);
-                            }
-                            return;
-                          }
-                          if (result.added > 0) {
-                            Navigator.pop(ctx2);
-                            if (ctx.mounted) {
-                              _showImportSummary(
-                                ctx,
-                                summary: pastedLinksSummary(l10n, result)!,
-                                anyAdded: true,
-                                error: result.firstError!,
-                              );
-                            }
-                          } else {
-                            setModalState(() {
-                              loading = false;
-                              sheetError = ctx.mounted
-                                  ? _shortError(result.firstError!, ctx)
-                                  : _shortError(result.firstError!);
-                            });
-                          }
-                        },
-                  child: loading
-                      ? ShapeLoadingIndicator(
-                          size: 20,
-                          color: AppTheme.onAccentContainer(ctx),
-                        )
-                      : Text(
-                          l10n.serversAdd,
-                          style: const TextStyle(fontWeight: FontWeight.bold),
-                        ),
-                ),
-              ),
-            ],
-          ),
+    unawaited(
+      showModalBottomSheet<void>(
+        context: ctx,
+        isScrollControlled: true,
+        showDragHandle: true,
+        builder: (_) => _PasteLinksSheet(
+          onSnack: (message) {
+            if (mounted) _showSnack(message);
+          },
+          onPartialError: (summary, error) {
+            if (ctx.mounted) {
+              _showImportSummary(
+                ctx,
+                summary: summary,
+                anyAdded: true,
+                error: error,
+              );
+            }
+          },
         ),
       ),
     );
@@ -1587,6 +1459,161 @@ class _ServersTabState extends ConsumerState<ServersTab>
         shape: RoundedRectangleBorder(
           borderRadius: BorderRadius.circular(ExpressiveShape.medium),
         ),
+      ),
+    );
+  }
+}
+
+class _PasteLinksSheet extends ConsumerStatefulWidget {
+  const _PasteLinksSheet({required this.onSnack, required this.onPartialError});
+
+  final ValueChanged<String> onSnack;
+  final void Function(String summary, Object error) onPartialError;
+
+  @override
+  ConsumerState<_PasteLinksSheet> createState() => _PasteLinksSheetState();
+}
+
+class _PasteLinksSheetState extends ConsumerState<_PasteLinksSheet> {
+  final _ctrl = TextEditingController();
+  bool _loading = false;
+  // снек-бар был бы скрыт за модальным барьером
+  String? _sheetError;
+
+  @override
+  void dispose() {
+    _ctrl.dispose();
+    super.dispose();
+  }
+
+  Future<void> _submit() async {
+    final raw = _ctrl.text.trim();
+    if (raw.isEmpty) return;
+    final l10n = AppLocalizations.of(context)!;
+    setState(() {
+      _loading = true;
+      _sheetError = null;
+    });
+    final result = await importPastedLinksInto(
+      ref,
+      raw,
+      routingFallbackName: l10n.routingProfileNew,
+    );
+    if (!mounted) return;
+    if (result.firstError == null) {
+      Navigator.pop(context);
+      // подписка и профиль в списке серверов сразу не появятся, без снекбара вставка выглядела бы пропавшей
+      if (result.routingProfiles.isNotEmpty ||
+          result.subscriptionHosts.isNotEmpty) {
+        final summary = pastedLinksSummary(l10n, result);
+        if (summary != null) widget.onSnack(summary);
+      }
+      return;
+    }
+    if (result.added > 0) {
+      Navigator.pop(context);
+      widget.onPartialError(
+        pastedLinksSummary(l10n, result)!,
+        result.firstError!,
+      );
+    } else {
+      setState(() {
+        _loading = false;
+        _sheetError = _shortError(result.firstError!, context);
+      });
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final l10n = AppLocalizations.of(context)!;
+    return ScrollableSheetBody(
+      padding: const EdgeInsets.fromLTRB(24, 24, 24, 24),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            l10n.serversAddServerTitle,
+            style: Theme.of(
+              context,
+            ).textTheme.titleLarge?.copyWith(color: AppTheme.text(context)),
+          ),
+          const SizedBox(height: 6),
+          Text(
+            l10n.serversPasteVlessHint,
+            style: Theme.of(context).textTheme.bodySmall?.copyWith(
+              color: AppTheme.textLight(context),
+            ),
+          ),
+          const SizedBox(height: 16),
+          TvTextField(
+            radius: BorderRadius.circular(ExpressiveShape.large),
+            autofocus: true,
+            builder: (fieldCtx, canRequestFocus) => TextField(
+              controller: _ctrl,
+              canRequestFocus: canRequestFocus,
+              textDirection: technicalInputDirection,
+              autofocus: !TvFocus.enabled,
+              maxLines: 4,
+              style: Theme.of(fieldCtx).textTheme.bodyMedium?.copyWith(
+                color: AppTheme.text(fieldCtx),
+              ),
+              decoration: InputDecoration(
+                hintText: l10n.serversPasteHint,
+                hintStyle: TextStyle(
+                  color: AppTheme.textLight(fieldCtx).withValues(alpha: 0.5),
+                ),
+                filled: true,
+                fillColor: AppTheme.card(fieldCtx),
+                border: OutlineInputBorder(
+                  borderRadius: BorderRadius.circular(ExpressiveShape.large),
+                  borderSide: BorderSide.none,
+                ),
+                focusedBorder: OutlineInputBorder(
+                  borderRadius: BorderRadius.circular(ExpressiveShape.large),
+                  borderSide: BorderSide(
+                    color: AppTheme.accent(fieldCtx),
+                    width: 2,
+                  ),
+                ),
+              ),
+            ),
+          ),
+          if (_sheetError != null) ...[
+            const SizedBox(height: 8),
+            Text(
+              _sheetError!,
+              style: Theme.of(
+                context,
+              ).textTheme.bodySmall?.copyWith(color: AppTheme.red(context)),
+            ),
+          ],
+          const SizedBox(height: 16),
+          SizedBox(
+            width: double.infinity,
+            height: 52,
+            child: ElevatedButton(
+              style: ElevatedButton.styleFrom(
+                backgroundColor: AppTheme.accentContainer(context),
+                foregroundColor: AppTheme.onAccentContainer(context),
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(ExpressiveShape.large),
+                ),
+              ),
+              onPressed: _loading ? null : _submit,
+              child: _loading
+                  ? ShapeLoadingIndicator(
+                      size: 20,
+                      color: AppTheme.onAccentContainer(context),
+                    )
+                  : Text(
+                      l10n.serversAdd,
+                      style: const TextStyle(fontWeight: FontWeight.bold),
+                    ),
+            ),
+          ),
+        ],
       ),
     );
   }

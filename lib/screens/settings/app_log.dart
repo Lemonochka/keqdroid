@@ -244,17 +244,54 @@ class _AppLogSourceScreenState extends State<_AppLogSourceScreen> {
   List<LogEntry>? _entries;
   bool _problemsOnly = false;
   Timer? _poll;
+  ValueListenable<TickerModeData>? _tickerMode;
+  bool _wasTickerEnabled = true;
 
   @override
   void initState() {
     super.initState();
     _refresh();
-    _poll = Timer.periodic(const Duration(seconds: 3), (_) => _refresh());
+    _poll = Timer.periodic(const Duration(seconds: 3), (_) {
+      if (!mounted || !(_tickerMode?.value.enabled ?? true)) {
+        return;
+      }
+      _refresh();
+    });
+  }
+
+  void _followTickerMode() {
+    final notifier = TickerMode.getValuesNotifier(context);
+    if (notifier != _tickerMode) {
+      _tickerMode?.removeListener(_onTickerMode);
+      _tickerMode = notifier..addListener(_onTickerMode);
+      _wasTickerEnabled = notifier.value.enabled;
+    }
+  }
+
+  void _onTickerMode() {
+    final enabled = _tickerMode?.value.enabled ?? true;
+    if (enabled && !_wasTickerEnabled && mounted) {
+      _refresh();
+    }
+    _wasTickerEnabled = enabled;
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _followTickerMode();
+  }
+
+  @override
+  void activate() {
+    super.activate();
+    _followTickerMode();
   }
 
   @override
   void dispose() {
     _poll?.cancel();
+    _tickerMode?.removeListener(_onTickerMode);
     super.dispose();
   }
 

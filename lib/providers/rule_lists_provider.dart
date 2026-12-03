@@ -53,13 +53,16 @@ class RuleListsNotifier extends Notifier<Map<String, RuleListStatus>> {
   }
 
   Future<void> _sync() async {
+    if (!ref.mounted) return;
     final routes = await ref.read(routesProvider.future);
+    if (!ref.mounted) return;
     final profiles = await ref.read(routingProfilesProvider.future);
     if (!ref.mounted) return;
     final urls = routeListUrls(_allRoutes(routes, profiles));
     final service = ref.read(ruleListServiceProvider);
     final next = <String, RuleListStatus>{};
     for (final url in urls) {
+      if (!ref.mounted) return;
       next[url] = state[url] ?? await service.status(url);
     }
     if (!ref.mounted) return;
@@ -67,11 +70,13 @@ class RuleListsNotifier extends Notifier<Map<String, RuleListStatus>> {
     if (!_pruned) {
       _pruned = true;
       await service.prune(urls.toSet());
+      if (!ref.mounted) return;
     }
     await refreshStale();
   }
 
   Future<void> refreshStale({bool retryFailed = false}) async {
+    if (!ref.mounted) return;
     _pendingRetryFailed = _pendingRetryFailed || retryFailed;
     if (_refreshing) {
       _pending = true;
@@ -91,6 +96,7 @@ class RuleListsNotifier extends Notifier<Map<String, RuleListStatus>> {
   }
 
   Future<void> _refreshPass({required bool retryFailed}) async {
+    if (!ref.mounted) return;
     for (final url in state.keys.toList()) {
       if (!ref.mounted) return;
       final current = state[url];

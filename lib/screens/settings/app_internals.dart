@@ -507,10 +507,16 @@ class _VersionRowState extends ConsumerState<_VersionRow> {
 
   @override
   Widget build(BuildContext context) {
-    return GestureDetector(
-      behavior: HitTestBehavior.opaque,
+    return TvTappable(
       onTap: _onTap,
-      child: _InternalsRow(label: widget.label, value: widget.value),
+      child: ExcludeFocus(
+        excluding: PlatformBootstrap.isTelevision,
+        child: GestureDetector(
+          behavior: HitTestBehavior.opaque,
+          onTap: _onTap,
+          child: _InternalsRow(label: widget.label, value: widget.value),
+        ),
+      ),
     );
   }
 }
@@ -781,6 +787,7 @@ class _ProxyAuthTile extends ConsumerWidget {
 
     Future<void> toggle(bool v) async {
       final s = await ref.read(settingsNotifierProvider.future);
+      if (!context.mounted) return;
       await ref
           .read(settingsNotifierProvider.notifier)
           .save(s.copyWith(proxyModeAuth: v));
@@ -855,6 +862,7 @@ class _TunnelModeTile extends ConsumerWidget {
     Future<void> select() async {
       if (selected) return;
       final settings = await ref.read(settingsNotifierProvider.future);
+      if (!context.mounted) return;
       await ref
           .read(settingsNotifierProvider.notifier)
           .save(
@@ -946,6 +954,7 @@ class _SelectableCoreTile extends ConsumerWidget {
     Future<void> select() async {
       if (value == current) return;
       final settings = await ref.read(settingsNotifierProvider.future);
+      if (!context.mounted) return;
       await ref
           .read(settingsNotifierProvider.notifier)
           .save(settings.copyWith(vpnCore: value));

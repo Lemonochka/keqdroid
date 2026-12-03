@@ -34,6 +34,7 @@ class _ConnectRehearsalHostState extends ConsumerState<ConnectRehearsalHost> {
   Timer? _timer;
   Timer? _input;
   OverlayEntry? _entry;
+  bool _entryInserted = false;
   bool _listening = false;
 
   @override
@@ -80,26 +81,38 @@ class _ConnectRehearsalHostState extends ConsumerState<ConnectRehearsalHost> {
       return;
     }
     ref.read(connectRehearsalProvider.notifier).set(true);
-    setState(
-      () => _entry = OverlayEntry(
-        builder: (_) => ConnectRehearsal(onDone: _stop),
-      ),
-    );
+    setState(() {
+      _disposeEntry();
+      _entry = OverlayEntry(builder: (_) => ConnectRehearsal(onDone: _stop));
+    });
+  }
+
+  void _disposeEntry() {
+    final entry = _entry;
+    if (entry == null) return;
+    _entry = null;
+    final inserted = _entryInserted;
+    _entryInserted = false;
+    if (inserted) entry.remove();
+    entry.dispose();
   }
 
   void _stop() {
     _timer?.cancel();
     _timer = null;
     _unlisten();
-    if (!mounted || _entry == null) return;
+    if (_entry == null) return;
+    _disposeEntry();
+    if (!mounted) return;
     ref.read(connectRehearsalProvider.notifier).set(false);
-    setState(() => _entry = null);
+    setState(() {});
   }
 
   @override
   void dispose() {
     _timer?.cancel();
     _unlisten();
+    _disposeEntry();
     super.dispose();
   }
 
@@ -111,6 +124,7 @@ class _ConnectRehearsalHostState extends ConsumerState<ConnectRehearsalHost> {
       });
     }
     final entry = _entry;
+    if (entry != null) _entryInserted = true;
     return Stack(
       fit: StackFit.expand,
       children: [

@@ -641,137 +641,11 @@ class _ServerTile extends ConsumerWidget {
   }
 
   void _showRenameDialog(BuildContext context, WidgetRef ref) {
-    final l10n = AppLocalizations.of(context)!;
-    final cardColor = AppTheme.card(context);
-    final textColor = AppTheme.text(context);
-    final textLightColor = AppTheme.textLight(context);
-    final accentColor = AppTheme.accent(context);
-    final hasCustomName = server.customName?.trim().isNotEmpty ?? false;
-    final ctrl = TextEditingController(text: server.displayName);
-
-    showDialog<void>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        backgroundColor: cardColor,
-        title: Row(
-          children: [
-            Icon(
-              Icons.drive_file_rename_outline_rounded,
-              color: accentColor,
-              size: 26,
-            ),
-            const SizedBox(width: 12),
-            Expanded(
-              child: Text(
-                l10n.serversRenameTitle,
-                style: Theme.of(
-                  context,
-                ).textTheme.titleLarge?.copyWith(color: textColor),
-              ),
-            ),
-          ],
-        ),
-        content: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            TvTextField(
-              autofocus: true,
-              builder: (fieldCtx, canRequestFocus) => TextField(
-                controller: ctrl,
-                canRequestFocus: canRequestFocus,
-                autofocus: !TvFocus.enabled,
-                maxLines: 1,
-                style: Theme.of(fieldCtx).textTheme.bodyMedium?.copyWith(
-                  color: AppTheme.text(fieldCtx),
-                ),
-                decoration: InputDecoration(
-                  hintText: l10n.serversRenameHint,
-                  hintStyle: TextStyle(
-                    color: AppTheme.textLight(fieldCtx).withValues(alpha: 0.5),
-                  ),
-                  filled: true,
-                  fillColor: AppTheme.bg(fieldCtx),
-                  border: OutlineInputBorder(
-                    borderRadius: BorderRadius.circular(ExpressiveShape.medium),
-                    borderSide: BorderSide.none,
-                  ),
-                  focusedBorder: OutlineInputBorder(
-                    borderRadius: BorderRadius.circular(ExpressiveShape.medium),
-                    borderSide: BorderSide(
-                      color: AppTheme.accent(fieldCtx),
-                      width: 2,
-                    ),
-                  ),
-                ),
-                onSubmitted: (_) => _applyRename(ctx, ref, ctrl.text),
-              ),
-            ),
-            if (hasCustomName) ...[
-              const SizedBox(height: 8),
-              Text(
-                l10n.serversRenameOriginal(
-                  ServerNameUtils.formatForDisplay(
-                    ServerNameUtils.cleanDisplayName(server.derivedName),
-                  ),
-                ),
-                style: Theme.of(
-                  context,
-                ).textTheme.bodySmall?.copyWith(color: textLightColor),
-                maxLines: 2,
-                overflow: TextOverflow.ellipsis,
-              ),
-            ],
-          ],
-        ),
-        actions: [
-          if (hasCustomName)
-            TextButton(
-              onPressed: () {
-                Navigator.pop(ctx);
-                unawaited(
-                  ref.read(serversProvider.notifier).rename(server.id, null),
-                );
-              },
-              child: Text(
-                l10n.serversRenameReset,
-                style: TextStyle(color: textLightColor),
-              ),
-            ),
-          TextButton(
-            onPressed: () => Navigator.pop(ctx),
-            child: Text(
-              l10n.subscriptionsCancel,
-              style: TextStyle(color: textLightColor),
-            ),
-          ),
-          ElevatedButton(
-            style: ElevatedButton.styleFrom(
-              backgroundColor: AppTheme.accentContainer(ctx),
-              foregroundColor: AppTheme.onAccentContainer(ctx),
-              shape: RoundedRectangleBorder(
-                borderRadius: BorderRadius.circular(ExpressiveShape.medium),
-              ),
-              padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 10),
-            ),
-            onPressed: () => _applyRename(ctx, ref, ctrl.text),
-            child: Text(
-              l10n.subscriptionsSave,
-              style: const TextStyle(fontWeight: FontWeight.bold),
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-
-  void _applyRename(BuildContext dialogCtx, WidgetRef ref, String raw) {
-    Navigator.pop(dialogCtx);
-    final name = raw.trim();
     unawaited(
-      ref
-          .read(serversProvider.notifier)
-          .rename(server.id, name == server.derivedName ? null : name),
+      showDialog<void>(
+        context: context,
+        builder: (_) => _ServerRenameDialog(server: server),
+      ),
     );
   }
 
@@ -838,6 +712,159 @@ class _ServerTile extends ConsumerWidget {
           ),
         ],
       ),
+    );
+  }
+}
+
+class _ServerRenameDialog extends ConsumerStatefulWidget {
+  const _ServerRenameDialog({required this.server});
+
+  final ServerItem server;
+
+  @override
+  ConsumerState<_ServerRenameDialog> createState() =>
+      _ServerRenameDialogState();
+}
+
+class _ServerRenameDialogState extends ConsumerState<_ServerRenameDialog> {
+  late final _ctrl = TextEditingController(text: widget.server.displayName);
+
+  @override
+  void dispose() {
+    _ctrl.dispose();
+    super.dispose();
+  }
+
+  void _applyRename() {
+    final notifier = ref.read(serversProvider.notifier);
+    final name = _ctrl.text.trim();
+    Navigator.pop(context);
+    unawaited(
+      notifier.rename(
+        widget.server.id,
+        name == widget.server.derivedName ? null : name,
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final l10n = AppLocalizations.of(context)!;
+    final cardColor = AppTheme.card(context);
+    final textColor = AppTheme.text(context);
+    final textLightColor = AppTheme.textLight(context);
+    final accentColor = AppTheme.accent(context);
+    final hasCustomName = widget.server.customName?.trim().isNotEmpty ?? false;
+
+    return AlertDialog(
+      backgroundColor: cardColor,
+      title: Row(
+        children: [
+          Icon(
+            Icons.drive_file_rename_outline_rounded,
+            color: accentColor,
+            size: 26,
+          ),
+          const SizedBox(width: 12),
+          Expanded(
+            child: Text(
+              l10n.serversRenameTitle,
+              style: Theme.of(
+                context,
+              ).textTheme.titleLarge?.copyWith(color: textColor),
+            ),
+          ),
+        ],
+      ),
+      content: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          TvTextField(
+            autofocus: true,
+            builder: (fieldCtx, canRequestFocus) => TextField(
+              controller: _ctrl,
+              canRequestFocus: canRequestFocus,
+              autofocus: !TvFocus.enabled,
+              maxLines: 1,
+              style: Theme.of(fieldCtx).textTheme.bodyMedium?.copyWith(
+                color: AppTheme.text(fieldCtx),
+              ),
+              decoration: InputDecoration(
+                hintText: l10n.serversRenameHint,
+                hintStyle: TextStyle(
+                  color: AppTheme.textLight(fieldCtx).withValues(alpha: 0.5),
+                ),
+                filled: true,
+                fillColor: AppTheme.bg(fieldCtx),
+                border: OutlineInputBorder(
+                  borderRadius: BorderRadius.circular(ExpressiveShape.medium),
+                  borderSide: BorderSide.none,
+                ),
+                focusedBorder: OutlineInputBorder(
+                  borderRadius: BorderRadius.circular(ExpressiveShape.medium),
+                  borderSide: BorderSide(
+                    color: AppTheme.accent(fieldCtx),
+                    width: 2,
+                  ),
+                ),
+              ),
+              onSubmitted: (_) => _applyRename(),
+            ),
+          ),
+          if (hasCustomName) ...[
+            const SizedBox(height: 8),
+            Text(
+              l10n.serversRenameOriginal(
+                ServerNameUtils.formatForDisplay(
+                  ServerNameUtils.cleanDisplayName(widget.server.derivedName),
+                ),
+              ),
+              style: Theme.of(
+                context,
+              ).textTheme.bodySmall?.copyWith(color: textLightColor),
+              maxLines: 2,
+              overflow: TextOverflow.ellipsis,
+            ),
+          ],
+        ],
+      ),
+      actions: [
+        if (hasCustomName)
+          TextButton(
+            onPressed: () {
+              final notifier = ref.read(serversProvider.notifier);
+              Navigator.pop(context);
+              unawaited(notifier.rename(widget.server.id, null));
+            },
+            child: Text(
+              l10n.serversRenameReset,
+              style: TextStyle(color: textLightColor),
+            ),
+          ),
+        TextButton(
+          onPressed: () => Navigator.pop(context),
+          child: Text(
+            l10n.subscriptionsCancel,
+            style: TextStyle(color: textLightColor),
+          ),
+        ),
+        ElevatedButton(
+          style: ElevatedButton.styleFrom(
+            backgroundColor: AppTheme.accentContainer(context),
+            foregroundColor: AppTheme.onAccentContainer(context),
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(ExpressiveShape.medium),
+            ),
+            padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 10),
+          ),
+          onPressed: _applyRename,
+          child: Text(
+            l10n.subscriptionsSave,
+            style: const TextStyle(fontWeight: FontWeight.bold),
+          ),
+        ),
+      ],
     );
   }
 }

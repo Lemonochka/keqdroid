@@ -4,6 +4,7 @@ import 'dart:ui' as ui;
 
 import 'package:androidx_graphics_shapes/material_shapes.dart';
 import 'package:androidx_graphics_shapes/shapes.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 
 import '../../core/app_logger.dart';
@@ -323,6 +324,7 @@ class LiquidWaveState extends State<LiquidWave>
   final _fades = [SmoothFade.newFadeShader(), SmoothFade.newFadeShader()];
   Duration? _lastElapsed;
   Timer? _timer;
+  ValueListenable<TickerModeData>? _tickerMode;
   var _from = 0;
   var _to = 1;
 
@@ -348,12 +350,34 @@ class LiquidWaveState extends State<LiquidWave>
   @visibleForTesting
   double get lowShown => _low;
 
+  bool get _tickersEnabled => _tickerMode?.value.enabled ?? true;
+
   @override
   void initState() {
     super.initState();
     sim.snap(widget.phase, widget.levels, widget.load);
     widget.clock.addListener(_onTick);
-    _startPresets();
+  }
+
+  void _followTickerMode() {
+    final notifier = TickerMode.getValuesNotifier(context);
+    if (notifier != _tickerMode) {
+      _tickerMode?.removeListener(_syncPresetsTimer);
+      _tickerMode = notifier..addListener(_syncPresetsTimer);
+    }
+    _syncPresetsTimer();
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _followTickerMode();
+  }
+
+  @override
+  void activate() {
+    super.activate();
+    _followTickerMode();
   }
 
   @override
@@ -369,13 +393,16 @@ class LiquidWaveState extends State<LiquidWave>
       _from = 0;
       _to = widget.shapePresets.length > 1 ? 1 : 0;
       _change.value = 0;
-      _startPresets();
+      _timer?.cancel();
+      _timer = null;
+      _syncPresetsTimer();
     }
   }
 
   @override
   void dispose() {
     widget.clock.removeListener(_onTick);
+    _tickerMode?.removeListener(_syncPresetsTimer);
     _timer?.cancel();
     _change.dispose();
     _tick.dispose();
@@ -386,16 +413,18 @@ class LiquidWaveState extends State<LiquidWave>
     super.dispose();
   }
 
-  void _startPresets() {
-    _timer?.cancel();
-    _timer = null;
-    if (widget.shapePresets.length < 2) return;
-    _timer = Timer.periodic(LiquidWave.presetEvery, (_) => _nextPreset());
+  void _syncPresetsTimer() {
+    if (widget.shapePresets.length < 2 || !_tickersEnabled) {
+      _timer?.cancel();
+      _timer = null;
+      return;
+    }
+    _timer ??= Timer.periodic(LiquidWave.presetEvery, (_) => _nextPreset());
   }
 
   void _nextPreset() {
     // за другой вкладкой не листаем: вернёшься, а наборы прокручены
-    if (!mounted || !TickerMode.valuesOf(context).enabled) return;
+    if (!mounted || !_tickersEnabled) return;
     if (_change.isAnimating) return;
     if (_change.isCompleted) {
       setState(() {

@@ -347,38 +347,60 @@ Future<void> _renameProfile(
   WidgetRef ref,
   RoutingProfile p,
 ) async {
-  final l10n = AppLocalizations.of(context)!;
-  // без dispose: поле ещё рисуется, пока диалог уезжает после pop
-  final controller = TextEditingController(text: p.name);
   final name = await showDialog<String>(
     context: context,
-    builder: (ctx) => AlertDialog(
+    builder: (_) => _RenameProfileDialog(initialName: p.name),
+  );
+  final trimmed = name?.trim() ?? '';
+  if (trimmed.isEmpty || !context.mounted) return;
+  await ref.read(routingProfilesProvider.notifier).rename(p.id, trimmed);
+}
+
+class _RenameProfileDialog extends StatefulWidget {
+  const _RenameProfileDialog({required this.initialName});
+
+  final String initialName;
+
+  @override
+  State<_RenameProfileDialog> createState() => _RenameProfileDialogState();
+}
+
+class _RenameProfileDialogState extends State<_RenameProfileDialog> {
+  late final _controller = TextEditingController(text: widget.initialName);
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final l10n = AppLocalizations.of(context)!;
+    return AlertDialog(
       title: Text(l10n.routingProfileRenameTitle),
       content: TvTextField(
         autofocus: true,
-        builder: (ctx, canRequestFocus) => TextField(
-          controller: controller,
+        builder: (_, canRequestFocus) => TextField(
+          controller: _controller,
           canRequestFocus: canRequestFocus,
           autofocus: !TvFocus.enabled,
           decoration: InputDecoration(labelText: l10n.routingProfileName),
-          onSubmitted: (v) => Navigator.pop(ctx, v),
+          onSubmitted: (v) => Navigator.pop(context, v),
         ),
       ),
       actions: [
         TextButton(
-          onPressed: () => Navigator.pop(ctx),
+          onPressed: () => Navigator.pop(context),
           child: Text(l10n.subscriptionsCancel),
         ),
         FilledButton(
-          onPressed: () => Navigator.pop(ctx, controller.text),
+          onPressed: () => Navigator.pop(context, _controller.text),
           child: Text(l10n.subscriptionsSave),
         ),
       ],
-    ),
-  );
-  final trimmed = name?.trim() ?? '';
-  if (trimmed.isEmpty) return;
-  await ref.read(routingProfilesProvider.notifier).rename(p.id, trimmed);
+    );
+  }
 }
 
 Future<void> _deleteProfile(
@@ -403,7 +425,7 @@ Future<void> _deleteProfile(
       ],
     ),
   );
-  if (ok != true) return;
+  if (ok != true || !context.mounted) return;
   await ref.read(routingProfilesProvider.notifier).remove(p.id);
 }
 
@@ -451,6 +473,7 @@ class _ProfileSheetState extends ConsumerState<_ProfileSheet> {
       await notifier.setSubscriptions(widget.editing!.id, picked);
     } else {
       final main = await ref.read(routesProvider.future);
+      if (!mounted) return;
       final profile = RoutingProfile.create(
         name: _name.text.trim(),
         subscriptionIds: picked,
@@ -460,6 +483,7 @@ class _ProfileSheetState extends ConsumerState<_ProfileSheet> {
         routes: _copyMain ? main : const [],
       );
       await notifier.add(profile);
+      if (!mounted) return;
       ref
           .read(expandedRoutingProfilesProvider.notifier)
           .update((m) => {...m, profile.id: true});

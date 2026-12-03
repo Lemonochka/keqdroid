@@ -184,9 +184,10 @@ class _SidebarGroupNavState extends ConsumerState<SidebarGroupNav> {
       // после тяги прежняя цель колеса устарела: шаг от той обложки, где карусель сейчас
       if ((_dragging || _settlingDrag) && _carousel.hasClients) {
         final position = _carousel.position;
+        final unit = _unit(position);
         _target =
             (_carousel.snapTarget ??
-                    (position.pixels / _unit(position)).round())
+                    (unit > 0 ? (position.pixels / unit).round() : 0))
                 .clamp(0, _groups.length - 1);
         _dragging = false;
         _settlingDrag = false;
@@ -296,7 +297,8 @@ class _SidebarGroupNavState extends ConsumerState<SidebarGroupNav> {
         if (!mounted || !_carousel.hasClients || _groups.length < 2) return;
         final position = _carousel.position;
         if (position.isScrollingNotifier.value) return;
-        final i = (position.pixels / _unit(position)).round().clamp(
+        final unit = _unit(position);
+        final i = (unit > 0 ? (position.pixels / unit).round() : 0).clamp(
           0,
           _groups.length - 1,
         );
@@ -362,10 +364,12 @@ class _SidebarGroupNavState extends ConsumerState<SidebarGroupNav> {
     final scheme = Theme.of(context).colorScheme;
     final labels = widget.labels.clamp(0.0, 1.0);
 
-    final column = Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        if (labels > 0.01)
+    return LayoutBuilder(
+      builder: (context, outer) {
+        final column = Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            if (labels > 0.01 && outer.maxHeight >= 40)
           // над первой группой пустой край под предыдущую: надпись опускается к обложке
           AnimatedBuilder(
             animation: _carousel,
@@ -374,9 +378,11 @@ class _SidebarGroupNavState extends ConsumerState<SidebarGroupNav> {
               if (_carousel.hasClients &&
                   _carousel.position.hasContentDimensions) {
                 final unit = _unit(_carousel.position);
-                shift =
-                    unit *
-                    (1 - (_carousel.position.pixels / unit).clamp(0.0, 1.0));
+                if (unit > 0) {
+                  shift =
+                      unit *
+                      (1 - (_carousel.position.pixels / unit).clamp(0.0, 1.0));
+                }
               }
               return Transform.translate(
                 offset: Offset(0, shift),
@@ -520,14 +526,18 @@ class _SidebarGroupNavState extends ConsumerState<SidebarGroupNav> {
           if (_carousel.hasClients && _carousel.position.hasContentDimensions) {
             final position = _carousel.position;
             final unit = _unit(position);
-            final end = unit * (_groups.length - 1);
-            final left = (end - position.pixels) / unit;
-            sink = unit * (1 - left.clamp(0.0, 1.0));
+            if (unit > 0) {
+              final end = unit * (_groups.length - 1);
+              final left = (end - position.pixels) / unit;
+              sink = unit * (1 - left.clamp(0.0, 1.0));
+            }
           }
           return Transform.translate(offset: Offset(0, sink), child: child);
         },
         child: column,
       ),
+    );
+      },
     );
   }
 

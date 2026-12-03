@@ -308,8 +308,6 @@ class _ConnectionsScreenState extends ConsumerState<_ConnectionsScreen> {
 
   void _openDetails(ConnectionEntry entry) {
     final l10n = AppLocalizations.of(context)!;
-    final opened = ValueNotifier(entry);
-    _opened = opened;
     final snapshot = _snapshot;
     final servers = ref.read(serversProvider);
     final active = servers.activeServer;
@@ -338,31 +336,45 @@ class _ConnectionsScreenState extends ConsumerState<_ConnectionsScreen> {
       ruleInfoAvailable: snapshot.ruleInfoAvailable,
     );
 
+    ValueNotifier<ConnectionEntry>? sheetNotifier;
     unawaited(
       showModalBottomSheet<void>(
         context: context,
         showDragHandle: true,
         isScrollControlled: true,
-        builder: (_) => ConnectionDetailsSheet(
-          entry: opened,
-          live: snapshot.source == ConnectionsSource.coreApi,
-          livenessKnown: snapshot.ruleInfoAvailable,
-          insight: insight,
-          pendingLists: [
-            for (final preset in RoutingPresets.all)
-              _presetName(l10n, preset.id),
-          ],
-          app: app,
-          rule: _ruleField(
-            l10n,
-            entry,
-            null,
-            ruleInfoAvailable: snapshot.ruleInfoAvailable,
+        builder: (_) => _OpenedConnectionScope(
+          initial: entry,
+          onAttach: (notifier) {
+            sheetNotifier = notifier;
+            _opened = notifier;
+            if (mounted) _syncOpened(_snapshot);
+          },
+          onDetach: (notifier) {
+            if (identical(_opened, notifier)) _opened = null;
+          },
+          builder: (opened) => ConnectionDetailsSheet(
+            entry: opened,
+            live: snapshot.source == ConnectionsSource.coreApi,
+            livenessKnown: snapshot.ruleInfoAvailable,
+            insight: insight,
+            pendingLists: [
+              for (final preset in RoutingPresets.all)
+                _presetName(l10n, preset.id),
+            ],
+            app: app,
+            rule: _ruleField(
+              l10n,
+              entry,
+              null,
+              ruleInfoAvailable: snapshot.ruleInfoAvailable,
+            ),
+            exit: _exitField(l10n, entry, servers, null),
           ),
-          exit: _exitField(l10n, entry, servers, null),
         ),
       ).whenComplete(() {
-        if (identical(_opened, opened)) _opened = null;
+        if (sheetNotifier != null && identical(_opened, sheetNotifier)) {
+          _opened = null;
+        }
       }),
     );
   }
@@ -713,4 +725,41 @@ class _ConnectionsScreenState extends ConsumerState<_ConnectionsScreen> {
       ),
     );
   }
+}
+
+class _OpenedConnectionScope extends StatefulWidget {
+  const _OpenedConnectionScope({
+    required this.initial,
+    required this.onAttach,
+    required this.onDetach,
+    required this.builder,
+  });
+
+  final ConnectionEntry initial;
+  final ValueChanged<ValueNotifier<ConnectionEntry>> onAttach;
+  final ValueChanged<ValueNotifier<ConnectionEntry>> onDetach;
+  final Widget Function(ValueListenable<ConnectionEntry> entry) builder;
+
+  @override
+  State<_OpenedConnectionScope> createState() => _OpenedConnectionScopeState();
+}
+
+class _OpenedConnectionScopeState extends State<_OpenedConnectionScope> {
+  late final _notifier = ValueNotifier<ConnectionEntry>(widget.initial);
+
+  @override
+  void initState() {
+    super.initState();
+    widget.onAttach(_notifier);
+  }
+
+  @override
+  void dispose() {
+    widget.onDetach(_notifier);
+    _notifier.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => widget.builder(_notifier);
 }
