@@ -7,8 +7,8 @@ import 'package:keqdroid/tunnel/linux_tunnel_backend.dart';
 
 void main() {
   group('L1 & L4: Linux polkit 0.105 policy, systemd-run env and sentinel hardening', () {
-    test('helper version mark bumped to v10 and polkit XML policy matches helper path', () async {
-      expect(LinuxTunnelBackend.helperVersionMarkForTest, '[wrap v10');
+    test('helper version mark bumped to v11 and polkit XML policy matches helper path', () async {
+      expect(LinuxTunnelBackend.helperVersionMarkForTest, '[wrap v11');
       const helper = LinuxTunnelBackend.polkitHelperPathForTest;
       final policy = LinuxTunnelBackend.polkitPolicyForTest;
       expect(policy, contains('<action id="com.keqdroid.tun">'));

@@ -18,6 +18,8 @@ class MacosTunService {
   MacosTunService._();
 
   static const plistPath = '/Library/LaunchDaemons/com.keqdroid.tun.plist';
+  static const installedDaemonPath =
+      '/Library/Application Support/keqdroid-tun/bin/keqdroid-tun';
   static const socketDir = '/var/run/keqdroid-tun';
   static const socketPath = '$socketDir/tun.sock';
   static const _protocolVersion = '1';
@@ -122,12 +124,12 @@ class MacosTunService {
   }
 
   static Future<({bool ok, bool cancelled})> uninstall() async {
-    final daemonBin =
-        MacosCorePaths.daemonExecutable() ??
-        '/Library/Application Support/keqdroid-tun/bin/keqdroid-tun';
-    if (!File(daemonBin).existsSync() && runAdminOverride == null) {
-      return (ok: !isInstalledSync(), cancelled: false);
+    final bundled = MacosCorePaths.daemonExecutable();
+    if (bundled == null && !isInstalledSync()) {
+      return (ok: true, cancelled: false);
     }
+    // каталог службы закрыт 0700 root:wheel, stat от пользователя там получает EACCES
+    final daemonBin = bundled ?? installedDaemonPath;
     try {
       final run = runAdminOverride ?? runMacosAdminCommand;
       final res = await run([daemonBin, 'uninstall']);

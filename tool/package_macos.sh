@@ -9,6 +9,7 @@
 #   MACOS_SIGN_IDENTITY  Code signing identity (default: "-" ad-hoc)
 
 set -euo pipefail
+umask 022
 
 REPO_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 TARGET="all"
@@ -275,6 +276,7 @@ for arch in "${ARCHS[@]}"; do
   for geo in geoip.dat geosite.dat; do
     if [ -f "$REPO_ROOT/assets/bin/macos/$geo" ]; then
       cp -f "$REPO_ROOT/assets/bin/macos/$geo" "$BIN_DST/$geo"
+      chmod 0644 "$BIN_DST/$geo"
     fi
   done
 

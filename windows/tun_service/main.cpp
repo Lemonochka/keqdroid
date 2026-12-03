@@ -314,7 +314,14 @@ class Pipe {
       DWORD wrote = 0;
       if (!::WriteFile(h_, buf + done, size - done, &wrote, &ov)) {
         if (::GetLastError() != ERROR_IO_PENDING) return false;
-        if (!::GetOverlappedResult(h_, &ov, &wrote, TRUE)) return false;
+        HANDLE waits[2] = {write_event_, g_stop_event};
+        const DWORD w = ::WaitForMultipleObjects(2, waits, FALSE, INFINITE);
+        if (w != WAIT_OBJECT_0) {
+          ::CancelIoEx(h_, &ov);
+          ::GetOverlappedResult(h_, &ov, &wrote, TRUE);
+          return false;
+        }
+        if (!::GetOverlappedResult(h_, &ov, &wrote, FALSE)) return false;
       }
       if (wrote == 0) return false;
       done += wrote;
@@ -665,6 +672,8 @@ void ServeClient(HANDLE handle) {
       }
     } else if (frame == "stop") {
       StopCore(&run, true);
+    } else if (frame == "kill") {
+      StopCore(&run, false);
     } else {
       pipe.Write("error\nunknown command");
     }

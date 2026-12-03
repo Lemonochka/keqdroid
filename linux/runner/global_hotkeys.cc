@@ -4,6 +4,11 @@
 #include <gtk/gtk.h>
 
 #include "portal_request.h"
+
+namespace keqdroid_portal {
+void Call(const char* interface_name, const char* method, GVariant* parameters,
+          const std::string& token, GCancellable* cancellable, Done done);
+}  // namespace keqdroid_portal
 #ifdef GDK_WINDOWING_X11
 #include <X11/XKBlib.h>
 #include <X11/Xlib.h>
@@ -202,6 +207,7 @@ std::map<std::string, std::string> g_portal_actions;
 guint g_activated_subscription = 0;
 
 bool g_portal_busy = false;
+GCancellable* g_portal_cancellable = nullptr;
 FlMethodCall* g_portal_call = nullptr;
 std::vector<Spec> g_portal_specs;
 bool g_queued = false;
@@ -222,6 +228,7 @@ void OnActivated(GDBusConnection*, const gchar*, const gchar*, const gchar*,
 void PortalStartNext();
 
 void PortalFinish(const std::vector<std::string>& failed) {
+  g_clear_object(&g_portal_cancellable);
   if (g_portal_call != nullptr) {
     RespondList(g_portal_call, failed);
     g_object_unref(g_portal_call);
@@ -282,9 +289,9 @@ void BindCurrent() {
   g_variant_builder_add(&options, "{sv}", "handle_token",
                         g_variant_new_string(token.c_str()));
   keqdroid_portal::Call(kShortcutsIface, "BindShortcuts",
-                  g_variant_new("(oa(sa{sv})sa{sv})", g_session.c_str(),
-                                &shortcuts, "", &options),
-                  token, OnBound);
+                        g_variant_new("(oa(sa{sv})sa{sv})", g_session.c_str(),
+                                      &shortcuts, "", &options),
+                        token, g_portal_cancellable, OnBound);
 }
 
 void OnSessionCreated(guint response, GVariant* results) {
@@ -326,6 +333,11 @@ void PortalRun() {
         keqdroid_portal::Bus(), keqdroid_portal::kBus, kShortcutsIface, "Activated", keqdroid_portal::kPath, nullptr,
         G_DBUS_SIGNAL_FLAGS_NONE, OnActivated, nullptr, nullptr);
   }
+  if (g_portal_cancellable != nullptr) {
+    g_cancellable_cancel(g_portal_cancellable);
+    g_clear_object(&g_portal_cancellable);
+  }
+  g_portal_cancellable = g_cancellable_new();
   const std::string token = keqdroid_portal::NextToken();
   const std::string session_token = keqdroid_portal::NextToken();
   GVariantBuilder options;
@@ -334,8 +346,9 @@ void PortalRun() {
                         g_variant_new_string(token.c_str()));
   g_variant_builder_add(&options, "{sv}", "session_handle_token",
                         g_variant_new_string(session_token.c_str()));
-  keqdroid_portal::Call(kShortcutsIface, "CreateSession", g_variant_new("(a{sv})", &options), token,
-                  OnSessionCreated);
+  keqdroid_portal::Call(kShortcutsIface, "CreateSession",
+                        g_variant_new("(a{sv})", &options), token,
+                        g_portal_cancellable, OnSessionCreated);
 }
 
 void PortalStartNext() {
@@ -474,8 +487,23 @@ void keqdroid_global_hotkeys_shutdown() {
     g_activated_subscription = 0;
   }
   CloseSession();
-  g_clear_object(&g_portal_call);
-  g_clear_object(&g_queued_call);
+  if (g_portal_cancellable != nullptr) {
+    g_cancellable_cancel(g_portal_cancellable);
+    g_clear_object(&g_portal_cancellable);
+  }
+  if (g_portal_call != nullptr) {
+    fl_method_call_respond_error(g_portal_call, "SHUTDOWN",
+                                 "Application shutting down", nullptr, nullptr);
+    g_clear_object(&g_portal_call);
+  }
+  if (g_queued_call != nullptr) {
+    fl_method_call_respond_error(g_queued_call, "SHUTDOWN",
+                                 "Application shutting down", nullptr, nullptr);
+    g_clear_object(&g_queued_call);
+  }
+  g_portal_specs.clear();
+  g_queued_specs.clear();
+  g_portal_actions.clear();
   g_portal_busy = false;
   g_queued = false;
   if (g_channel != nullptr) {

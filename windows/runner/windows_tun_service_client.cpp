@@ -10,7 +10,9 @@
 #include <shellapi.h>
 
 #include <algorithm>
+#include <atomic>
 #include <condition_variable>
+#include <cstdint>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -26,10 +28,46 @@ constexpr wchar_t kServiceName[] = L"KeqdroidTun";
 constexpr wchar_t kPipeName[] = L"\\\\.\\pipe\\keqdroid-tun";
 constexpr uint32_t kMaxFrame = 64u << 20;
 constexpr size_t kMaxQueuedOutput = 512u << 10;
+constexpr DWORD kKillFallbackTimeoutMs = 1500;
 
 std::unique_ptr<flutter::MethodChannel<flutter::EncodableValue>> g_channel;
+std::atomic<bool> g_shutting_down{false};
 
-using Result = std::shared_ptr<flutter::MethodResult<flutter::EncodableValue>>;
+using PendingResult =
+    std::unique_ptr<flutter::MethodResult<flutter::EncodableValue>>;
+
+// ответы лежат на потоке платформы по id: отсоединённые std::thread не держат EngineMethodResult
+struct ResultStore {
+  std::mutex mutex;
+  uint64_t next_id = 1;
+  std::unordered_map<uint64_t, PendingResult> pending;
+};
+
+ResultStore& Results() {
+  static ResultStore* store = new ResultStore();
+  return *store;
+}
+
+uint64_t ParkResult(PendingResult result) {
+  if (!result || g_shutting_down.load()) return 0;
+  auto& store = Results();
+  std::lock_guard<std::mutex> lock(store.mutex);
+  if (g_shutting_down.load()) return 0;
+  const uint64_t id = store.next_id++;
+  store.pending.emplace(id, std::move(result));
+  return id;
+}
+
+PendingResult TakeResult(uint64_t id) {
+  if (id == 0) return nullptr;
+  auto& store = Results();
+  std::lock_guard<std::mutex> lock(store.mutex);
+  const auto it = store.pending.find(id);
+  if (it == store.pending.end()) return nullptr;
+  PendingResult out = std::move(it->second);
+  store.pending.erase(it);
+  return out;
+}
 
 std::wstring Utf8ToWide(const std::string& s) {
   if (s.empty()) return std::wstring();
@@ -68,8 +106,15 @@ struct CachedSha256 {
   std::string digest;
 };
 
-std::mutex g_sha_cache_mutex;
-std::unordered_map<std::wstring, CachedSha256> g_sha_cache;
+struct ShaCacheState {
+  std::mutex mutex;
+  std::unordered_map<std::wstring, CachedSha256> entries;
+};
+
+ShaCacheState& ShaCache() {
+  static ShaCacheState* state = new ShaCacheState();
+  return *state;
+}
 
 // GetFileAttributesExW читает метаданные без открытия файла и сканирования ~60 МБ ядер Defender-ом на каждый connect
 std::string FileSha256(const std::wstring& path) {
@@ -79,9 +124,10 @@ std::string FileSha256(const std::wstring& path) {
       (attr.dwFileAttributes &
        (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)) == 0;
   if (regular_attr) {
-    std::lock_guard<std::mutex> lock(g_sha_cache_mutex);
-    const auto it = g_sha_cache.find(path);
-    if (it != g_sha_cache.end() &&
+    auto& cache = ShaCache();
+    std::lock_guard<std::mutex> lock(cache.mutex);
+    const auto it = cache.entries.find(path);
+    if (it != cache.entries.end() &&
         it->second.size_high == attr.nFileSizeHigh &&
         it->second.size_low == attr.nFileSizeLow &&
         it->second.mtime_high == attr.ftLastWriteTime.dwHighDateTime &&
@@ -138,8 +184,9 @@ std::string FileSha256(const std::wstring& path) {
   ::CloseHandle(f);
 
   if (regular_attr && !out.empty()) {
-    std::lock_guard<std::mutex> lock(g_sha_cache_mutex);
-    g_sha_cache[path] = CachedSha256{
+    auto& cache = ShaCache();
+    std::lock_guard<std::mutex> lock(cache.mutex);
+    cache.entries[path] = CachedSha256{
         handle_info.nFileSizeHigh,
         handle_info.nFileSizeLow,
         handle_info.ftLastWriteTime.dwHighDateTime,
@@ -229,15 +276,22 @@ class ClientPipe {
   void Close() {
     std::unique_lock<std::mutex> lock(close_mutex_);
     closing_ = true;
+    ::SetEvent(cancel_event_);
     HANDLE h = handle_;
     handle_ = INVALID_HANDLE_VALUE;
     if (h != INVALID_HANDLE_VALUE) {
-      ::SetEvent(cancel_event_);
       ::CancelIoEx(h, nullptr);
     }
     io_cv_.wait(lock, [this] { return active_io_ == 0; });
     if (h != INVALID_HANDLE_VALUE) {
       ::CloseHandle(h);
+    }
+  }
+
+  void KillWithFallback(DWORD timeout_ms) {
+    if (!Write("kill") ||
+        ::WaitForSingleObject(cancel_event_, timeout_ms) != WAIT_OBJECT_0) {
+      Close();
     }
   }
 
@@ -376,8 +430,15 @@ std::vector<std::string> SplitLines(const std::string& s) {
 }
 
 // одна сессия ядра за раз, как у самой службы
-std::mutex g_session_mutex;
-std::shared_ptr<ClientPipe> g_session;
+struct SessionState {
+  std::mutex mutex;
+  std::shared_ptr<ClientPipe> current;
+};
+
+SessionState& Session() {
+  static SessionState* state = new SessionState();
+  return *state;
+}
 
 // при блокировке фаерволом ядро шлёт тысячи строк в секунду, и отдельный вызов канала на каждую забивает очередь окна
 struct OutputBatch {
@@ -393,7 +454,7 @@ void FlushOutputBatch(const std::shared_ptr<OutputBatch>& batch) {
     batch->scheduled = false;
     chunk.swap(batch->pending);
   }
-  if (chunk.empty() || !g_channel) return;
+  if (chunk.empty() || g_shutting_down.load() || !g_channel) return;
   flutter::EncodableMap args;
   args[flutter::EncodableValue("line")] = flutter::EncodableValue(chunk);
   g_channel->InvokeMethod("onOutput",
@@ -402,6 +463,7 @@ void FlushOutputBatch(const std::shared_ptr<OutputBatch>& batch) {
 
 void QueueOutput(const std::shared_ptr<OutputBatch>& batch,
                  const std::string& body) {
+  if (g_shutting_down.load()) return;
   bool schedule = false;
   {
     std::lock_guard<std::mutex> lock(batch->mutex);
@@ -422,14 +484,25 @@ void QueueOutput(const std::shared_ptr<OutputBatch>& batch,
   }
 }
 
-void Reply(Result result, flutter::EncodableValue value) {
-  KeqdroidPostToPlatformThread([result, value]() { result->Success(value); });
+void Reply(uint64_t id, const flutter::EncodableValue& value) {
+  if (id == 0 || g_shutting_down.load()) return;
+  KeqdroidPostToPlatformThread([id, value]() {
+    if (g_shutting_down.load()) return;
+    if (auto pending = TakeResult(id)) {
+      pending->Success(value);
+    }
+  });
 }
 
-void ReplyError(Result result, const std::string& code,
+void ReplyError(uint64_t id, const std::string& code,
                 const std::string& message) {
-  KeqdroidPostToPlatformThread(
-      [result, code, message]() { result->Error(code, message); });
+  if (id == 0 || g_shutting_down.load()) return;
+  KeqdroidPostToPlatformThread([id, code, message]() {
+    if (g_shutting_down.load()) return;
+    if (auto pending = TakeResult(id)) {
+      pending->Error(code, message);
+    }
+  });
 }
 
 const std::string* StringArg(const flutter::EncodableMap& args,
@@ -439,8 +512,10 @@ const std::string* StringArg(const flutter::EncodableMap& args,
   return std::get_if<std::string>(&it->second);
 }
 
-void Status(Result result) {
-  std::thread([result]() {
+void Status(PendingResult result) {
+  const uint64_t id = ParkResult(std::move(result));
+  if (id == 0) return;
+  std::thread([id]() {
     flutter::EncodableMap out;
     SC_HANDLE scm = ::OpenSCManagerW(nullptr, nullptr, SC_MANAGER_CONNECT);
     SC_HANDLE service =
@@ -469,16 +544,18 @@ void Status(Result result) {
       }
     }
     out[flutter::EncodableValue("trusted")] = flutter::EncodableValue(trusted);
-    Reply(result, flutter::EncodableValue(out));
+    Reply(id, flutter::EncodableValue(out));
   }).detach();
 }
 
-void Install(Result result) {
-  std::thread([result]() {
+void Install(PendingResult result) {
+  const uint64_t id = ParkResult(std::move(result));
+  if (id == 0) return;
+  std::thread([id]() {
     const std::wstring sid = CurrentUserSid();
     const std::wstring exe = ExeDir() + L"\\keqdroid-tun.exe";
     if (sid.empty() || ::GetFileAttributesW(exe.c_str()) == INVALID_FILE_ATTRIBUTES) {
-      ReplyError(result, "NO_SERVICE_EXE", "keqdroid-tun.exe is missing next to the app");
+      ReplyError(id, "NO_SERVICE_EXE", "keqdroid-tun.exe is missing next to the app");
       return;
     }
     // SID свой, а не того администратора, чей пароль введут в окне UAC: службой пользоваться этому пользователю
@@ -497,7 +574,7 @@ void Install(Result result) {
       out[flutter::EncodableValue("ok")] = flutter::EncodableValue(false);
       out[flutter::EncodableValue("cancelled")] =
           flutter::EncodableValue(err == ERROR_CANCELLED);
-      Reply(result, flutter::EncodableValue(out));
+      Reply(id, flutter::EncodableValue(out));
       return;
     }
     DWORD code = 1;
@@ -510,11 +587,11 @@ void Install(Result result) {
     out[flutter::EncodableValue("ok")] = flutter::EncodableValue(code == 0);
     out[flutter::EncodableValue("code")] =
         flutter::EncodableValue(static_cast<int>(code));
-    Reply(result, flutter::EncodableValue(out));
+    Reply(id, flutter::EncodableValue(out));
   }).detach();
 }
 
-void StartCore(const flutter::EncodableMap& args, Result result) {
+void StartCore(const flutter::EncodableMap& args, PendingResult result) {
   const std::string* kind = StringArg(args, "kind");
   const std::string* config = StringArg(args, "config");
   const std::string* geo_dir = StringArg(args, "geoDir");
@@ -531,21 +608,23 @@ void StartCore(const flutter::EncodableMap& args, Result result) {
       }
     }
   }
+  const uint64_t id = ParkResult(std::move(result));
+  if (id == 0) return;
   const std::string start = "start\n" + *kind + "\n" + WideToUtf8(ExeDir()) +
                             "\n" + (geo_dir ? *geo_dir : std::string()) + "\n" +
                             *config;
-  std::thread([result, start, adapters]() {
+  std::thread([id, start, adapters]() {
     auto pipe = std::make_shared<ClientPipe>();
     std::string error;
     if (!pipe->Open(&error)) {
-      ReplyError(result, "SERVICE_UNAVAILABLE", error);
+      ReplyError(id, "SERVICE_UNAVAILABLE", error);
       return;
     }
     std::string frame;
     flutter::EncodableList removed;
     if (!adapters.empty()) {
       std::string request = "removeAdapters";
-      for (const auto& id : adapters) request += "\n" + id;
+      for (const auto& adapter_id : adapters) request += "\n" + adapter_id;
       if (pipe->Write(request) && pipe->Read(&frame)) {
         const auto parts = SplitLines(frame);
         for (size_t i = 1; i < parts.size(); ++i) {
@@ -554,27 +633,28 @@ void StartCore(const flutter::EncodableMap& args, Result result) {
       }
     }
     if (!pipe->Write(start) || !pipe->Read(&frame)) {
-      ReplyError(result, "SERVICE_UNAVAILABLE",
+      ReplyError(id, "SERVICE_UNAVAILABLE",
                  "the keqdroid TUN service closed the connection");
       return;
     }
     const auto head = SplitLines(frame);
     if (head.empty() || head[0] != "ok" || head.size() < 2) {
       const size_t nl = frame.find('\n');
-      ReplyError(result, "CORE_REFUSED",
+      ReplyError(id, "CORE_REFUSED",
                  nl == std::string::npos ? frame : frame.substr(nl + 1));
       return;
     }
     {
-      std::lock_guard<std::mutex> lock(g_session_mutex);
-      g_session = pipe;
+      auto& session = Session();
+      std::lock_guard<std::mutex> lock(session.mutex);
+      session.current = pipe;
     }
     flutter::EncodableMap out;
     out[flutter::EncodableValue("pid")] =
         flutter::EncodableValue(std::atoi(head[1].c_str()));
     out[flutter::EncodableValue("removedAdapters")] =
         flutter::EncodableValue(removed);
-    Reply(result, flutter::EncodableValue(out));
+    Reply(id, flutter::EncodableValue(out));
 
     auto output = std::make_shared<OutputBatch>();
     int exit_code = -1;
@@ -588,14 +668,21 @@ void StartCore(const flutter::EncodableMap& args, Result result) {
       } else if (kind_of == "exit") {
         exit_code = std::atoi(body.c_str());
         break;
+      } else if (kind_of == "error") {
+        // старая служба не знает kill и отвечает unknown command: рвём канал, чтобы она сняла ядро сама
+        pipe->Close();
+        break;
       }
     }
     {
-      std::lock_guard<std::mutex> lock(g_session_mutex);
-      if (g_session == pipe) g_session.reset();
+      auto& session = Session();
+      std::lock_guard<std::mutex> lock(session.mutex);
+      if (session.current == pipe) session.current.reset();
     }
     pipe->Close();
+    if (g_shutting_down.load()) return;
     KeqdroidPostToPlatformThread([output, exit_code]() {
+      if (g_shutting_down.load()) return;
       FlushOutputBatch(output);
       if (!g_channel) return;
       flutter::EncodableMap done;
@@ -606,18 +693,20 @@ void StartCore(const flutter::EncodableMap& args, Result result) {
   }).detach();
 }
 
-// мягко: служба закрывает ядру stdin, xray возвращает адаптер и маршруты сам; жёстко: рвём канал, и служба убивает ядро
+// мягко: закрываем ядру stdin; жёстко: шлём kill и ждём exit после сброса g_core_busy, с фолбэком на разрыв канала
 void StopCore(bool graceful) {
   std::shared_ptr<ClientPipe> pipe;
   {
-    std::lock_guard<std::mutex> lock(g_session_mutex);
-    pipe = g_session;
+    auto& session = Session();
+    std::lock_guard<std::mutex> lock(session.mutex);
+    pipe = session.current;
   }
   if (!pipe) return;
   if (graceful) {
     std::thread([pipe]() { pipe->Write("stop"); }).detach();
   } else {
-    pipe->Close();
+    std::thread([pipe]() { pipe->KillWithFallback(kKillFallbackTimeoutMs); })
+        .detach();
   }
 }
 
@@ -625,21 +714,21 @@ void StopCore(bool graceful) {
 
 void RegisterKeqdroidTunServiceChannel(flutter::FlutterEngine* engine) {
   if (engine == nullptr) return;
+  g_shutting_down.store(false);
   g_channel = std::make_unique<flutter::MethodChannel<flutter::EncodableValue>>(
       engine->messenger(), "keqdroid/tun_service",
       &flutter::StandardMethodCodec::GetInstance());
   g_channel->SetMethodCallHandler(
       [](const flutter::MethodCall<flutter::EncodableValue>& call,
          std::unique_ptr<flutter::MethodResult<flutter::EncodableValue>> result) {
-        Result shared(result.release());
         const auto* args = std::get_if<flutter::EncodableMap>(call.arguments());
         const std::string& method = call.method_name();
         if (method == "status") {
-          Status(shared);
+          Status(std::move(result));
         } else if (method == "install") {
-          Install(shared);
+          Install(std::move(result));
         } else if (method == "startCore" && args) {
-          StartCore(*args, shared);
+          StartCore(*args, std::move(result));
         } else if (method == "stopCore") {
           bool graceful = true;
           if (args) {
@@ -649,9 +738,24 @@ void RegisterKeqdroidTunServiceChannel(flutter::FlutterEngine* engine) {
             }
           }
           StopCore(graceful);
-          shared->Success();
+          result->Success();
         } else {
-          shared->NotImplemented();
+          result->NotImplemented();
         }
       });
+}
+
+void ShutdownKeqdroidTunServiceChannel() {
+  g_shutting_down.store(true);
+  if (g_channel) {
+    g_channel->SetMethodCallHandler(nullptr);
+    g_channel.reset();
+  }
+  std::unordered_map<uint64_t, PendingResult> dropped;
+  {
+    auto& store = Results();
+    std::lock_guard<std::mutex> lock(store.mutex);
+    std::swap(store.pending, dropped);
+  }
+  dropped.clear();
 }

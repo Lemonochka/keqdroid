@@ -11,6 +11,7 @@
 # assets/bin/macos/{geoip.dat,geosite.dat} (gitignored).
 
 set -euo pipefail
+umask 022
 
 export GOTOOLCHAIN=go1.27.3
 
@@ -220,8 +221,10 @@ done
 for geo in geoip.dat geosite.dat; do
   if [ -f "$REPO_ROOT/assets/bin/linux/$geo" ]; then
     cp -f "$REPO_ROOT/assets/bin/linux/$geo" "$OUT_DIR/$geo"
+    chmod 0644 "$OUT_DIR/$geo"
   elif [ -f "$REPO_ROOT/assets/bin/windows/$geo" ]; then
     cp -f "$REPO_ROOT/assets/bin/windows/$geo" "$OUT_DIR/$geo"
+    chmod 0644 "$OUT_DIR/$geo"
   fi
 done
 

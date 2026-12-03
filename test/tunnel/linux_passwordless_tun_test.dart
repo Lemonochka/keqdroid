@@ -78,7 +78,7 @@ void main() {
 
   group('SELinux on Fedora lets systemd-run launch the TUN core', () {
     test('helper mark is bumped past v8 so broken installs get replaced', () {
-      expect(mark, '[wrap v10');
+      expect(mark, '[wrap v11');
     });
 
     test('systemd-run writes logs without passing append fds via dbus-broker', () {

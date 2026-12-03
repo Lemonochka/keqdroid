@@ -111,6 +111,15 @@ static void first_frame_cb(MyApplication* self, FlView* view) {
   gtk_widget_show(gtk_widget_get_toplevel(GTK_WIDGET(view)));
 }
 
+static void window_destroy_cb(MyApplication* self) {
+  self->window = nullptr;
+  if (self->startup_watchdog_id != 0) {
+    g_source_remove(self->startup_watchdog_id);
+    self->startup_watchdog_id = 0;
+  }
+  keqdroid_global_hotkeys_shutdown();
+}
+
 // Implements GApplication::activate.
 static void my_application_activate(GApplication* application) {
   MyApplication* self = MY_APPLICATION(application);
@@ -194,6 +203,8 @@ static void my_application_activate(GApplication* application) {
   keqdroid_screen_capture_register(messenger);
 
   self->window = window;
+  g_signal_connect_swapped(window, "destroy", G_CALLBACK(window_destroy_cb),
+                           self);
   self->start_in_tray = starts_in_tray(self->dart_entrypoint_arguments);
   self->startup_watchdog_id =
       g_timeout_add_seconds(kStartupWatchdogSeconds, startup_watchdog_cb, self);

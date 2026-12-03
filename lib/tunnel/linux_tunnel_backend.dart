@@ -433,8 +433,8 @@ class LinuxTunnelBackend
 
   static const _runRootDir = '/run/keqdroid';
 
-  // v6 падал под SELinux на Fedora (#36), v7 не знал .policy, v8 не знал /var/usrlocal, v9 сверял $0 только с одним путём
-  static const _helperVersionMark = '[wrap v10';
+  // v6 падал под SELinux (#36), v7 не знал .policy, v8 не знал /var/usrlocal, v9 сверял один путь, v10 без check_conf
+  static const _helperVersionMark = '[wrap v11';
 
   // pkexec даёт root PATH=/usr/sbin:/usr/bin:/sbin:/bin, а на NixOS утилиты лежат только в /run/current-system/sw/bin;
   // дописано в конец, поэтому на других дистрибутивах команды находятся ровно как раньше
@@ -470,6 +470,7 @@ class LinuxTunnelBackend
   static const _tunWrapperBody =
       r'''PATH="$PATH:/run/current-system/sw/bin"; export PATH
 umask 022
+unset SAFE_PATHS SKIP_SAFE_PATH_CHECK
 SB="$1"; CFG="$2"; GEO="$3"; SENT="$4"; APPPID="$5"; KIND="$6"
 HELPER=/usr/local/lib/keqdroid/core-tun-root
 CORES=/usr/local/libexec/keqdroid/bin
@@ -488,9 +489,314 @@ elif [ -n "$IS_HELPER" ]; then
 else
   as_owner() { "$@"; }
 fi
-if [ -z "$IS_HELPER" ] && [ -f "$HELPER" ] && ! grep -q '\[wrap v10' "$HELPER"; then
+if [ -z "$IS_HELPER" ] && [ -f "$HELPER" ] && ! grep -q '\[wrap v11' "$HELPER"; then
   rm -rf "$HELPER" /usr/local/lib/keqdroid/keqrnel-tun-root /usr/local/lib/keqdroid/cores "$CORES" /etc/polkit-1/rules.d/49-keqdroid-tun.rules /usr/share/polkit-1/actions/com.keqdroid.tun.policy
 fi
+check_conf() {
+  command -v awk >/dev/null 2>&1 || return 1
+  [ -s "$2" ] || return 1
+  [ "$(LC_ALL=C tr -d '\000' <"$2" | wc -c)" = "$(wc -c <"$2")" ] || return 1
+  LC_ALL=C awk -v kind="$1" '
+  function fail() { bad = 1; exit 1 }
+  function trim_ws(v) { sub(/^[ \t\r\n]+/, "", v); sub(/[ \t\r\n]+$/, "", v); return v }
+  function skip_ws(    c) {
+    while (pos <= n) {
+      c = substr(s, pos, 1)
+      if (c == " " || c == "\t" || c == "\r" || c == "\n") pos++
+      else break
+    }
+  }
+  function hex_val(ch,    o) {
+    o = ord[ch]
+    if (o >= 48 && o <= 57) return o - 48
+    if (o >= 97 && o <= 102) return o - 87
+    if (o >= 65 && o <= 70) return o - 55
+    return -1
+  }
+  function read_str(is_key, need_val,    out, c, o, e, k, hv, code) {
+    if (substr(s, pos, 1) != "\"") fail()
+    pos++
+    out = ""
+    str_ascii = 1
+    while (pos <= n) {
+      c = substr(s, pos, 1)
+      pos++
+      if (c == "\"") { str_val = out; return }
+      o = ord[c]
+      if (o < 32) fail()
+      if (o >= 128) {
+        if (is_key && kind == "xray") fail()
+        str_ascii = 0
+        if (o == 197 && pos <= n && ord[substr(s, pos, 1)] == 191) {
+          pos++
+          if (need_val) out = out "s"
+          continue
+        }
+        if (o == 226 && pos + 1 <= n && ord[substr(s, pos, 1)] == 132 && ord[substr(s, pos + 1, 1)] == 170) {
+          pos += 2
+          if (need_val) out = out "k"
+          continue
+        }
+        if (need_val) out = out c
+        continue
+      }
+      if (c != "\\") {
+        if (need_val) out = out c
+        continue
+      }
+      if (pos > n) fail()
+      e = substr(s, pos, 1)
+      pos++
+      if (e == "\"" || e == "\\" || e == "/") {
+        if (need_val) out = out e
+      } else if (e == "b" || e == "f" || e == "n" || e == "r" || e == "t") {
+        if (need_val) out = out " "
+      } else if (e == "u") {
+        if (pos + 3 > n) fail()
+        code = 0
+        for (k = 0; k < 4; k++) {
+          hv = hex_val(substr(s, pos + k, 1))
+          if (hv < 0) fail()
+          code = code * 16 + hv
+        }
+        pos += 4
+        if (code >= 128) {
+          if (is_key && kind == "xray") fail()
+          str_ascii = 0
+          if (code == 383) { if (need_val) out = out "s" }
+          else if (code == 8490) { if (need_val) out = out "k" }
+          else if (need_val) out = out "?"
+        } else if (code == 0) {
+          if (is_key && kind == "xray") fail()
+          if (need_val) out = out "?"
+        } else {
+          if (is_key && kind == "xray" && code < 32) fail()
+          if (need_val) out = out sprintf("%c", code)
+        }
+      } else fail()
+    }
+    fail()
+  }
+  function read_lit(word,    wl) {
+    wl = length(word)
+    if (substr(s, pos, wl) != word) fail()
+    pos += wl
+  }
+  function read_num(    start, c, o) {
+    start = pos
+    while (pos <= n) {
+      c = substr(s, pos, 1)
+      o = ord[c]
+      if ((o >= 48 && o <= 57) || c == "." || c == "e" || c == "E" || c == "+" || c == "-") pos++
+      else break
+    }
+    if (pos == start) fail()
+  }
+  function is_loopback(v) {
+    return v == "" || index(v, "127.0.0.1:") == 1 || index(v, "[::1]:") == 1
+  }
+  function is_safe_listen(v,    i, lv, c, o) {
+    lv = tolower(v)
+    if (lv == "" || lv == "localhost") return 1
+    for (i = 1; i <= length(lv); i++) {
+      c = substr(lv, i, 1)
+      o = ord[c]
+      if (!((o >= 48 && o <= 57) || (o >= 97 && o <= 102) || c == "." || c == ":")) return 0
+    }
+    return 1
+  }
+  BEGIN {
+    for (b = 1; b < 256; b++) ord[sprintf("%c", b)] = b
+    split("log inbounds outbounds routing dns policy stats metrics fakedns observatory burstobservatory version", a, " ")
+    for (i in a) xray_top[a[i]] = 1
+    split("iptables tuic-server tunnels ss-config vmess-config external-ui external-ui-url external-ui-name external-doh-server geox-url external-controller-tls external-controller-cors", a, " ")
+    for (i in a) mihomo_top_deny[a[i]] = 1
+    split("script webhook certificatefile keyfile masterkeylog xdrivesettings remotefolder masquerade write-to-system external-controller-unix external-controller-pipe iptables tuic-server tunnels ss-config vmess-config", a, " ")
+    for (i in a) deny_any[a[i]] = 1
+  }
+  { s = (NR == 1 ? $0 : s "\n" $0) }
+  END {
+    if (bad || NR == 0) exit 1
+    if (length(s) >= 3 && ord[substr(s, 1, 1)] == 239 && ord[substr(s, 2, 1)] == 187 && ord[substr(s, 3, 1)] == 191) {
+      s = substr(s, 4)
+    }
+    n = length(s)
+    pos = 1
+    skip_ws()
+    if (substr(s, pos, 1) != "{") exit 1
+    d = 0
+    state = "VAL"
+    val_rule = "root"
+    while (1) {
+      skip_ws()
+      if (state == "KEY_OR_END" || state == "KEY") {
+        c = substr(s, pos, 1)
+        if (state == "KEY_OR_END" && c == "}") {
+          pos++
+          if (role[d] == "listener" && !has_type[oid[d]]) exit 1
+          d--
+          if (d == 0) break
+          state = "AFTER"
+          continue
+        }
+        read_str(1, 1)
+        if ((role[d] == "log" || role[d] == "metrics" || role[d] == "inbound") && !str_ascii) exit 1
+        k_raw = str_val
+        k_low = tolower(k_raw)
+        if (k_low in deny_any) exit 1
+        dk = (kind == "xray") ? k_low : k_raw
+        if (seen[oid[d], dk]++) exit 1
+        if (d == 1) {
+          if (kind == "xray" && !(k_low in xray_top)) exit 1
+          if (kind == "mihomo" && (k_low in mihomo_top_deny)) exit 1
+        }
+        if (role[d] == "provider" && k_low == "path") exit 1
+        skip_ws()
+        if (substr(s, pos, 1) != ":") exit 1
+        pos++
+        val_rule = ""
+        if (d == 1 && k_low == "log") val_rule = "log_obj"
+        else if (d == 1 && kind == "xray" && k_low == "metrics") val_rule = "metrics_obj"
+        else if (d == 1 && kind == "xray" && k_low == "inbounds") val_rule = "inbounds_arr"
+        else if (d == 1 && kind == "mihomo" && k_low == "external-controller") {
+          if (!str_ascii || k_raw != "external-controller") exit 1
+          val_rule = "ec_val"
+        } else if (d == 1 && kind == "mihomo" && k_low == "secret") {
+          if (!str_ascii || k_raw != "secret") exit 1
+          val_rule = "sec_val"
+        } else if (d == 1 && kind == "mihomo" && k_low == "listeners") val_rule = "listeners_arr"
+        else if (d == 1 && (k_low == "proxy-providers" || k_low == "rule-providers")) val_rule = "prov_map"
+        else if (role[d] == "providers_map") val_rule = "prov_obj"
+        else if (role[d] == "log" && (k_low == "access" || k_low == "error")) val_rule = "log_path"
+        else if (role[d] == "metrics" && k_low == "listen") val_rule = "loopback_listen"
+        else if (role[d] == "inbound" && k_low == "listen") val_rule = "inbound_listen"
+        else if (role[d] == "listener" && k_low == "type") val_rule = "listener_type"
+        else if (role[d] == "provider" && k_low == "type") val_rule = "provider_type"
+        state = "VAL"
+        continue
+      }
+      if (state == "VAL") {
+        c = substr(s, pos, 1)
+        if (d > 0 && kind_c[d] == "[" && state_arr_empty[d] && c == "]") {
+          pos++
+          d--
+          if (d == 0) break
+          state = "AFTER"
+          continue
+        }
+        if (d > 0 && kind_c[d] == "[") {
+          state_arr_empty[d] = 0
+          if (role[d] == "inbounds") val_rule = "inbound_obj"
+          else if (role[d] == "listeners") val_rule = "listener_obj"
+        }
+        if ((val_rule == "log_obj" || val_rule == "metrics_obj" || val_rule == "prov_map") && c != "{" && c != "n") exit 1
+        if ((val_rule == "inbounds_arr" || val_rule == "listeners_arr") && c != "[" && c != "n") exit 1
+        if ((val_rule == "inbound_obj" || val_rule == "listener_obj" || val_rule == "prov_obj") && c != "{") exit 1
+        if (c == "{") {
+          if (val_rule == "ec_val" || val_rule == "sec_val" || val_rule == "log_path" || val_rule == "loopback_listen" || val_rule == "inbound_listen" || val_rule == "listener_type" || val_rule == "provider_type") exit 1
+          if (d >= 512) exit 1
+          pos++
+          d++
+          kind_c[d] = "{"
+          oid[d] = ++next_oid
+          role[d] = ""
+          if (val_rule == "log_obj") role[d] = "log"
+          else if (val_rule == "metrics_obj") role[d] = "metrics"
+          else if (val_rule == "inbound_obj") role[d] = "inbound"
+          else if (val_rule == "listener_obj") role[d] = "listener"
+          else if (val_rule == "prov_map") role[d] = "providers_map"
+          else if (val_rule == "prov_obj") role[d] = "provider"
+          val_rule = ""
+          state = "KEY_OR_END"
+          continue
+        }
+        if (c == "[") {
+          if (val_rule == "ec_val" || val_rule == "sec_val" || val_rule == "log_path" || val_rule == "loopback_listen" || val_rule == "inbound_listen" || val_rule == "listener_type" || val_rule == "provider_type") exit 1
+          if (d >= 512) exit 1
+          pos++
+          d++
+          kind_c[d] = "["
+          state_arr_empty[d] = 1
+          role[d] = ""
+          if (val_rule == "inbounds_arr") role[d] = "inbounds"
+          else if (val_rule == "listeners_arr") role[d] = "listeners"
+          val_rule = ""
+          state = "VAL"
+          continue
+        }
+        if (c == "\"") {
+          read_str(0, val_rule != "" ? 1 : 0)
+          if (val_rule != "") {
+            v_low = tolower(str_val)
+            if (val_rule == "log_path" && str_val != "" && v_low != "none") exit 1
+            if (val_rule == "loopback_listen" && !is_loopback(str_val)) exit 1
+            if (val_rule == "inbound_listen" && (!str_ascii || !is_safe_listen(str_val))) exit 1
+            if (val_rule == "ec_val") {
+              if (!is_loopback(str_val)) exit 1
+              if (str_val != "") has_ec = 1
+            }
+            if (val_rule == "sec_val") {
+              if (str_val == "") bad_sec = 1
+              else has_sec = 1
+            }
+            if (val_rule == "listener_type") {
+              if (v_low != "socks" && v_low != "http" && v_low != "mixed") exit 1
+              has_type[oid[d]] = 1
+            }
+            if (val_rule == "provider_type") {
+              if (trim_ws(v_low) == "file") exit 1
+            }
+          }
+        } else if (c == "n") {
+          read_lit("null")
+          if (val_rule == "listener_type" || val_rule == "provider_type") exit 1
+          if (val_rule == "sec_val") bad_sec = 1
+        } else if (c == "t") {
+          if (val_rule != "") exit 1
+          read_lit("true")
+        } else if (c == "f") {
+          if (val_rule != "") exit 1
+          read_lit("false")
+        } else {
+          if (val_rule != "") exit 1
+          read_num()
+        }
+        val_rule = ""
+        if (d == 0) break
+        state = "AFTER"
+        continue
+      }
+      if (state == "AFTER") {
+        c = substr(s, pos, 1)
+        if (kind_c[d] == "{") {
+          if (c == ",") { pos++; state = "KEY"; continue }
+          if (c == "}") {
+            pos++
+            if (role[d] == "listener" && !has_type[oid[d]]) exit 1
+            d--
+            if (d == 0) break
+            state = "AFTER"
+            continue
+          }
+          exit 1
+        } else {
+          if (c == ",") { pos++; val_rule = ""; state = "VAL"; continue }
+          if (c == "]") {
+            pos++
+            d--
+            if (d == 0) break
+            state = "AFTER"
+            continue
+          }
+          exit 1
+        }
+      }
+    }
+    skip_ws()
+    if (pos <= n) exit 1
+    if (has_ec && (!has_sec || bad_sec)) exit 1
+  }' "$2"
+}
 RUN=/run/keqdroid/$OWNER
 STAGE=/usr/local/libexec/keqdroid/run-$OWNER
 UNIT=keqdroid-core-$OWNER
@@ -515,11 +821,16 @@ fi
 [ -e /sys/fs/selinux/enforce ] && chcon -h -t bin_t "$SB" 2>/dev/null || true
 CONF=$RUN/config.$EXT
 as_owner cat -- "$CFG" >"$CONF" || exit 5
+if ! check_conf "$KIND" "$CONF"; then
+  echo "[wrap] unsafe config" >>"$LOGF"
+  rm -f "$CONF"
+  exit 5
+fi
 for f in geoip.dat geosite.dat; do
   [ -n "$GEO" ] && as_owner test -f "$GEO/$f" && as_owner cat -- "$GEO/$f" >"$RUN/home/$f"
 done
 : >"$RUN/core.auth"
-echo "[wrap v10] start KIND=$KIND sandbox=${SANDBOX:-no} app=$(kill -0 "$APPPID" 2>/dev/null && echo y || echo n)" >>"$LOGF"
+echo "[wrap v11] start KIND=$KIND sandbox=${SANDBOX:-no} app=$(kill -0 "$APPPID" 2>/dev/null && echo y || echo n)" >>"$LOGF"
 if [ ! -e /dev/net/tun ]; then
   echo "[wrap] /dev/net/tun missing, loading module" >>"$LOGF"
   modprobe tun >>"$LOGF" 2>&1 || echo "[wrap] modprobe tun failed" >>"$LOGF"
@@ -530,7 +841,7 @@ else
   set -- "$SB" run -c "$CONF"
 fi
 if [ -n "$SANDBOX" ]; then
-  systemd-run --quiet --collect --wait --unit="$UNIT" -p ProtectSystem=strict -p ProtectHome=read-only -p ReadWritePaths="$RUN" -p StandardOutput="append:$LOGF" -p StandardError="append:$LOGF" --setenv=HOME="$RUN/home" --setenv=TMPDIR="$RUN/home" --setenv=XRAY_LOCATION_ASSET="$RUN/home" "$@" >>"$LOGF" 2>&1 &
+  systemd-run --quiet --collect --wait --unit="$UNIT" -p NoNewPrivileges=yes -p ProtectKernelTunables=yes -p ProtectKernelModules=yes -p ProtectControlGroups=yes -p ProtectSystem=strict -p ProtectHome=read-only -p ReadWritePaths="$RUN" -p StandardOutput="append:$LOGF" -p StandardError="append:$LOGF" --setenv=HOME="$RUN/home" --setenv=TMPDIR="$RUN/home" --setenv=XRAY_LOCATION_ASSET="$RUN/home" "$@" >>"$LOGF" 2>&1 &
 else
   HOME="$RUN/home" TMPDIR="$RUN/home" XRAY_LOCATION_ASSET="$RUN/home" "$@" >>"$LOGF" 2>&1 &
 fi
@@ -544,7 +855,7 @@ while as_owner test -e "$SENT" && kill -0 "$APPPID" 2>/dev/null; do
   kill -0 "$sb" 2>/dev/null || break
   sleep 1
 done
-echo "[wrap v10] stop sent=$(as_owner test -e "$SENT" && echo y || echo n) app=$(kill -0 "$APPPID" 2>/dev/null && echo y || echo n) core=$(kill -0 "$sb" 2>/dev/null && echo y || echo n)" >>"$LOGF"
+echo "[wrap v11] stop sent=$(as_owner test -e "$SENT" && echo y || echo n) app=$(kill -0 "$APPPID" 2>/dev/null && echo y || echo n) core=$(kill -0 "$sb" 2>/dev/null && echo y || echo n)" >>"$LOGF"
 stop_core
 wait "$sb"
 rm -rf "$STAGE"
@@ -555,6 +866,7 @@ rm -rf "$STAGE"
 // Turn passwordless TUN off in Settings -> Advanced -> Permissions to remove this rule and policy.
 polkit.addRule(function(action, subject) {
     if ((action.id == "com.keqdroid.tun" ||
+         action.id == "com.keqdroid.tun.ostree" ||
          (action.id == "org.freedesktop.policykit.exec" &&
           (action.lookup("program") == "$_polkitHelperPath" ||
            action.lookup("program") == "$_ostreePolkitHelperPath"))) &&
@@ -580,6 +892,16 @@ polkit.addRule(function(action, subject) {
       <allow_active>yes</allow_active>
     </defaults>
     <annotate key="org.freedesktop.policykit.exec.path">$_polkitHelperPath</annotate>
+  </action>
+  <action id="com.keqdroid.tun.ostree">
+    <description>Run keqdroid TUN core</description>
+    <message>Authentication is required to start the keqdroid TUN tunnel</message>
+    <defaults>
+      <allow_any>auth_admin</allow_any>
+      <allow_inactive>auth_admin</allow_inactive>
+      <allow_active>yes</allow_active>
+    </defaults>
+    <annotate key="org.freedesktop.policykit.exec.path">$_ostreePolkitHelperPath</annotate>
   </action>
 </policyconfig>
 ''';
@@ -1288,6 +1610,34 @@ $run''';
   @override
   Future<String?> getAppIcon(String path) async => null;
 
+  @visibleForTesting
+  static Future<int?> runBoundedCommand(
+    String executable,
+    List<String> arguments, {
+    Duration timeout = const Duration(seconds: 5),
+    void Function(Process process)? onSpawned,
+  }) async {
+    final child = await Process.start(executable, arguments);
+    onSpawned?.call(child);
+    child.stdout.drain<void>().ignore();
+    child.stderr.drain<void>().ignore();
+    try {
+      return await child.exitCode.timeout(timeout);
+    } on TimeoutException {
+      try {
+        child.kill();
+      } catch (_) {}
+      try {
+        await child.exitCode.timeout(const Duration(milliseconds: 250));
+      } on TimeoutException {
+        try {
+          child.kill(ProcessSignal.sigkill);
+        } catch (_) {}
+      }
+      return null;
+    }
+  }
+
   Future<void> _stopRootCore(Process? proc, String coreName) async {
     if (proc == null) return;
     try {
@@ -1303,12 +1653,7 @@ $run''';
       // обёртка не вышла вовремя: добиваем, чтобы root-ядро не держало TUN (может спросить пароль)
       try {
         final pkexec = LinuxCorePaths.findPkexec() ?? 'pkexec';
-        await Process.run(pkexec, [
-          'pkill',
-          '-TERM',
-          '-x',
-          coreName,
-        ]).timeout(const Duration(seconds: 5));
+        await runBoundedCommand(pkexec, ['pkill', '-TERM', '-x', coreName]);
       } catch (_) {}
       try {
         proc.kill(ProcessSignal.sigkill);

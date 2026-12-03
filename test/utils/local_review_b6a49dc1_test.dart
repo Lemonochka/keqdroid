@@ -17,7 +17,7 @@ void main() {
     test(
       r'1. Linux TUN wrapper enforces passwordless integrity whenever $0 != sh (including /var/usrlocal ostree and symlinks)',
       () {
-        expect(LinuxTunnelBackend.helperVersionMarkForTest, '[wrap v10');
+        expect(LinuxTunnelBackend.helperVersionMarkForTest, '[wrap v11');
         final body = LinuxTunnelBackend.tunWrapperBodyForTest;
         // Must not rely on [ "$0" = "$HELPER" ] which misses /var/usrlocal/... and symlinks:
         expect(body, isNot(contains(r'[ "$0" = "$HELPER" ]')));

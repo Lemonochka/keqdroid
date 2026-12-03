@@ -108,6 +108,7 @@ void FlutterWindow::OnDestroy() {
   KeqdroidUnregisterAllHotkeys(GetHandle());
   WindowsTrayDispose(GetHandle());
   // до сноса flutter_controller_: отрезаем отложенные ответы канала и без блокировки снимаем наш прокси
+  ShutdownKeqdroidTunServiceChannel();
   KeqdroidShutdownTunnelChannel();
 
   if (flutter_controller_) {

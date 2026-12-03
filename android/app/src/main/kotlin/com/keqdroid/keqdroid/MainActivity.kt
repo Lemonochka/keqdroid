@@ -43,8 +43,10 @@ import kotlinx.coroutines.withContext
 import java.io.BufferedReader
 import java.io.ByteArrayOutputStream
 import java.io.File
+import java.io.FileOutputStream
 import java.io.IOException
 import java.io.InputStreamReader
+import java.io.OutputStream
 import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.net.Socket
@@ -987,16 +989,24 @@ class MainActivity : FlutterFragmentActivity() {
         }
     }
 
-    // file_picker пишет в режиме w, а обрезать файл провайдер не обязан, и от старого бэкапа оставался хвост;
-    // провайдер без wt получит w, хвост после JSON отрежет импорт (KeqdroidBackup.parse)
+    // зашифрованный бэкап KEQB не терпит старого хвоста в конце файла: если провайдер отверг wt, обрезаем дескриптор сами
     private fun writeDocument(uri: android.net.Uri, bytes: ByteArray) {
-        val stream = try {
-            contentResolver.openOutputStream(uri, "wt")
-        } catch (_: Exception) {
-            null
-        } ?: contentResolver.openOutputStream(uri, "w")
-            ?: throw IOException("No output stream for $uri")
-        stream.use { it.write(bytes) }
+        writeDocumentBytes(
+            uri = uri.toString(),
+            bytes = bytes,
+            openWt = { contentResolver.openOutputStream(uri, "wt") },
+            writeRw = {
+                contentResolver.openFileDescriptor(uri, "rw")?.use { pfd ->
+                    FileOutputStream(pfd.fileDescriptor).use { out ->
+                        out.channel.truncate(0)
+                        out.write(bytes)
+                        out.fd.sync()
+                    }
+                    true
+                } == true
+            },
+            openW = { contentResolver.openOutputStream(uri, "w") },
+        )
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -1532,4 +1542,28 @@ internal fun parseThemeHex(raw: String?): Int? {
         else -> null
     } ?: return null
     return value.toInt()
+}
+
+internal fun writeDocumentBytes(
+    uri: String,
+    bytes: ByteArray,
+    openWt: () -> OutputStream?,
+    writeRw: () -> Boolean,
+    openW: () -> OutputStream?,
+) {
+    val wtStream = try {
+        openWt()
+    } catch (_: Exception) {
+        null
+    }
+    if (wtStream != null) {
+        wtStream.use { it.write(bytes) }
+        return
+    }
+    if (runCatching { writeRw() }.getOrDefault(false)) return
+    val stream = openW() ?: throw IOException("No output stream for $uri")
+    stream.use { out ->
+        out.write(bytes)
+        runCatching { (out as? FileOutputStream)?.channel?.truncate(bytes.size.toLong()) }
+    }
 }

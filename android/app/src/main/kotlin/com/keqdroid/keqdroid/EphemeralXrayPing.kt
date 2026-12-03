@@ -428,7 +428,36 @@ object EphemeralXrayPing {
     internal fun retryProbe(core: String, coreAwake: Boolean, sinceCoreStartMs: Long): Boolean =
         core == CORE_MIHOMO && !coreAwake && sinceCoreStartMs < CORE_WAKEUP_GRACE_MS
 
-    internal fun kbps(bytes: Int, elapsedMs: Long): Int = (bytes * 8.0 / 1000.0 / (elapsedMs / 1000.0)).toInt()
+    internal const val MAX_DOWNLOAD_PROBE_BYTES: Long = 256L * 1024L * 1024L
+
+    internal fun kbps(bytes: Long, elapsedMs: Long): Int =
+        (bytes * 8.0 / 1000.0 / (elapsedMs / 1000.0)).toInt()
+
+    internal fun kbps(bytes: Int, elapsedMs: Long): Int = kbps(bytes.toLong(), elapsedMs)
+
+    internal fun readBoundedDownload(
+        stream: java.io.InputStream,
+        maxBytes: Long = MAX_DOWNLOAD_PROBE_BYTES,
+        deadlineNs: Long,
+        nowNs: () -> Long = System::nanoTime,
+        onAdjustTimeout: ((Int) -> Unit)? = null,
+    ): Long {
+        var bytes = 0L
+        val buf = ByteArray(8192)
+        while (bytes < maxBytes) {
+            val remNs = deadlineNs - nowNs()
+            if (remNs <= 0L) {
+                throw java.net.SocketTimeoutException("Download probe timed out")
+            }
+            val remMs = (remNs / 1_000_000L).coerceIn(1L, 30_000L).toInt()
+            onAdjustTimeout?.invoke(remMs)
+            val want = minOf(buf.size.toLong(), maxBytes - bytes).toInt()
+            val n = stream.read(buf, 0, want)
+            if (n <= 0) break
+            bytes += n
+        }
+        return bytes
+    }
 
     internal const val followProbeRedirects: Boolean = false
     internal const val RETRY_PAUSE_MS: Long = 120L
@@ -698,32 +727,41 @@ object EphemeralXrayPing {
         val safeUrl = ensureHttps(downloadUrl)
         val proxy = Proxy(Proxy.Type.SOCKS, InetSocketAddress("127.0.0.1", socksPort))
         var connection: HttpURLConnection? = null
-        val connectTimeoutMs = min(timeoutMs, 8_000)
-        val readTimeoutMs = min(timeoutMs, 30_000)
+        val budgetMs = timeoutMs.coerceAtLeast(1)
+        val deadlineNs = System.nanoTime() + budgetMs.toLong() * 1_000_000L
+        fun remainingMs(): Int =
+            ((deadlineNs - System.nanoTime()) / 1_000_000L).coerceIn(0L, Int.MAX_VALUE.toLong()).toInt()
+        val initialLeftMs = remainingMs()
+        if (initialLeftMs <= 0) {
+            return SpeedResult(false, null, "Download probe timed out")
+        }
+        val connectTimeoutMs = min(initialLeftMs, 8_000)
+        val readTimeoutMs = min(initialLeftMs, 30_000)
         return try {
-            connection = (URL(safeUrl).openConnection(proxy) as HttpURLConnection).apply {
+            val conn = (URL(safeUrl).openConnection(proxy) as HttpURLConnection).apply {
                 requestMethod = "GET"
                 connectTimeout = connectTimeoutMs
                 readTimeout = readTimeoutMs
                 instanceFollowRedirects = true
                 setRequestProperty("User-Agent", "KEQDIS/1.0")
             }
-            val code = connection.responseCode
+            connection = conn
+            val code = conn.responseCode
             if (code !in 200..399) {
                 return SpeedResult(false, null, "HTTP $code")
             }
-            val start = System.currentTimeMillis()
-            var bytes = 0
-            connection.inputStream.use { stream ->
-                val buf = ByteArray(8192)
-                while (true) {
-                    val n = stream.read(buf)
-                    if (n <= 0) break
-                    bytes += n
-                }
+            val startNs = System.nanoTime()
+            var bytes = 0L
+            conn.inputStream.use { stream ->
+                bytes = readBoundedDownload(
+                    stream = stream,
+                    maxBytes = MAX_DOWNLOAD_PROBE_BYTES,
+                    deadlineNs = deadlineNs,
+                    onAdjustTimeout = { remMs -> runCatching { conn.readTimeout = remMs } },
+                )
             }
-            val elapsedMs = (System.currentTimeMillis() - start).coerceAtLeast(1)
-            if (bytes <= 0) {
+            val elapsedMs = ((System.nanoTime() - startNs) / 1_000_000L).coerceAtLeast(1L)
+            if (bytes <= 0L) {
                 return SpeedResult(false, null, "No data received")
             }
             SpeedResult(true, kbps(bytes, elapsedMs), null)
