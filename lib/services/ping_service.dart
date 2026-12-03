@@ -1364,6 +1364,8 @@ class PingService {
     List<ServerItem> servers,
     AppSettings settings, {
     Set<String> templateServers = const {},
+    Map<String, String>? resolvedIps,
+    int? localHttpProxyPort,
   }) async {
     if (servers.isEmpty) return const {};
     final results = await pingUrlBatch(
@@ -1372,6 +1374,8 @@ class PingService {
       testUrl: ipv6ProbeUrl,
       timeoutSeconds: 8,
       templateServers: templateServers,
+      resolvedIps: resolvedIps,
+      localHttpProxyPort: localHttpProxyPort,
     );
     return {for (final r in results) r.serverId: r.success};
   }

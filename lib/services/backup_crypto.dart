@@ -23,6 +23,7 @@ class BackupCrypto {
   static const keyDev = 0;
   static const keyRelease = 1;
   static const keyTransfer = 2;
+  static const maxUncompressedBytes = 64 * 1024 * 1024;
 
   static const _magic = [0x4B, 0x45, 0x51, 0x42];
   static const _version = 1;
@@ -62,6 +63,7 @@ class BackupCrypto {
   static Future<Uint8List> open(
     List<int> sealed, {
     required List<int> Function(int keyId) keyFor,
+    int maxBytes = maxUncompressedBytes,
   }) async {
     if (!isSealed(sealed)) {
       throw const FormatException('Not an encrypted keqdroid backup');
@@ -89,7 +91,17 @@ class BackupCrypto {
         'The backup is damaged or encrypted with a different key',
       );
     }
-    return Uint8List.fromList(gzip.decode(clear));
+    final out = _BoundedBufferSink(maxBytes);
+    final sink = gzip.decoder.startChunkedConversion(out);
+    const sliceSize = 64 * 1024;
+    for (var offset = 0; offset < clear.length; offset += sliceSize) {
+      final end = offset + sliceSize < clear.length
+          ? offset + sliceSize
+          : clear.length;
+      sink.addSlice(clear, offset, end, false);
+    }
+    sink.close();
+    return out.takeBytes();
   }
 
   // своя соль на каждый файл: nonce GCM случайный, а файлов с одним ключом у всех пользователей много
@@ -166,4 +178,24 @@ class BackupKeys {
     BackupCrypto.keyRelease => release ?? (throw const BackupKeyUnavailable()),
     _ => throw FormatException('Unknown backup key: $keyId'),
   };
+}
+
+class _BoundedBufferSink extends ByteConversionSink {
+  _BoundedBufferSink(this.maxBytes);
+
+  final int maxBytes;
+  final BytesBuilder _builder = BytesBuilder(copy: false);
+
+  Uint8List takeBytes() => _builder.takeBytes();
+
+  @override
+  void add(List<int> chunk) {
+    if (_builder.length + chunk.length > maxBytes) {
+      throw const FormatException('Backup exceeds maximum size');
+    }
+    _builder.add(chunk);
+  }
+
+  @override
+  void close() {}
 }

@@ -37,7 +37,7 @@ abstract final class ExitIpService {
       final request = await client.getUrl(url).timeout(timeout);
       final response = await request.close().timeout(timeout);
       if (response.statusCode != HttpStatus.ok) {
-        await response.drain<void>();
+        await response.drain<void>().timeout(timeout);
         return null;
       }
       return parseTrace(await utf8.decodeStream(response).timeout(timeout));

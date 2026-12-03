@@ -262,110 +262,219 @@ class SettingsBackupService {
     return s;
   }
 
+  static Map<String, dynamic> _normalizeJsonMap(Map<Object?, Object?> raw) => {
+    for (final entry in raw.entries)
+      entry.key.toString(): _normalizeJsonValue(entry.value),
+  };
+
+  static Object? _normalizeJsonValue(Object? value) {
+    if (value is Map) return _normalizeJsonMap(value);
+    if (value is List) {
+      return [for (final item in value) _normalizeJsonValue(item)];
+    }
+    return value;
+  }
+
+  static List<T> _parseListResilient<T>(
+    List<Object?> raw,
+    T Function(Map<String, dynamic>) parse,
+    String label,
+  ) {
+    final out = <T>[];
+    for (final item in raw) {
+      try {
+        if (item is! Map) {
+          throw FormatException('Backup $label entry is not a JSON object');
+        }
+        out.add(parse(_normalizeJsonMap(item)));
+      } catch (err, st) {
+        AppLogger.instance.warn(
+          'Skipping unreadable $label entry in backup',
+          error: err,
+          stackTrace: st,
+        );
+      }
+    }
+    return out;
+  }
+
   static Future<void> applyBackup(
     StorageService storage, {
     required KeqdroidBackup backup,
     required Set<BackupSection> sections,
   }) async {
+    List<String>? excludePackages;
+    List<String>? includePackages;
     if (sections.contains(BackupSection.splitTunneling)) {
-      final raw = backup.data['splitTunneling'];
-      if (raw is! Map) throw FormatException('Invalid splitTunneling section');
-      final exclude =
-          (raw['excludePackages'] as List?)?.whereType<String>().toList() ??
-          <String>[];
-      final include =
-          (raw['includePackages'] as List?)?.whereType<String>().toList() ??
-          <String>[];
-      await storage.setExcludePackages(exclude);
-      await storage.setIncludePackages(include);
+      final Object? raw = backup.data['splitTunneling'];
+      if (raw is! Map) {
+        throw const FormatException('Invalid splitTunneling section');
+      }
+      final Object? rawExclude = raw['excludePackages'];
+      final Object? rawInclude = raw['includePackages'];
+      if (rawExclude is List) {
+        excludePackages = rawExclude.whereType<String>().toList();
+      } else if (rawExclude == null) {
+        excludePackages = <String>[];
+      } else {
+        throw const FormatException('Invalid splitTunneling.excludePackages');
+      }
+      if (rawInclude is List) {
+        includePackages = rawInclude.whereType<String>().toList();
+      } else if (rawInclude == null) {
+        includePackages = <String>[];
+      } else {
+        throw const FormatException('Invalid splitTunneling.includePackages');
+      }
     }
 
+    List<Subscription>? parsedSubscriptions;
+    Map<String, String>? parsedCardImages;
     if (sections.contains(BackupSection.subscriptions)) {
-      final raw = backup.data['subscriptions'];
-      if (raw is! List) throw FormatException('Invalid subscriptions section');
-      final subs = raw
-          .whereType<Map<Object?, Object?>>()
-          .map((e) => Subscription.fromJson(Map<String, dynamic>.from(e)))
-          .toList();
-      // картинки раньше подписок, иначе первый кадр нарисует карточку без файла
-      final images = backup.data['cardImages'];
+      final Object? raw = backup.data['subscriptions'];
+      if (raw is! List) {
+        throw const FormatException('Invalid subscriptions section');
+      }
+      parsedSubscriptions = _parseListResilient(
+        raw,
+        Subscription.fromJson,
+        'subscription',
+      );
+      final Object? images = backup.data['cardImages'];
+      if (images != null && images is! Map) {
+        throw const FormatException('Invalid cardImages section');
+      }
       if (images is Map) {
-        await CardImageService.importAll({
+        parsedCardImages = {
           for (final e in images.entries)
             if (e.key is String && e.value is String)
               e.key as String: e.value as String,
-        });
+        };
       }
-      await storage.saveSubscriptions(subs);
     }
 
+    List<ServerItem>? parsedServers;
+    String? nextActiveServerId;
+    var clearActiveServerId = false;
     if (sections.contains(BackupSection.servers)) {
-      final raw = backup.data['servers'];
-      if (raw is! Map) throw FormatException('Invalid servers section');
-      final items = raw['items'];
+      final Object? raw = backup.data['servers'];
+      if (raw is! Map) throw const FormatException('Invalid servers section');
+      final Object? items = raw['items'];
       if (items is! List) {
-        throw FormatException('Invalid servers.items section');
+        throw const FormatException('Invalid servers.items section');
       }
-
-      final servers = items
-          .whereType<Map<Object?, Object?>>()
-          .map((e) => ServerItem.fromJson(Map<String, dynamic>.from(e)))
-          .toList();
-      await storage.saveServers(servers);
-
-      final activeId = raw['activeServerId'] as String?;
-      if (activeId != null && servers.any((s) => s.id == activeId)) {
-        await storage.setActiveServerId(activeId);
+      final Object? rawActive = raw['activeServerId'];
+      String? activeId;
+      if (rawActive is String) {
+        activeId = rawActive;
+      } else if (rawActive != null) {
+        throw const FormatException('Invalid servers.activeServerId');
+      }
+      parsedServers = _parseListResilient(
+        items,
+        ServerItem.fromJson,
+        'server',
+      );
+      if (activeId != null && parsedServers.any((s) => s.id == activeId)) {
+        nextActiveServerId = activeId;
       } else if (activeId == null) {
-        await storage.setActiveServerId(null);
+        clearActiveServerId = true;
       }
     }
 
+    AppSettings? parsedSettings;
+    List<TrafficRoute>? parsedRoutes;
+    List<RoutingProfile>? parsedProfiles;
     if (sections.contains(BackupSection.appSettings)) {
-      final raw = backup.data['appSettings'];
-      if (raw is! Map) throw FormatException('Invalid appSettings section');
+      final Object? raw = backup.data['appSettings'];
+      if (raw is! Map) {
+        throw const FormatException('Invalid appSettings section');
+      }
+      final normalizedRaw = _normalizeJsonMap(raw);
       // поверх нынешних: порты, LAN, TUN и режим остаются от этой машины
       final merged = (await storage.getSettings()).toJson();
       for (final key in portableSettingKeys) {
-        if (raw.containsKey(key)) merged[key] = raw[key];
+        if (normalizedRaw.containsKey(key)) {
+          merged[key] = normalizedRaw[key];
+        }
       }
-      if (raw.containsKey('darkTheme') &&
-          !raw.containsKey('followSystemBrightness')) {
+      if (normalizedRaw.containsKey('darkTheme') &&
+          !normalizedRaw.containsKey('followSystemBrightness')) {
         merged.remove('followSystemBrightness');
       }
       // до 26.09.2026 fake-ip лежал под именем mihomoFakeIp
-      if (!raw.containsKey('fakeIp') && raw.containsKey('mihomoFakeIp')) {
-        merged['fakeIp'] = raw['mihomoFakeIp'];
+      if (!normalizedRaw.containsKey('fakeIp') &&
+          normalizedRaw.containsKey('mihomoFakeIp')) {
+        merged['fakeIp'] = normalizedRaw['mihomoFakeIp'];
       }
-      await storage.saveSettings(AppSettings.fromJson(merged));
-      await _applyRoutes(storage, backup.data['routes'], raw);
+      try {
+        parsedSettings = AppSettings.fromJson(merged);
+      } on FormatException {
+        rethrow;
+      } on Object catch (e) {
+        throw FormatException('Invalid appSettings section: $e');
+      }
+      final Object? rawRoutes = backup.data['routes'];
+      if (rawRoutes != null && rawRoutes is! List) {
+        throw const FormatException('Invalid routes section');
+      }
       // копии до профилей их не несут, и заведённые на этой машине остаются
-      final profiles = backup.data['routingProfiles'];
+      final Object? profiles = backup.data['routingProfiles'];
+      if (profiles != null && profiles is! List) {
+        throw const FormatException('Invalid routingProfiles section');
+      }
       if (profiles is List) {
-        await storage.saveRoutingProfiles([
-          for (final p in profiles)
-            if (p is Map) RoutingProfile.fromJson(p.cast<String, dynamic>()),
-        ]);
+        parsedProfiles = _parseListResilient(
+          profiles,
+          RoutingProfile.fromJson,
+          'routing profile',
+        );
+      }
+      parsedRoutes = await _prepareRoutes(storage, rawRoutes, normalizedRaw);
+    }
+
+    if (excludePackages != null && includePackages != null) {
+      await storage.setExcludePackages(excludePackages);
+      await storage.setIncludePackages(includePackages);
+    }
+    if (parsedSubscriptions != null) {
+      // картинки раньше подписок, иначе первый кадр нарисует карточку без файла
+      if (parsedCardImages != null) {
+        await CardImageService.importAll(parsedCardImages);
+      }
+      await storage.saveSubscriptions(parsedSubscriptions);
+    }
+    if (parsedServers != null) {
+      await storage.saveServers(parsedServers);
+      if (nextActiveServerId != null) {
+        await storage.setActiveServerId(nextActiveServerId);
+      } else if (clearActiveServerId) {
+        await storage.setActiveServerId(null);
+      }
+    }
+    if (parsedSettings != null) {
+      await storage.saveSettings(parsedSettings);
+      if (parsedRoutes != null) {
+        await storage.saveRoutes(parsedRoutes);
+      }
+      if (parsedProfiles != null) {
+        await storage.saveRoutingProfiles(parsedProfiles);
       }
     }
   }
 
   // копии до маршрутов несут три списка и заменяют только общие маршруты:
   // маршрутов отдельных приложений и на другие серверы там быть не могло, и стирать их незачем
-  static Future<void> _applyRoutes(
+  static Future<List<TrafficRoute>?> _prepareRoutes(
     StorageService storage,
     Object? rawRoutes,
-    Map<dynamic, dynamic> appSettings,
+    Map<String, dynamic> appSettings,
   ) async {
     if (rawRoutes is List) {
-      await storage.saveRoutes([
-        for (final r in rawRoutes)
-          if (r is Map) TrafficRoute.fromJson(r.cast<String, dynamic>()),
-      ]);
-      return;
+      return _parseListResilient(rawRoutes, TrafficRoute.fromJson, 'route');
     }
     const legacyKeys = ['directRules', 'proxyRules', 'blockedRules'];
-    if (!legacyKeys.any(appSettings.containsKey)) return;
+    if (!legacyKeys.any(appSettings.containsKey)) return null;
     String field(String key) => appSettings[key]?.toString() ?? '';
     final converted = routesFromLegacy(
       AppSettings(
@@ -379,6 +488,6 @@ class SettingsBackupService {
       for (final r in await storage.getRoutes())
         if (!r.allApps || r.target == RouteTarget.server) r,
     ];
-    await storage.saveRoutes([...converted, ...kept]);
+    return [...converted, ...kept];
   }
 }

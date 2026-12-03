@@ -14,12 +14,21 @@ Future<({int? status, Object? error})> probeLocalHttpProxy(
   Uri? url,
   Duration timeout = const Duration(seconds: 10),
 }) async {
-  final client = HttpClient();
+  final sw = Stopwatch()..start();
+  Duration remaining() {
+    final left = timeout - sw.elapsed;
+    if (left <= Duration.zero) {
+      throw TimeoutException('Local proxy probe timed out', timeout);
+    }
+    return left;
+  }
+
+  final client = HttpClient()..connectionTimeout = timeout;
   try {
     configureHttpClientForLocalVpnProxy(client, () => httpPort);
-    final request = await client.getUrl(url ?? _probeUrl).timeout(timeout);
-    final response = await request.close().timeout(timeout);
-    await response.drain<void>();
+    final request = await client.getUrl(url ?? _probeUrl).timeout(remaining());
+    final response = await request.close().timeout(remaining());
+    await response.drain<void>().timeout(remaining());
     return (status: response.statusCode, error: null);
   } catch (e) {
     return (status: null, error: e);

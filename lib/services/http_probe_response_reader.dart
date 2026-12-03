@@ -25,6 +25,7 @@ class HttpProbeResponseReader {
   static const _maxChunkLineBytes = 8 * 1024;
   static const _maxKeepAliveDrainBytes = 64 * 1024;
   static const _maxTrailerLines = 64;
+  static const _maxInformationalResponses = 16;
 
   late final StreamSubscription<List<int>> _sub;
   final List<int> _buffer = [];
@@ -51,47 +52,61 @@ class HttpProbeResponseReader {
     DateTime deadline, {
     bool headOnly = false,
   }) async {
-    final head = await _readDelimited(deadline, header: true);
-
-    final lines = head.split('\r\n');
-    final statusLine = lines.isEmpty ? '' : lines.first;
-    final status = _parseStatus(statusLine);
-    final headers = <String, String>{};
-    for (final line in lines.skip(1)) {
-      final i = line.indexOf(':');
-      if (i > 0) {
-        headers[line.substring(0, i).trim().toLowerCase()] = line
-            .substring(i + 1)
-            .trim();
+    var informational = 0;
+    late String statusLine;
+    late int status;
+    late Map<String, String> headers;
+    while (true) {
+      if (deadline.difference(DateTime.now()) <= Duration.zero) {
+        throw TimeoutException('read');
       }
+      final head = await _readDelimited(deadline, header: true);
+      final lines = head.split('\r\n');
+      statusLine = lines.isEmpty ? '' : lines.first;
+      status = _parseStatus(statusLine);
+      headers = <String, String>{};
+      for (final line in lines.skip(1)) {
+        final i = line.indexOf(':');
+        if (i > 0) {
+          final name = line.substring(0, i).trim().toLowerCase();
+          final val = line.substring(i + 1).trim();
+          headers.update(name, (prev) => '$prev, $val', ifAbsent: () => val);
+        }
+      }
+      if (status >= 100 && status < 200) {
+        if (++informational > _maxInformationalResponses) {
+          throw const FormatException('Too many informational responses');
+        }
+        continue;
+      }
+      break;
     }
+
     final connHeader = (headers['connection'] ?? '').toLowerCase();
     final isHttp10 = statusLine.toUpperCase().startsWith('HTTP/1.0 ');
     final explicitClose =
         connHeader.contains('close') ||
         (isHttp10 && !connHeader.contains('keep-alive'));
 
-    if (status >= 100 && status < 200) {
-      return readResponse(deadline, headOnly: headOnly);
-    }
     if (headOnly || status == 204 || status == 304) {
       return (status: status, closing: explicitClose);
     }
 
-    final chunked = (headers['transfer-encoding'] ?? '').toLowerCase().contains(
-      'chunked',
-    );
+    final teHeader = headers['transfer-encoding'];
+    final chunked = (teHeader ?? '').toLowerCase().contains('chunked');
     if (chunked) {
       final complete = await _drainChunked(deadline);
       return (status: status, closing: explicitClose || !complete);
     }
-    final length = int.tryParse(headers['content-length'] ?? '');
-    if (length != null) {
-      if (length > _maxKeepAliveDrainBytes) {
-        return (status: status, closing: true);
+    if (teHeader == null) {
+      final length = int.tryParse(headers['content-length'] ?? '');
+      if (length != null) {
+        if (length > _maxKeepAliveDrainBytes) {
+          return (status: status, closing: true);
+        }
+        await _drainExactly(length, deadline);
+        return (status: status, closing: explicitClose);
       }
-      await _drainExactly(length, deadline);
-      return (status: status, closing: explicitClose);
     }
 
     // без chunked и Content-Length конец тела определяется только закрытием сокета (RFC 9112 6.3)

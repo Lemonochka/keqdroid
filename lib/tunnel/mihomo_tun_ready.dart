@@ -37,7 +37,7 @@ Future<Object?> fetchMihomoConfigs(
     }
     final response = await request.close().timeout(timeout);
     if (response.statusCode != HttpStatus.ok) {
-      await response.drain<void>();
+      await response.drain<void>().timeout(timeout);
       return null;
     }
     return jsonDecode(

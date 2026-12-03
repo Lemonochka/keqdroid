@@ -57,6 +57,14 @@ class DohLookup {
   debugWireTransport;
 
   @visibleForTesting
+  static bool debugAllowHttpInTest = false;
+
+  @visibleForTesting
+  static List<String>? debugEndpointsOverride;
+
+  static final _digitsOnly = RegExp(r'^\d+$');
+
+  @visibleForTesting
   static void resetCooldownForTesting() {
     _dohDeadUntil = null;
     _resolvedCache.clear();
@@ -268,10 +276,10 @@ class DohLookup {
     ]);
 
     var resolvedCount = 0;
-    for (final bytes in responses) {
+    for (final reply in responses) {
       // обычный IPv4-only домен отдаёт пустой NOERROR, а null озн. отказ всех резолверов (окно для AAAA SSRF)
-      if (bytes == null) return true;
-      final addrs = decodeAddresses(bytes);
+      if (reply == null) return true;
+      final addrs = decodeAddresses(reply.bytes);
       if (addrs.any(isDisallowed)) return true;
       resolvedCount += addrs.length;
     }
@@ -350,6 +358,14 @@ class DohLookup {
 
   static ({List<String> endpoints, bool isDefaultPublic, bool letCoreResolve})
   _planForHost(String host, AppSettings? settings) {
+    final overrideEndpoints = debugEndpointsOverride;
+    if (overrideEndpoints != null) {
+      return (
+        endpoints: overrideEndpoints,
+        isDefaultPublic: false,
+        letCoreResolve: false,
+      );
+    }
     if (settings == null) {
       return (
         endpoints: _defaultEndpoints,
@@ -544,7 +560,8 @@ class DohLookup {
       }
     }
     if (Platform.environment.containsKey('FLUTTER_TEST') &&
-        debugWireTransport == null) {
+        debugWireTransport == null &&
+        !debugAllowHttpInTest) {
       return null;
     }
 
@@ -565,27 +582,46 @@ class DohLookup {
     final wire = encodeAQuery(host);
     if (wire == null) return null;
 
-    final bytes = await _postWireToFirstReachable(
+    final reply = await _postWireToFirstReachable(
       wire,
       endpoints: endpoints,
       localHttpProxyPort: localHttpProxyPort,
       onAllTransportFailed: handleTransportFailed,
     );
-    if (bytes == null) return null;
+    if (reply == null) return null;
     if (useSharedCooldown) _dohDeadUntil = null;
-    final v4 = decodeAResponseWithTtl(bytes);
-    if (v4 != null || !allowIpv6) return v4;
+    final v4 = decodeAResponseWithTtl(reply.bytes);
+    if (v4 != null) {
+      return (
+        ip: v4.ip,
+        ttlSeconds: adjustTtlForHttpHeaders(
+          v4.ttlSeconds,
+          ageValues: reply.ageValues,
+          cacheControlValues: reply.cacheControlValues,
+        ),
+      );
+    }
+    if (!allowIpv6) return null;
 
     final wire6 = encodeQuery(host, qtype: 28);
     if (wire6 == null) return null;
-    final bytes6 = await _postWireToFirstReachable(
+    final reply6 = await _postWireToFirstReachable(
       wire6,
       endpoints: endpoints,
       localHttpProxyPort: localHttpProxyPort,
       onAllTransportFailed: handleTransportFailed,
     );
-    if (bytes6 == null) return null;
-    return decodeUsableResponseWithTtl(bytes6);
+    if (reply6 == null) return null;
+    final v6 = decodeUsableResponseWithTtl(reply6.bytes);
+    if (v6 == null) return null;
+    return (
+      ip: v6.ip,
+      ttlSeconds: adjustTtlForHttpHeaders(
+        v6.ttlSeconds,
+        ageValues: reply6.ageValues,
+        cacheControlValues: reply6.cacheControlValues,
+      ),
+    );
   }
 
   static bool _isUsableDnsResponse(Uint8List b, {bool allowNxdomain = false}) {
@@ -614,7 +650,71 @@ class DohLookup {
     return true;
   }
 
-  static Future<Uint8List?> _postWireToFirstReachable(
+  // RFC 8484 § 5.1 и RFC 9111 § 5.1, § 5.2.2: вычитаем HTTP Age и ограничиваем время жизни по Cache-Control
+  @visibleForTesting
+  static int adjustTtlForHttpHeaders(
+    int dnsTtlSeconds, {
+    List<String>? ageValues,
+    List<String>? cacheControlValues,
+  }) {
+    if (dnsTtlSeconds <= 0) return 0;
+    var ageSeconds = 0;
+    if (ageValues != null && ageValues.isNotEmpty) {
+      final firstMember = ageValues.first.split(',').first.trim();
+      if (_digitsOnly.hasMatch(firstMember)) {
+        final parsed = int.tryParse(firstMember);
+        ageSeconds = (parsed == null || parsed > 0x7fffffff)
+            ? 0x7fffffff
+            : parsed;
+      }
+    }
+
+    int? maxAgeSeconds;
+    if (cacheControlValues != null) {
+      for (final header in cacheControlValues) {
+        for (final rawDirective in header.split(',')) {
+          final directive = rawDirective.trim();
+          if (directive.isEmpty) continue;
+          final eq = directive.indexOf('=');
+          final name = (eq < 0 ? directive : directive.substring(0, eq))
+              .trim()
+              .toLowerCase();
+          if (name == 'no-store' || name == 'no-cache') return 0;
+          if (name == 'max-age' && eq >= 0) {
+            var val = directive.substring(eq + 1).trim();
+            if (val.length >= 2 && val.startsWith('"') && val.endsWith('"')) {
+              val = val.substring(1, val.length - 1).trim();
+            }
+            if (_digitsOnly.hasMatch(val)) {
+              final parsed = int.tryParse(val);
+              final clamped = (parsed == null || parsed > 0x7fffffff)
+                  ? 0x7fffffff
+                  : parsed;
+              if (maxAgeSeconds == null || clamped < maxAgeSeconds) {
+                maxAgeSeconds = clamped;
+              }
+            }
+          }
+        }
+      }
+    }
+
+    var remaining = dnsTtlSeconds - ageSeconds;
+    if (maxAgeSeconds != null) {
+      final httpRemaining = maxAgeSeconds - ageSeconds;
+      if (httpRemaining < remaining) remaining = httpRemaining;
+    }
+    return remaining > 0 ? remaining : 0;
+  }
+
+  static Future<
+    ({
+      Uint8List bytes,
+      List<String>? ageValues,
+      List<String>? cacheControlValues,
+    })?
+  >
+  _postWireToFirstReachable(
     Uint8List wire, {
     required List<String> endpoints,
     required int? localHttpProxyPort,
@@ -639,7 +739,11 @@ class DohLookup {
       if (respBytes != null &&
           _isUsableDnsResponse(respBytes, allowNxdomain: allowNxdomain) &&
           _responseMatchesQuery(wire, respBytes)) {
-        return respBytes;
+        return (
+          bytes: respBytes,
+          ageValues: res.ageValues,
+          cacheControlValues: res.cacheControlValues,
+        );
       }
     }
     if (endpoints.isNotEmpty && transportFailed == endpoints.length) {
@@ -648,7 +752,15 @@ class DohLookup {
     return null;
   }
 
-  static Future<({Uint8List? bytes, bool transportFailed})> _postSingleEndpoint(
+  static Future<
+    ({
+      Uint8List? bytes,
+      List<String>? ageValues,
+      List<String>? cacheControlValues,
+      bool transportFailed,
+    })
+  >
+  _postSingleEndpoint(
     String endpoint,
     Uint8List wire, {
     required int? localHttpProxyPort,
@@ -657,8 +769,20 @@ class DohLookup {
   }) async {
     final wireOverride = debugWireTransport;
     if (wireOverride != null) {
-      return wireOverride(endpoint, wire);
+      final r = await wireOverride(endpoint, wire);
+      return (
+        bytes: r.bytes,
+        ageValues: null,
+        cacheControlValues: null,
+        transportFailed: r.transportFailed,
+      );
     }
+    final sw = Stopwatch()..start();
+    Duration remainingTimeout() {
+      final left = timeout - sw.elapsed;
+      return left > Duration.zero ? left : Duration.zero;
+    }
+
     final client = HttpClient()..connectionTimeout = timeout;
     if (Platform.isWindows) {
       client.badCertificateCallback = (cert, host, _) =>
@@ -670,26 +794,50 @@ class DohLookup {
       client.findProxy = (_) => 'DIRECT';
     }
     try {
-      final req = await client.postUrl(Uri.parse(endpoint)).timeout(timeout);
+      final req = await client
+          .postUrl(Uri.parse(endpoint))
+          .timeout(remainingTimeout());
       req.headers
         ..set(HttpHeaders.contentTypeHeader, 'application/dns-message')
         ..set(HttpHeaders.acceptHeader, 'application/dns-message');
       req.contentLength = wire.length;
       req.add(wire);
-      final resp = await req.close().timeout(timeout);
+      final resp = await req.close().timeout(remainingTimeout());
       final mime = resp.headers.contentType?.mimeType.toLowerCase() ?? '';
       if (resp.statusCode != 200 || mime != 'application/dns-message') {
-        await resp.drain<void>().timeout(timeout).catchError((_) {});
-        return (bytes: null, transportFailed: false);
+        await resp.drain<void>().timeout(remainingTimeout()).catchError((_) {});
+        return (
+          bytes: null,
+          ageValues: null,
+          cacheControlValues: null,
+          transportFailed: false,
+        );
       }
+      final ageValues = resp.headers[HttpHeaders.ageHeader];
+      final cacheControlValues = resp.headers[HttpHeaders.cacheControlHeader];
       final builder = BytesBuilder(copy: false);
-      await for (final chunk in resp.timeout(timeout)) {
+      await for (final chunk in resp.timeout(remainingTimeout())) {
+        if (sw.elapsed >= timeout) {
+          throw TimeoutException('DoH body read timed out', timeout);
+        }
         builder.add(chunk);
         if (builder.length > 65535) {
-          return (bytes: null, transportFailed: false);
+          return (
+            bytes: null,
+            ageValues: null,
+            cacheControlValues: null,
+            transportFailed: false,
+          );
         }
       }
-      return (bytes: builder.takeBytes(), transportFailed: false);
+      return (
+        bytes: builder.takeBytes(),
+        ageValues: ageValues == null ? null : List<String>.of(ageValues),
+        cacheControlValues: cacheControlValues == null
+            ? null
+            : List<String>.of(cacheControlValues),
+        transportFailed: false,
+      );
     } catch (e) {
       if (allowAuthRetry &&
           localHttpProxyPort != null &&
@@ -699,7 +847,12 @@ class DohLookup {
         try {
           await localProxyCredentialsSync!();
         } catch (_) {
-          return (bytes: null, transportFailed: true);
+          return (
+            bytes: null,
+            ageValues: null,
+            cacheControlValues: null,
+            transportFailed: true,
+          );
         }
         return _postSingleEndpoint(
           endpoint,
@@ -709,7 +862,12 @@ class DohLookup {
           timeout: timeout,
         );
       }
-      return (bytes: null, transportFailed: true);
+      return (
+        bytes: null,
+        ageValues: null,
+        cacheControlValues: null,
+        transportFailed: true,
+      );
     } finally {
       client.close(force: true);
     }
@@ -721,12 +879,13 @@ class DohLookup {
     required List<String> endpoints,
     required int? localHttpProxyPort,
     void Function()? onAllTransportFailed,
-  }) => _postWireToFirstReachable(
-    wire,
-    endpoints: endpoints,
-    localHttpProxyPort: localHttpProxyPort,
-    onAllTransportFailed: onAllTransportFailed,
-  );
+  }) async =>
+      (await _postWireToFirstReachable(
+        wire,
+        endpoints: endpoints,
+        localHttpProxyPort: localHttpProxyPort,
+        onAllTransportFailed: onAllTransportFailed,
+      ))?.bytes;
 
   @visibleForTesting
   static Uint8List? encodeAQuery(String host) => encodeQuery(host, qtype: 1);

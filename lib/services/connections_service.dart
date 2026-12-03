@@ -114,7 +114,7 @@ class ConnectionsService {
       }
       final resp = await req.close().timeout(const Duration(seconds: 3));
       if (resp.statusCode != 200) {
-        await resp.drain<void>();
+        await resp.drain<void>().timeout(const Duration(seconds: 3));
         return ConnectionsSnapshot(
           entries: const [],
           source: ConnectionsSource.unavailable,

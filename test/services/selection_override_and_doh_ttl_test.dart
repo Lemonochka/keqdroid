@@ -564,5 +564,132 @@ rules:
         );
       },
     );
+
+    test(
+      'DoH вычитает HTTP Age и учитывает Cache-Control по RFC 8484 § 5.1 и RFC 9111 § 5.1',
+      () async {
+        expect(
+          DohLookup.adjustTtlForHttpHeaders(600, ageValues: const ['250']),
+          350,
+        );
+        expect(
+          DohLookup.adjustTtlForHttpHeaders(60, ageValues: const ['75']),
+          0,
+        );
+        // RFC 9111 § 5.1: при нескольких значениях Age берётся первое, без падения HttpHeaders.value
+        expect(
+          DohLookup.adjustTtlForHttpHeaders(
+            100,
+            ageValues: const ['40, 10', '5'],
+          ),
+          60,
+        );
+        expect(
+          DohLookup.adjustTtlForHttpHeaders(100, ageValues: const ['-5']),
+          100,
+        );
+        expect(
+          DohLookup.adjustTtlForHttpHeaders(
+            100,
+            ageValues: const ['99999999999999999999999999'],
+          ),
+          0,
+        );
+        expect(
+          DohLookup.adjustTtlForHttpHeaders(
+            300,
+            ageValues: const ['10'],
+            cacheControlValues: const ['public, max-age=30'],
+          ),
+          20,
+        );
+        expect(
+          DohLookup.adjustTtlForHttpHeaders(
+            300,
+            cacheControlValues: const ['no-store'],
+          ),
+          0,
+        );
+
+        await HttpOverrides.runZoned(() async {
+          final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+          var httpHits = 0;
+          var currentIp = const [198, 51, 100, 71];
+          List<String> currentAges = const ['120', '5'];
+          String? currentCacheControl;
+
+          server.listen((req) async {
+            httpHits++;
+            await req.drain<void>();
+            req.response.statusCode = 200;
+            req.response.headers.contentType = ContentType(
+              'application',
+              'dns-message',
+            );
+            for (final age in currentAges) {
+              req.response.headers.add(HttpHeaders.ageHeader, age);
+            }
+            final cc = currentCacheControl;
+            if (cc != null) {
+              req.response.headers.set(HttpHeaders.cacheControlHeader, cc);
+            }
+            req.response.add(
+              _dnsResponse(
+                host: 'age.vpn.example',
+                answers: [(type: 1, ttl: 60, rdata: currentIp)],
+              ),
+            );
+            await req.response.close();
+          });
+
+          DohLookup.resetCooldownForTesting();
+          DohLookup.debugAllowHttpInTest = true;
+          DohLookup.debugEndpointsOverride = [
+            'http://127.0.0.1:${server.port}/dns-query',
+          ];
+          try {
+            // Age=120 >= DNS TTL=60: адрес возвращается, но в кэше не задерживается
+            expect(
+              await DohLookup.resolveServerAddress('age.vpn.example'),
+              '198.51.100.71',
+            );
+            expect(httpHits, 1);
+
+            currentIp = const [198, 51, 100, 72];
+            currentAges = const ['0'];
+            currentCacheControl = 'no-store';
+            expect(
+              await DohLookup.resolveServerAddress('age.vpn.example'),
+              '198.51.100.72',
+            );
+            expect(httpHits, 2);
+
+            // Cache-Control: no-store тоже запрещает кэширование; следующий ответ с Age=10 кэшируется
+            currentIp = const [198, 51, 100, 73];
+            currentAges = const ['10'];
+            currentCacheControl = null;
+            expect(
+              await DohLookup.resolveServerAddress('age.vpn.example'),
+              '198.51.100.73',
+            );
+            expect(httpHits, 3);
+
+            currentIp = const [198, 51, 100, 74];
+            expect(
+              await DohLookup.resolveServerAddress('age.vpn.example'),
+              '198.51.100.73',
+            );
+            expect(httpHits, 3);
+          } finally {
+            DohLookup.debugAllowHttpInTest = false;
+            DohLookup.debugEndpointsOverride = null;
+            DohLookup.resetCooldownForTesting();
+            await server.close(force: true);
+          }
+        }, createHttpClient: _RealHttpOverrides().createHttpClient);
+      },
+    );
   });
 }
+
+class _RealHttpOverrides extends HttpOverrides {}

@@ -37,8 +37,8 @@ mixin DesktopTrafficStats {
   bool resumeBaselinePending = false;
 
   HttpClient? _statsHttpClient;
-  _ClashTrafficFeed? _activeClashFeed;
-  final _liveClashFeeds = <_ClashTrafficFeed>{};
+  ClashTrafficFeed? _activeClashFeed;
+  final _liveClashFeeds = <ClashTrafficFeed>{};
 
   @protected
   HttpClient get statsHttp =>
@@ -162,7 +162,7 @@ mixin DesktopTrafficStats {
           .timeout(const Duration(seconds: 2));
       final resp = await req.close().timeout(const Duration(seconds: 2));
       if (resp.statusCode != 200) {
-        await resp.drain<void>();
+        await _drainBounded(resp, const Duration(seconds: 2));
         return null;
       }
       final body = await resp
@@ -197,7 +197,7 @@ mixin DesktopTrafficStats {
           feed.isClosed ||
           feed.port != port ||
           feed.secret != secret) {
-        feed = _ClashTrafficFeed(
+        feed = ClashTrafficFeed(
           port,
           secret,
           onDone: (self) {
@@ -257,24 +257,35 @@ mixin DesktopTrafficStats {
   }
 }
 
-typedef _ClashTrafficSample = ({int down, int up, int chars});
+Future<void> _drainBounded(HttpClientResponse resp, Duration timeout) async {
+  final sub = resp.listen(null, cancelOnError: true);
+  try {
+    await sub.asFuture<void>().timeout(timeout);
+  } on Object {
+    await sub.cancel().catchError((_) {});
+    rethrow;
+  }
+}
 
-class _ClashTrafficFeed {
-  _ClashTrafficFeed(this.port, this.secret, {required this.onDone});
+typedef ClashTrafficSample = ({int down, int up, int chars});
+
+@visibleForTesting
+class ClashTrafficFeed {
+  ClashTrafficFeed(this.port, this.secret, {required this.onDone});
 
   final int port;
   final String secret;
-  final void Function(_ClashTrafficFeed self) onDone;
+  final void Function(ClashTrafficFeed self) onDone;
 
   StreamSubscription<String>? _sub;
-  _ClashTrafficSample? _unread;
-  final _waiters = <Completer<_ClashTrafficSample?>>[];
+  ClashTrafficSample? _unread;
+  final _waiters = <Completer<ClashTrafficSample?>>[];
   bool _closed = false;
   Future<void>? _opening;
 
   bool get isClosed => _closed;
 
-  Future<_ClashTrafficSample?> next(
+  Future<ClashTrafficSample?> next(
     HttpClient Function() client,
     Duration bodyTimeout,
   ) async {
@@ -284,7 +295,7 @@ class _ClashTrafficFeed {
       _unread = null;
       return buffered;
     }
-    final waiter = Completer<_ClashTrafficSample?>();
+    final waiter = Completer<ClashTrafficSample?>();
     _waiters.add(waiter);
     _opening ??= _open(client);
     try {
@@ -305,11 +316,11 @@ class _ClashTrafficFeed {
       }
       final resp = await req.close().timeout(const Duration(seconds: 2));
       if (_closed) {
-        unawaited(resp.drain<void>().catchError((_) {}));
+        unawaited(resp.listen(null).cancel().catchError((_) {}));
         return;
       }
       if (resp.statusCode != 200) {
-        await resp.drain<void>();
+        await _drainBounded(resp, const Duration(seconds: 2));
         close();
         return;
       }

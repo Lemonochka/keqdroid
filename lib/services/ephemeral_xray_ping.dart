@@ -546,7 +546,7 @@ class EphemeralXrayPing {
 
       final coreLife = Stopwatch()..start();
       while (true) {
-        final speed = await _downloadProbeViaSocks(
+        final speed = await downloadProbeViaSocks(
           downloadUrl: downloadUrl,
           socksPort: socksPort,
           timeoutMs: timeoutMs,
@@ -573,28 +573,43 @@ class EphemeralXrayPing {
     }
   }
 
-  static Future<SpeedTestResult> _downloadProbeViaSocks({
+  static const maxSpeedProbeBytes = 256 * 1024 * 1024;
+
+  @visibleForTesting
+  static Future<SpeedTestResult> downloadProbeViaSocks({
     required String downloadUrl,
     required int socksPort,
     required int timeoutMs,
+    int maxBytes = maxSpeedProbeBytes,
+    HttpClient Function()? clientFactory,
+    bool enforceHttps = true,
   }) async {
-    final client = HttpClient();
+    final totalBudget = Duration(milliseconds: timeoutMs.clamp(250, 30000));
+    final wallClock = Stopwatch()..start();
+    Duration remaining() {
+      final left = totalBudget - wallClock.elapsed;
+      if (left <= Duration.zero) {
+        throw TimeoutException('Speed test timed out', totalBudget);
+      }
+      return left;
+    }
+
+    final client = (clientFactory ?? HttpClient.new)();
     try {
       // dart:io HttpClient умеет только PROXY и DIRECT, поэтому у ядра замера HTTP-инбаунд
       client.findProxy = (_) => 'PROXY 127.0.0.1:$socksPort';
       // сертификат проверяем: иначе MITM нарисует успешный замер мёртвому серверу
       client.connectionTimeout = Duration(
-        milliseconds: timeoutMs.clamp(1000, 8000),
+        milliseconds: totalBudget.inMilliseconds.clamp(250, 8000),
       );
 
-      final request = await client.getUrl(Uri.parse(_ensureHttps(downloadUrl)));
+      final url = enforceHttps ? _ensureHttps(downloadUrl) : downloadUrl;
+      final request = await client.getUrl(Uri.parse(url)).timeout(remaining());
       request.headers.set('User-Agent', 'KEQDIS/1.0');
-      final response = await request.close().timeout(
-        Duration(milliseconds: timeoutMs.clamp(2000, 30000)),
-      );
+      final response = await request.close().timeout(remaining());
 
       if (response.statusCode < 200 || response.statusCode >= 400) {
-        await response.drain<void>();
+        unawaited(response.listen(null).cancel().catchError((_) {}));
         return (
           success: false,
           kbps: null,
@@ -604,17 +619,25 @@ class EphemeralXrayPing {
 
       final sw = Stopwatch()..start();
       var bytes = 0;
-      await for (final chunk in response.timeout(
-        Duration(milliseconds: timeoutMs.clamp(2000, 30000)),
-      )) {
-        bytes += chunk.length;
+      final iter = StreamIterator<List<int>>(response);
+      try {
+        while (await iter.moveNext().timeout(remaining())) {
+          bytes += iter.current.length;
+          if (bytes >= maxBytes) break;
+          if (wallClock.elapsed >= totalBudget) {
+            throw TimeoutException('Speed test timed out', totalBudget);
+          }
+        }
+      } finally {
+        unawaited(iter.cancel().catchError((_) {}));
       }
       sw.stop();
 
-      final seconds = sw.elapsedMilliseconds / 1000.0;
-      if (bytes <= 0 || seconds <= 0) {
+      if (bytes <= 0) {
         return (success: false, kbps: null, error: 'No data received');
       }
+      final micros = sw.elapsedMicroseconds;
+      final seconds = (micros > 0 ? micros : 1) / 1000000.0;
       final kbps = (bytes * 8 / 1000.0 / seconds).round();
       return (success: true, kbps: kbps, error: '');
     } on TimeoutException {

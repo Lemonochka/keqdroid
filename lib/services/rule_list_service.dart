@@ -14,6 +14,8 @@ import '../models/app_settings.dart';
 import '../utils/local_vpn_proxy.dart';
 import '../utils/off_ui_isolate.dart';
 import '../utils/rule_lists.dart';
+import '../utils/socks5_credentials.dart';
+import 'prefs_recovery.dart';
 import 'subscription_service.dart';
 
 enum RuleListFailure {
@@ -90,21 +92,29 @@ class RuleListService {
     LocalProxyPortResolver? localProxyPort,
     AppSettings? Function()? settingsResolver,
     Future<Directory> Function()? root,
+    @visibleForTesting HttpClient Function()? httpClientFactory,
     @visibleForTesting this.allowPlainHttp = false,
     @visibleForTesting this.maxBytes = defaultMaxBytes,
+    @visibleForTesting this.downloadTimeout = defaultDownloadTimeout,
   }) : _localProxyPort = localProxyPort,
        _settingsResolver = settingsResolver,
-       _root = root ?? getApplicationSupportDirectory;
+       _root = root ?? getApplicationSupportDirectory,
+       _httpClientFactory = httpClientFactory ?? HttpClient.new;
 
   final LocalProxyPortResolver? _localProxyPort;
   final AppSettings? Function()? _settingsResolver;
   final Future<Directory> Function() _root;
+  final HttpClient Function() _httpClientFactory;
   final bool allowPlainHttp;
   final int maxBytes;
+  final Duration downloadTimeout;
+  final Map<String, Future<RuleListStatus>> _inFlight = {};
 
   static const defaultMaxBytes = 30 * 1024 * 1024;
+  static const defaultDownloadTimeout = Duration(seconds: 60);
 
   static const staleAfter = Duration(hours: 24);
+  static int _tmpCounter = 0;
 
   Future<Directory> _dir() async {
     final dir = Directory(p.join((await _root()).path, 'rule_lists'));
@@ -137,112 +147,189 @@ class RuleListService {
     return SubscriptionService.isSafeUrl(uri.toString());
   }
 
-  Future<RuleListStatus> refresh(String url) async {
+  Future<RuleListStatus> refresh(String url) {
+    final id = fileId(url);
+    final existing = _inFlight[id];
+    if (existing != null) return existing;
+    late final Future<RuleListStatus> future;
+    future = _refreshImpl(url).whenComplete(() {
+      if (identical(_inFlight[id], future)) {
+        _inFlight.remove(id);
+      }
+    });
+    return _inFlight[id] = future;
+  }
+
+  Future<RuleListStatus> _refreshImpl(String url) async {
     final previous = await status(url);
     final initialUri = Uri.tryParse(url.trim());
     if (!_isAllowedRuleListUri(initialUri)) {
       return _saveFailure(previous, RuleListFailure.insecure);
     }
 
-    final client = HttpClient()
-      ..connectionTimeout = const Duration(seconds: 15)
-      ..userAgent = 'keqdroid';
     final resolver = _localProxyPort;
-    if (!allowPlainHttp) {
-      SubscriptionService.configureHttpClientWithSafePinning(
-        client,
-        localProxyPort: resolver,
-        settingsResolver: _settingsResolver,
-      );
-    } else if (resolver != null) {
-      configureHttpClientForLocalVpnProxy(client, resolver);
-    }
-    var currentUri = initialUri!;
-    try {
-      late HttpClientResponse response;
-      const redirectCodes = {301, 302, 303, 307, 308};
-      for (var hop = 0; ; hop++) {
-        final request = await client
-            .getUrl(currentUri)
-            .timeout(const Duration(seconds: 20));
-        request.followRedirects = false;
-        response = await request.close().timeout(const Duration(seconds: 30));
-        if (!redirectCodes.contains(response.statusCode)) break;
-        final location = response.headers
-            .value(HttpHeaders.locationHeader)
-            ?.trim();
-        await SubscriptionService.discardResponseBody(response);
-        if (location == null || location.isEmpty || hop >= 8) {
+    final usesRealClient = !allowPlainHttp;
+    for (var authAttempt = 0; authAttempt < 2; authAttempt++) {
+      final sentGen = Socks5Credentials().generation;
+      final totalWatch = Stopwatch()..start();
+      Duration remainingTotal() {
+        final left = downloadTimeout - totalWatch.elapsed;
+        if (left <= Duration.zero) {
+          throw TimeoutException(
+            'Rule list download timed out',
+            downloadTimeout,
+          );
+        }
+        return left;
+      }
+
+      Duration stepBudget(Duration cap) {
+        final left = remainingTotal();
+        return left < cap ? left : cap;
+      }
+
+      HttpClient? client = _httpClientFactory()
+        ..connectionTimeout = const Duration(seconds: 15)
+        ..userAgent = 'keqdroid';
+      if (usesRealClient) {
+        SubscriptionService.configureHttpClientWithSafePinning(
+          client,
+          localProxyPort: resolver,
+          settingsResolver: _settingsResolver,
+        );
+      } else if (resolver != null) {
+        configureHttpClientForLocalVpnProxy(client, resolver);
+      }
+      var currentUri = initialUri!;
+      try {
+        late HttpClientResponse response;
+        const redirectCodes = {301, 302, 303, 307, 308};
+        for (var hop = 0; ; hop++) {
+          final request = await client
+              .getUrl(currentUri)
+              .timeout(stepBudget(const Duration(seconds: 20)));
+          request.followRedirects = false;
+          response = await request
+              .close()
+              .timeout(stepBudget(const Duration(seconds: 30)));
+          if (!redirectCodes.contains(response.statusCode)) break;
+          final location = response.headers
+              .value(HttpHeaders.locationHeader)
+              ?.trim();
+          await SubscriptionService.discardResponseBody(response);
+          if (location == null || location.isEmpty || hop >= 8) {
+            return _saveFailure(
+              previous,
+              RuleListFailure.http,
+              httpStatus: response.statusCode,
+            );
+          }
+          final nextUri = currentUri.resolve(location);
+          if (!_isAllowedRuleListUri(nextUri)) {
+            return _saveFailure(previous, RuleListFailure.insecure);
+          }
+          currentUri = nextUri;
+        }
+        final uri = currentUri;
+        if (response.statusCode == HttpStatus.proxyAuthenticationRequired &&
+            authAttempt == 0 &&
+            resolver?.call() != null &&
+            localProxyCredentialsSync != null) {
+          await SubscriptionService.discardResponseBody(response);
+          client.close(force: true);
+          client = null;
+          await localProxyCredentialsSync!();
+          if (Socks5Credentials().generation != sentGen) {
+            continue;
+          }
           return _saveFailure(
             previous,
             RuleListFailure.http,
             httpStatus: response.statusCode,
           );
         }
-        final nextUri = currentUri.resolve(location);
-        if (!_isAllowedRuleListUri(nextUri)) {
-          return _saveFailure(previous, RuleListFailure.insecure);
+        if (response.statusCode != HttpStatus.ok) {
+          await SubscriptionService.discardResponseBody(response);
+          return _saveFailure(
+            previous,
+            RuleListFailure.http,
+            httpStatus: response.statusCode,
+          );
         }
-        currentUri = nextUri;
-      }
-      final uri = currentUri;
-      if (response.statusCode != HttpStatus.ok) {
-        await SubscriptionService.discardResponseBody(response);
-        return _saveFailure(
-          previous,
-          RuleListFailure.http,
-          httpStatus: response.statusCode,
-        );
-      }
-      final declared = response.contentLength;
-      if (declared > maxBytes) {
-        return _saveFailure(previous, RuleListFailure.tooLarge);
-      }
-      final bytes = BytesBuilder(copy: false);
-      await for (final chunk in response.timeout(const Duration(seconds: 60))) {
-        bytes.add(chunk);
-        if (bytes.length > maxBytes) {
+        final declared = response.contentLength;
+        if (declared > maxBytes) {
+          unawaited(response.listen(null).cancel().catchError((_) {}));
           return _saveFailure(previous, RuleListFailure.tooLarge);
         }
+        final bytes = BytesBuilder(copy: false);
+        final iter = StreamIterator<List<int>>(response);
+        try {
+          while (await iter.moveNext().timeout(remainingTotal())) {
+            bytes.add(iter.current);
+            if (bytes.length > maxBytes) {
+              return _saveFailure(previous, RuleListFailure.tooLarge);
+            }
+            if (totalWatch.elapsed >= downloadTimeout) {
+              throw TimeoutException(
+                'Rule list download timed out',
+                downloadTimeout,
+              );
+            }
+          }
+        } finally {
+          unawaited(iter.cancel().catchError((_) {}));
+        }
+        final body = bytes.takeBytes();
+        final domains = await OffUiIsolate.run(
+          _parseSorted,
+          body,
+          debugName: 'parseRuleList',
+        );
+        if (domains.isEmpty) {
+          return _saveFailure(previous, RuleListFailure.empty);
+        }
+        final dir = await _dir();
+        final id = fileId(url);
+        await _writeAtomically(
+          File(p.join(dir.path, '$id.txt')),
+          domains.join('\n'),
+        );
+        final next = RuleListStatus(
+          url: url,
+          domains: domains.length,
+          updatedAt: DateTime.now(),
+        );
+        await _saveMeta(next);
+        AppLogger.instance.info(
+          'Rule list updated: ${uri.host} (${domains.length} domains)',
+        );
+        return next;
+      } on SubscriptionFetchException catch (e) {
+        AppLogger.instance.warn(
+          'Rule list blocked as insecure: ${currentUri.host}: $e',
+        );
+        return _saveFailure(previous, RuleListFailure.insecure);
+      } catch (e) {
+        if (authAttempt == 0 &&
+            isLocalProxyAuthRefusal(e) &&
+            resolver?.call() != null &&
+            localProxyCredentialsSync != null) {
+          client?.close(force: true);
+          client = null;
+          await localProxyCredentialsSync!();
+          if (Socks5Credentials().generation != sentGen) {
+            continue;
+          }
+        }
+        AppLogger.instance.warn(
+          'Rule list download failed: ${currentUri.host}: $e',
+        );
+        return _saveFailure(previous, RuleListFailure.network);
+      } finally {
+        client?.close(force: true);
       }
-      final body = bytes.takeBytes();
-      final domains = await OffUiIsolate.run(
-        _parseSorted,
-        body,
-        debugName: 'parseRuleList',
-      );
-      if (domains.isEmpty) {
-        return _saveFailure(previous, RuleListFailure.empty);
-      }
-      final dir = await _dir();
-      final id = fileId(url);
-      await _writeAtomically(
-        File(p.join(dir.path, '$id.txt')),
-        domains.join('\n'),
-      );
-      final next = RuleListStatus(
-        url: url,
-        domains: domains.length,
-        updatedAt: DateTime.now(),
-      );
-      await _saveMeta(next);
-      AppLogger.instance.info(
-        'Rule list updated: ${uri.host} (${domains.length} domains)',
-      );
-      return next;
-    } on SubscriptionFetchException catch (e) {
-      AppLogger.instance.warn(
-        'Rule list blocked as insecure: ${currentUri.host}: $e',
-      );
-      return _saveFailure(previous, RuleListFailure.insecure);
-    } catch (e) {
-      AppLogger.instance.warn(
-        'Rule list download failed: ${currentUri.host}: $e',
-      );
-      return _saveFailure(previous, RuleListFailure.network);
-    } finally {
-      client.close(force: true);
     }
+    return _saveFailure(previous, RuleListFailure.network);
   }
 
   Future<RuleListDomains> domainsFor(AppSettings settings) async {
@@ -330,9 +417,20 @@ class RuleListService {
 
   // через временный файл: ядро, запущенное посреди записи, получило бы обрезанный список
   static Future<void> _writeAtomically(File file, String content) async {
-    final tmp = File('${file.path}.tmp');
-    await tmp.writeAsString(content, flush: true);
-    await tmp.rename(file.path);
+    final suffix =
+        '.${DateTime.now().microsecondsSinceEpoch}.${++_tmpCounter}.tmp';
+    final tmp = File('${file.path}$suffix');
+    try {
+      await PrefsRecovery.writeAtomicBytes(
+        file,
+        utf8.encode(content),
+        tempSuffix: suffix,
+      );
+    } finally {
+      try {
+        if (await tmp.exists()) await tmp.delete();
+      } catch (_) {}
+    }
   }
 }
 

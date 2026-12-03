@@ -10,6 +10,7 @@ import '../platform/windows_cert_trust.dart';
 import '../utils/doh_lookup.dart';
 import '../utils/local_vpn_proxy.dart';
 import '../utils/off_ui_isolate.dart';
+import '../utils/socks5_credentials.dart';
 import 'package:flutter/foundation.dart' show visibleForTesting;
 import 'package:flutter/services.dart';
 import 'package:package_info_plus/package_info_plus.dart';
@@ -687,6 +688,7 @@ class SubscriptionService {
     if (a0 == 172 && a1 >= 16 && a1 <= 31) return true; // 172.16/12
     if (a0 == 192 && a1 == 168) return true; // 192.168/16
     if (a0 == 100 && a1 >= 64 && a1 <= 127) return true; // CGNAT 100.64/10
+    if (a0 >= 224) return true; // 224/4 multicast и 240/4 reserved
     return false;
   }
 
@@ -1023,7 +1025,7 @@ class SubscriptionService {
       // только если сервер ответил: молчащий хост другой клиент не оживит, а каждый кандидат ждёт 15 с
       if (e.response != null) {
         try {
-          final parsedViaHttpClient = await _tryFetchWithHttpClientFallback(
+          final parsedViaHttpClient = await tryFetchWithHttpClientFallback(
             url,
             hwid: hwid,
             hwidHeaders: hwidHeaders,
@@ -1183,11 +1185,13 @@ class SubscriptionService {
     );
   }
 
-  Future<SubscriptionFetchResult?> _tryFetchWithHttpClientFallback(
+  @visibleForTesting
+  Future<SubscriptionFetchResult?> tryFetchWithHttpClientFallback(
     String url, {
     required String? hwid,
     Map<String, String>? hwidHeaders,
     String? pinnedUserAgent,
+    Duration requestTimeout = const Duration(seconds: 20),
   }) async {
     final effectiveHwidHeaders =
         hwidHeaders ??
@@ -1196,170 +1200,207 @@ class SubscriptionService {
             : await _buildRemnawaveHeaders(hwid));
     final candidates = _fallbackUrlCandidates(url, hwid);
     FormatException? lastFormatError;
+    candidateLoop:
     for (final candidate in candidates) {
-      HttpClient? client;
-      try {
-        client = _httpClientFactory()
-          ..connectionTimeout = const Duration(seconds: 15);
-        // свой клиент мимо dio, прокси и привязка проверенного IP ему отдельно
-        final resolveProxy = _localProxyPort;
-        if (_usesRealNetwork) {
-          configureHttpClientWithSafePinning(
-            client,
-            localProxyPort: resolveProxy,
-            settingsResolver: () => _storage.cachedSettings,
+      for (var authAttempt = 0; authAttempt < 2; authAttempt++) {
+        HttpClient? client;
+        final sentGen = Socks5Credentials().generation;
+        try {
+          client = _httpClientFactory()
+            ..connectionTimeout = const Duration(seconds: 15);
+          // свой клиент мимо dio, прокси и привязка проверенного IP ему отдельно
+          final resolveProxy = _localProxyPort;
+          if (_usesRealNetwork) {
+            configureHttpClientWithSafePinning(
+              client,
+              localProxyPort: resolveProxy,
+              settingsResolver: () => _storage.cachedSettings,
+            );
+          } else if (resolveProxy != null) {
+            configureHttpClientForLocalVpnProxy(client, resolveProxy);
+          }
+          var currentUri = Uri.parse(candidate);
+          late HttpClientResponse resp;
+          var abortedRedirect = false;
+          for (var hop = 0; ; hop++) {
+            await _ensureSafeHop(currentUri.toString());
+            final req = await client.getUrl(currentUri).timeout(requestTimeout);
+            req.headers.set(
+              HttpHeaders.userAgentHeader,
+              pinnedUserAgent ?? browserUserAgent,
+            );
+            req.headers.set(HttpHeaders.acceptHeader, '*/*');
+            req.headers.set(
+              HttpHeaders.acceptLanguageHeader,
+              'en-US,en;q=0.9',
+            );
+            req.headers.set('Cache-Control', 'no-cache');
+            req.headers.set('Pragma', 'no-cache');
+            req.headers.set('Upgrade-Insecure-Requests', '1');
+            effectiveHwidHeaders.forEach(req.headers.set);
+            req.followRedirects = false;
+
+            resp = await req.close().timeout(const Duration(seconds: 30));
+            if (!_redirectCodes.contains(resp.statusCode)) break;
+            final location = resp.headers
+                .value(HttpHeaders.locationHeader)
+                ?.trim();
+            await discardResponseBody(resp);
+            if (location == null || location.isEmpty || hop >= 8) {
+              abortedRedirect = true;
+              break;
+            }
+            currentUri = currentUri.resolve(location);
+            await _ensureSafeHop(currentUri.toString());
+          }
+          if (abortedRedirect) continue candidateLoop;
+          if (resp.statusCode == HttpStatus.proxyAuthenticationRequired &&
+              authAttempt == 0 &&
+              resolveProxy?.call() != null &&
+              localProxyCredentialsSync != null) {
+            await discardResponseBody(resp);
+            client.close(force: true);
+            client = null;
+            await localProxyCredentialsSync!();
+            if (Socks5Credentials().generation != sentGen) {
+              continue;
+            }
+            continue candidateLoop;
+          }
+          final responseHeaders = <String, List<String>>{};
+          resp.headers.forEach((k, v) {
+            responseHeaders[k] = v;
+          });
+          final dioLikeHeaders = Headers.fromMap(responseHeaders);
+          _throwIfRemnawaveHwidHeadersIndicateError(
+            dioLikeHeaders,
+            url: candidate,
           );
-        } else if (resolveProxy != null) {
-          configureHttpClientForLocalVpnProxy(client, resolveProxy);
-        }
-        var currentUri = Uri.parse(candidate);
-        late HttpClientResponse resp;
-        var abortedRedirect = false;
-        for (var hop = 0; ; hop++) {
-          await _ensureSafeHop(currentUri.toString());
-          final req = await client.getUrl(currentUri);
-          req.headers.set(
-            HttpHeaders.userAgentHeader,
-            pinnedUserAgent ?? browserUserAgent,
+          final bytes = await _readBodyBytes(resp, url: candidate);
+          final body = await _decodeHttpBody(
+            bytes,
+            dioLikeHeaders,
+            url: candidate,
           );
-          req.headers.set(HttpHeaders.acceptHeader, '*/*');
-          req.headers.set(HttpHeaders.acceptLanguageHeader, 'en-US,en;q=0.9');
-          req.headers.set('Cache-Control', 'no-cache');
-          req.headers.set('Pragma', 'no-cache');
-          req.headers.set('Upgrade-Insecure-Requests', '1');
-          effectiveHwidHeaders.forEach(req.headers.set);
-          req.followRedirects = false;
+          if (body.trim().isEmpty) continue candidateLoop;
+          final contentType =
+              (resp.headers.contentType?.mimeType ??
+                      dioLikeHeaders.value('content-type') ??
+                      '')
+                  .toLowerCase();
+          final looksLikeHtml =
+              contentType.contains('text/html') ||
+              body.trimLeft().startsWith('<!doctype html') ||
+              body.trimLeft().startsWith('<html');
+          // без содержимого: в теле ключи серверов, а лог пересылают при жалобах
+          AppLogger.instance.debug(
+            'HttpClient fallback candidate response: $candidate '
+            '(status=${resp.statusCode}, type=$contentType, len=${body.length}, html=$looksLikeHtml)',
+          );
 
-          resp = await req.close().timeout(const Duration(seconds: 30));
-          if (!_redirectCodes.contains(resp.statusCode)) break;
-          final location = resp.headers
-              .value(HttpHeaders.locationHeader)
-              ?.trim();
-          await discardResponseBody(resp);
-          if (location == null || location.isEmpty || hop >= 8) {
-            abortedRedirect = true;
-            break;
+          final hwidError = _detectHwidGateMessage(body);
+          if (hwidError != null) {
+            lastFormatError = FormatException(hwidError);
+            continue candidateLoop;
           }
-          currentUri = currentUri.resolve(location);
-          await _ensureSafeHop(currentUri.toString());
-        }
-        if (abortedRedirect) continue;
-        final responseHeaders = <String, List<String>>{};
-        resp.headers.forEach((k, v) {
-          responseHeaders[k] = v;
-        });
-        final dioLikeHeaders = Headers.fromMap(responseHeaders);
-        _throwIfRemnawaveHwidHeadersIndicateError(
-          dioLikeHeaders,
-          url: candidate,
-        );
-        final bytes = await _readBodyBytes(resp, url: candidate);
-        final body = await _decodeHttpBody(
-          bytes,
-          dioLikeHeaders,
-          url: candidate,
-        );
-        if (body.trim().isEmpty) continue;
-        final contentType =
-            (resp.headers.contentType?.mimeType ??
-                    dioLikeHeaders.value('content-type') ??
-                    '')
-                .toLowerCase();
-        final looksLikeHtml =
-            contentType.contains('text/html') ||
-            body.trimLeft().startsWith('<!doctype html') ||
-            body.trimLeft().startsWith('<html');
-        // без содержимого: в теле ключи серверов, а лог пересылают при жалобах
-        AppLogger.instance.debug(
-          'HttpClient fallback candidate response: $candidate '
-          '(status=${resp.statusCode}, type=$contentType, len=${body.length}, html=$looksLikeHtml)',
-        );
 
-        final hwidError = _detectHwidGateMessage(body);
-        if (hwidError != null) {
-          lastFormatError = FormatException(hwidError);
-          continue;
-        }
-
-        final headerMeta = _parseUserInfoHeader(dioLikeHeaders);
-        final needMeta =
-            headerMeta.usedBytes == null ||
-            headerMeta.totalBytes == null ||
-            headerMeta.expiresAt == null;
-        final headerProfile = _parseProfileHeaders(dioLikeHeaders);
-        _ParsedSubscriptionPayload? payload;
-        if (looksLikeHtml) {
-          var htmlConfigs =
-              SubscriptionBodyParser.extractConfigsFromHtml(body) ?? const [];
-          if (htmlConfigs.isEmpty) {
-            htmlConfigs = await _crawlHtmlForSubscriptionConfigs(
-              html: body,
-              pageUrl: candidate,
-            );
-          }
-          if (htmlConfigs.isNotEmpty) {
-            payload = await _enrichHtmlPayloadOffThread(
-              body,
-              configs: htmlConfigs,
-              headerProfile: headerProfile,
-              needMeta: needMeta,
-            );
-          }
-        } else {
-          try {
-            payload = await _parsePayloadOffThread(
-              body,
-              headerProfile: headerProfile,
-              needMeta: needMeta,
-              includeSkippedSummary: false,
-            );
-          } on FormatException {
-            final htmlConfigs =
+          final headerMeta = _parseUserInfoHeader(dioLikeHeaders);
+          final needMeta =
+              headerMeta.usedBytes == null ||
+              headerMeta.totalBytes == null ||
+              headerMeta.expiresAt == null;
+          final headerProfile = _parseProfileHeaders(dioLikeHeaders);
+          _ParsedSubscriptionPayload? payload;
+          if (looksLikeHtml) {
+            var htmlConfigs =
                 SubscriptionBodyParser.extractConfigsFromHtml(body) ?? const [];
-            if (htmlConfigs.isEmpty) rethrow;
-            payload = await _enrichHtmlPayloadOffThread(
-              body,
-              configs: htmlConfigs,
-              headerProfile: headerProfile,
-              needMeta: needMeta,
+            if (htmlConfigs.isEmpty) {
+              htmlConfigs = await _crawlHtmlForSubscriptionConfigs(
+                html: body,
+                pageUrl: candidate,
+              );
+            }
+            if (htmlConfigs.isNotEmpty) {
+              payload = await _enrichHtmlPayloadOffThread(
+                body,
+                configs: htmlConfigs,
+                headerProfile: headerProfile,
+                needMeta: needMeta,
+              );
+            }
+          } else {
+            try {
+              payload = await _parsePayloadOffThread(
+                body,
+                headerProfile: headerProfile,
+                needMeta: needMeta,
+                includeSkippedSummary: false,
+              );
+            } on FormatException {
+              final htmlConfigs =
+                  SubscriptionBodyParser.extractConfigsFromHtml(body) ??
+                  const [];
+              if (htmlConfigs.isEmpty) rethrow;
+              payload = await _enrichHtmlPayloadOffThread(
+                body,
+                configs: htmlConfigs,
+                headerProfile: headerProfile,
+                needMeta: needMeta,
+              );
+            }
+          }
+          if (payload == null || payload.configs.isEmpty) {
+            continue candidateLoop;
+          }
+          if (payload.templateError != null) {
+            AppLogger.instance.warn(
+              'Clash template not parsed: ${payload.templateError}',
             );
           }
-        }
-        if (payload == null || payload.configs.isEmpty) continue;
-        if (payload.templateError != null) {
-          AppLogger.instance.warn(
-            'Clash template not parsed: ${payload.templateError}',
+          final bodyMeta = payload.meta;
+          return SubscriptionFetchResult(
+            configs: payload.configs,
+            usedBytes: headerMeta.usedBytes ?? bodyMeta?.usedBytes,
+            totalBytes: headerMeta.totalBytes ?? bodyMeta?.totalBytes,
+            expiresAt: headerMeta.expiresAt ?? bodyMeta?.expiresAt,
+            usedUserAgent: null,
+            profile: payload.profile,
+            routing:
+                payload.bodyRouting ??
+                providerRoutingFromHeaders(
+                  (name) => dioLikeHeaders.value(name),
+                ),
+            clashTemplate: payload.clashTemplate,
           );
+        } on _ResponseTooLargeException {
+          rethrow;
+        } on _UnsafeUrlException {
+          rethrow;
+        } on Object catch (e, st) {
+          if (authAttempt == 0 &&
+              isLocalProxyAuthRefusal(e) &&
+              _localProxyPort?.call() != null &&
+              localProxyCredentialsSync != null) {
+            client?.close(force: true);
+            client = null;
+            await localProxyCredentialsSync!();
+            if (Socks5Credentials().generation != sentGen) {
+              continue;
+            }
+          }
+          if (e is FormatException) {
+            lastFormatError = e;
+            continue candidateLoop;
+          }
+          AppLogger.instance.debug(
+            'HttpClient fallback candidate failed: $candidate',
+            error: e,
+            stackTrace: st,
+          );
+          continue candidateLoop;
+        } finally {
+          client?.close(force: true);
         }
-        final bodyMeta = payload.meta;
-        return SubscriptionFetchResult(
-          configs: payload.configs,
-          usedBytes: headerMeta.usedBytes ?? bodyMeta?.usedBytes,
-          totalBytes: headerMeta.totalBytes ?? bodyMeta?.totalBytes,
-          expiresAt: headerMeta.expiresAt ?? bodyMeta?.expiresAt,
-          usedUserAgent: null,
-          profile: payload.profile,
-          routing:
-              payload.bodyRouting ??
-              providerRoutingFromHeaders((name) => dioLikeHeaders.value(name)),
-          clashTemplate: payload.clashTemplate,
-        );
-      } on _ResponseTooLargeException {
-        rethrow;
-      } on _UnsafeUrlException {
-        rethrow;
-      } on Object catch (e, st) {
-        if (e is FormatException) {
-          lastFormatError = e;
-          continue;
-        }
-        AppLogger.instance.debug(
-          'HttpClient fallback candidate failed: $candidate',
-          error: e,
-          stackTrace: st,
-        );
-      } finally {
-        client?.close(force: true);
       }
     }
     if (lastFormatError != null) {

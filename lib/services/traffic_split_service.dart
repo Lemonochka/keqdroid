@@ -69,7 +69,7 @@ class TrafficSplitSource {
       }
       final resp = await req.close().timeout(const Duration(seconds: 2));
       if (resp.statusCode != 200) {
-        await resp.drain<void>();
+        await resp.drain<void>().timeout(const Duration(seconds: 2));
         return null;
       }
       final body = await resp

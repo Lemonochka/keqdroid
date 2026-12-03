@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
+import 'package:flutter/foundation.dart' show visibleForTesting;
 import 'package:path_provider/path_provider.dart';
 import 'package:shared_preferences_platform_interface/shared_preferences_platform_interface.dart';
 import 'package:shared_preferences_platform_interface/types.dart';
@@ -82,7 +83,13 @@ class WindowsPrefsStore extends SharedPreferencesStorePlatform {
     if (store is WindowsPrefsStore) await store.flush();
   }
 
+  @visibleForTesting
+  bool get hasPendingWrite => _dirty;
+
   Future<void> flush() async {
+    if (_dirty && _loading == null) {
+      _writing ??= _drain();
+    }
     while (_loading != null ||
         _writing != null ||
         _backupWriteInFlight ||
@@ -321,6 +328,10 @@ class WindowsPrefsStore extends SharedPreferencesStorePlatform {
             final retry = await _readFileWithRetry(file);
             if (retry.kind == _LoadKind.locked) {
               _lastOk = false;
+              if (!_dirty) {
+                _dirty = true;
+                break;
+              }
               continue;
             }
             if (retry.kind == _LoadKind.usable) {
@@ -397,6 +408,10 @@ class WindowsPrefsStore extends SharedPreferencesStorePlatform {
           _lastOk = true;
         } catch (_) {
           _lastOk = false;
+          if (!_dirty) {
+            _dirty = true;
+            break;
+          }
         }
       }
     } finally {
@@ -443,7 +458,11 @@ class WindowsPrefsStore extends SharedPreferencesStorePlatform {
   Future<Map<String, Object>> getAllWithParameters(
     GetAllParameters parameters,
   ) async {
-    final all = Map<String, Object>.from(await _read());
+    final cache = await _read();
+    if (_dirty && _loading == null) {
+      await (_writing ??= _drain());
+    }
+    final all = Map<String, Object>.from(cache);
     all.removeWhere((key, _) => !_matches(key, parameters.filter));
     return all;
   }

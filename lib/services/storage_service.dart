@@ -173,7 +173,10 @@ class StorageService {
               debugName: 'encodeServers',
             )
           : _encodeServersSync(snapshot);
-      await _prefs.setString(_kServers, raw);
+      final ok = await _prefs.setString(_kServers, raw);
+      if (!ok) {
+        AppLogger.instance.warn('StorageService: servers write not persisted');
+      }
       _serversCacheRaw = _prefs.getString(_kServers) ?? raw;
       _serversCache = snapshot;
     } catch (e) {
@@ -367,7 +370,12 @@ class StorageService {
     try {
       final snapshot = List<Subscription>.unmodifiable(subs);
       final raw = jsonEncode([for (final s in snapshot) s.toJson()]);
-      await _prefs.setString(_kSubscriptions, raw);
+      final ok = await _prefs.setString(_kSubscriptions, raw);
+      if (!ok) {
+        AppLogger.instance.warn(
+          'StorageService: subscriptions write not persisted',
+        );
+      }
       _subscriptionsCacheRaw = _prefs.getString(_kSubscriptions) ?? raw;
       _subscriptionsCache = snapshot;
     } catch (e) {
@@ -450,8 +458,12 @@ class StorageService {
     });
   }
 
-  Future<void> saveRoutes(List<TrafficRoute> routes) =>
-      _serial(() => _prefs.setString(_kRoutes, _encodeRoutes(routes)));
+  Future<void> saveRoutes(List<TrafficRoute> routes) => _serial(() async {
+    final ok = await _prefs.setString(_kRoutes, _encodeRoutes(routes));
+    if (!ok) {
+      AppLogger.instance.warn('StorageService: routes write not persisted');
+    }
+  });
 
   Future<List<RoutingProfile>> getRoutingProfiles() async {
     final raw = _prefs.getString(_kRoutingProfiles);
@@ -467,12 +479,18 @@ class StorageService {
     }
   }
 
-  Future<void> saveRoutingProfiles(List<RoutingProfile> profiles) => _serial(
-    () => _prefs.setString(
-      _kRoutingProfiles,
-      jsonEncode([for (final p in profiles) p.toJson()]),
-    ),
-  );
+  Future<void> saveRoutingProfiles(List<RoutingProfile> profiles) =>
+      _serial(() async {
+        final ok = await _prefs.setString(
+          _kRoutingProfiles,
+          jsonEncode([for (final p in profiles) p.toJson()]),
+        );
+        if (!ok) {
+          AppLogger.instance.warn(
+            'StorageService: routing profiles write not persisted',
+          );
+        }
+      });
 
   bool get routesHintPending => _prefs.getBool(_kRoutesHint) ?? false;
 
@@ -558,7 +576,10 @@ class StorageService {
   }
 
   Future<void> saveSettings(AppSettings settings) => _serial(() async {
-    await _prefs.setString(_kSettings, settings.toJsonString());
+    final ok = await _prefs.setString(_kSettings, settings.toJsonString());
+    if (!ok) {
+      AppLogger.instance.warn('StorageService: settings write not persisted');
+    }
     _settingsCache = settings;
   });
 
