@@ -366,6 +366,48 @@ rules:
       },
     );
 
+    test('группа на proxy-providers сохраняет default-selected из шаблона', () {
+      const withProviderDef = '''
+proxies:
+  - {name: FI, type: vless, server: 198.51.100.1, port: 443, uuid: 00000000-0000-4000-8000-000000000001}
+proxy-providers:
+  pool:
+    type: http
+    url: https://example.com/pool.yaml
+proxy-groups:
+  - name: Основной
+    type: select
+    proxies: [FI]
+  - name: Стриминг
+    type: select
+    use: [pool]
+    proxies: [DIRECT]
+    default-selected: Provider-US
+rules:
+  - MATCH,Основной
+''';
+      final template = ClashTemplate.fromBody(withProviderDef)!;
+      final group = template.groups.singleWhere((g) => g.name == 'Стриминг');
+      expect(group.fromProviders, isTrue);
+      expect(group.defaultSelected, 'Provider-US');
+      expect(template.currentOf(group, const {}), 'Provider-US');
+      expect(
+        template.currentOf(group, const {'Стриминг': 'Provider-DE'}),
+        'Provider-DE',
+      );
+      final switched =
+          (jsonDecode(
+                    template.sessionConfig(
+                      node: 'FI',
+                      choices: const {'Стриминг': 'Provider-DE'},
+                    ),
+                  )
+                  as Map)
+              .cast<String, dynamic>();
+      expect(_group(switched, 'Стриминг')['proxies'], ['DIRECT']);
+      expect(_group(switched, 'Стриминг')['default-selected'], 'Provider-DE');
+    });
+
     test(
       'главная с автовыбором становится select: всё остальное идёт через выбранный сервер',
       () {

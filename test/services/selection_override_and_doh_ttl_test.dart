@@ -544,6 +544,24 @@ rules:
           ),
         );
         expect(blockedByHosts, isTrue);
+
+        // RFC 1035: ответ без секции вопросов (QDCOUNT=0) или от чужого qname отклоняется
+        final noQuestion = BytesBuilder()
+          ..add(const [0, 0, 0x81, 0x80, 0, 0, 0, 1, 0, 0, 0, 0])
+          ..add(const [4, 101, 118, 105, 108, 0, 0, 1, 0, 1, 0, 0, 0, 60, 0, 4])
+          ..add(const [203, 0, 113, 99]);
+        expect(DohLookup.decodeAddresses(noQuestion.takeBytes()), isEmpty);
+
+        currentWireResponse = _dnsResponse(
+          host: 'other.vpn.example',
+          answers: [
+            (type: 1, ttl: 60, rdata: [203, 0, 113, 77]),
+          ],
+        );
+        expect(
+          await DohLookup.resolveServerAddress('expected.vpn.example'),
+          isNull,
+        );
       },
     );
   });

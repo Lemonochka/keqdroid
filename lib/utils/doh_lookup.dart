@@ -590,10 +590,28 @@ class DohLookup {
 
   static bool _isUsableDnsResponse(Uint8List b, {bool allowNxdomain = false}) {
     if (b.length < 12) return false;
-    // RFC 8484 / RFC 1035: QR=1 (ответ) и TC=0 (по HTTPS усечённый пакет битый)
+    // RFC 8484 / RFC 1035: QR=1 (ответ), TC=0 (по HTTPS усечённый пакет битый) и хотя бы один вопрос
     if ((b[2] & 0x80) == 0 || (b[2] & 0x02) != 0) return false;
+    if (((b[4] << 8) | b[5]) < 1) return false;
     final rcode = b[3] & 0x0f;
     return rcode == 0 || (allowNxdomain && rcode == 3);
+  }
+
+  static bool _responseMatchesQuery(Uint8List query, Uint8List resp) {
+    if (query.length < 16 || resp.length < 16) return false;
+    if (((resp[4] << 8) | resp[5]) != 1) return false;
+    final q1 = _readName(query, 12);
+    final q2 = _readName(resp, 12);
+    if (q1 == null || q2 == null || q1.name.isEmpty || q1.name != q2.name) {
+      return false;
+    }
+    if (q1.nextOffset + 4 > query.length || q2.nextOffset + 4 > resp.length) {
+      return false;
+    }
+    for (var i = 0; i < 4; i++) {
+      if (query[q1.nextOffset + i] != resp[q2.nextOffset + i]) return false;
+    }
+    return true;
   }
 
   static Future<Uint8List?> _postWireToFirstReachable(
@@ -619,7 +637,8 @@ class DohLookup {
       }
       final respBytes = res.bytes;
       if (respBytes != null &&
-          _isUsableDnsResponse(respBytes, allowNxdomain: allowNxdomain)) {
+          _isUsableDnsResponse(respBytes, allowNxdomain: allowNxdomain) &&
+          _responseMatchesQuery(wire, respBytes)) {
         return respBytes;
       }
     }
@@ -781,6 +800,7 @@ class DohLookup {
       if (qname.name.isNotEmpty) allowedOwners.add(qname.name);
       offset = qname.nextOffset + 4;
     }
+    if (allowedOwners.isEmpty) return const [];
 
     final parsedAnswers =
         <
@@ -864,7 +884,7 @@ class DohLookup {
     int? minAAAATtl;
     final matched = <({InternetAddress addr, int type, int ttlSeconds})>[];
     for (final ans in parsedAnswers) {
-      if (allowedOwners.isNotEmpty && !allowedOwners.contains(ans.owner)) {
+      if (!allowedOwners.contains(ans.owner)) {
         continue;
       }
       if (ans.type == 5) {

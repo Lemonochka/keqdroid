@@ -174,7 +174,12 @@ class ClashTemplate {
           name: name,
           members: members,
           fromProviders: fromProviders,
-          defaultSelected: def != null && members.contains(def) ? def : null,
+          defaultSelected:
+              def != null &&
+                  def.isNotEmpty &&
+                  (members.contains(def) || fromProviders)
+              ? def
+              : null,
         ),
       );
     }
@@ -184,16 +189,20 @@ class ClashTemplate {
     final mainMembers = _members(mainGroup, allProxies);
     if (mainMembers.any((m) => m != main && byName.containsKey(m))) {
       final mainDef = mainGroup['default-selected']?.toString();
+      final mainFromProviders =
+          _isSet(mainGroup['use']) ||
+          _isSet(mainGroup['include-all']) ||
+          _isSet(mainGroup['include-all-providers']);
       groups.insert(
         0,
         ClashTemplateGroup(
           name: main,
           members: mainMembers,
-          fromProviders:
-              _isSet(mainGroup['use']) ||
-              _isSet(mainGroup['include-all']) ||
-              _isSet(mainGroup['include-all-providers']),
-          defaultSelected: mainDef != null && mainMembers.contains(mainDef)
+          fromProviders: mainFromProviders,
+          defaultSelected:
+              mainDef != null &&
+                  mainDef.isNotEmpty &&
+                  (mainMembers.contains(mainDef) || mainFromProviders)
               ? mainDef
               : null,
         ),
@@ -407,9 +416,18 @@ class ClashTemplate {
         if (p is Map) p['name']?.toString() ?? '',
       for (final g in groups) g['name']?.toString() ?? '',
     };
-    // узел из proxy-providers ядро по имени из списка не найдёт и откажет всему конфигу
+    // в proxies узел из proxy-providers роняет parser.go, а default-selected mihomo ищет уже вместе с провайдерами
     void prefer(Map<String, dynamic> g, String member) {
-      if (!known.contains(member)) return;
+      if (!known.contains(member)) {
+        final fromProviders =
+            _isSet(g['use']) ||
+            _isSet(g['include-all']) ||
+            _isSet(g['include-all-providers']);
+        if (fromProviders && member.isNotEmpty) {
+          g['default-selected'] = member;
+        }
+        return;
+      }
       final rest = [
         for (final m
             in (g['proxies'] is List ? g['proxies'] as List : const []))
