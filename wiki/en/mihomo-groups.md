@@ -31,7 +31,7 @@ A subscription with a template gets a “Servers | Groups” switch next to the 
 
 If the main group also contains other groups, such as a shared pool or trial servers, it is shown first on the “Groups” tab, labeled “Everything not sent to other groups goes here”. The group selected in it carries all remaining traffic until you tap a server in the list again.
 
-**Selectable groups** are shown as rows on the “Groups” tab. Tap a row to open a list: servers, “Direct”, “Block” and other groups. Your choice only changes the path for the sites the template's rules send to that group. If no rule leads to the group and it's only chosen inside another group, it's labeled “Works when chosen in …”.
+**Selectable groups** are shown as rows on the “Groups” tab. Until you change it, each group starts on the template's `default-selected` entry, or the first entry in its list if none is set. Tap a row to open a list: servers, “Direct”, “Block” and other groups. Your choice only changes the path for the sites the template's rules send to that group. If no rule leads to the group and it's only chosen inside another group, it's labeled “Works when chosen in …”.
 
 **Groups that pick a server by themselves** (by ping, by availability or by load balancing) don't get rows of their own. In other groups' lists such an item is labeled “picks by itself”, and while connected, something like “now Germany”.
 

@@ -1,6 +1,6 @@
 # Server checks
 
-The check method is chosen in settings: “Server ping” → “Ping method”. The methods measure different things, so their results can't be compared with each other.
+The check method is chosen in “Advanced” → “Server ping” → “Ping method”. The methods measure different things, so their results can't be compared with each other.
 
 <PingWhat />
 
@@ -17,9 +17,9 @@ Anything worse is shown in red.
 
 **HTTP ping** checks the whole server: the app connects to it the same way as for a real connection and opens the test site through it. The result includes the path to the server, from the server to the site and back, so it's several times higher than the TCP ping, and that's normal.
 
-By default the request is sent twice and the second one counts, already without handshakes with the server. If you turn off “Measure on a warm connection”, the single request with all the handshakes counts, like opening a site for the first time.
+By default two requests are sent over the same connection so the second one skips the handshakes with the server, and the faster of the two counts. If you turn off “Measure on a warm connection”, a single request with all the handshakes counts, like opening a site for the first time. If the first attempt drops, stalls, or gets a temporary error (`408`, `429`, `5xx`) while time remains in the timeout, the app retries on a fresh connection within the remaining time.
 
-The test site is chosen in “HTTP test URL”: Google (the default), Cloudflare, Microsoft or your own address.
+The test site is chosen in “HTTP test URL”: Google (the default), Cloudflare, Microsoft or your own address. Redirects are not followed: `/generate_204` URLs accept only HTTP `204` (`200` and `3xx` captive-portal responses fail), and the built-in Cloudflare and Microsoft URLs accept only `2xx`.
 
 **Speed test** downloads 2 MB from Cloudflare servers through the server.
 
@@ -27,7 +27,7 @@ The test site is chosen in “HTTP test URL”: Google (the default), Cloudflare
 
 - **In VPN mode**, while connected, TCP and ICMP are replaced by HTTP ping: through an active tunnel they would show the same 2–4 ms for every server.
 - **Chains** use HTTP ping in place of TCP and ICMP to check every hop. The speed test is still available.
-- **Hysteria 2 and TUIC** get their UDP port checked instead of TCP. Hysteria 2 with obfuscation doesn't answer this check, so it always uses HTTP ping.
+- **Hysteria 2 and TUIC** get their UDP port checked instead of TCP. Hysteria 2 with obfuscation doesn't answer this check, so it uses HTTP ping in place of TCP and ICMP.
 - **AmneziaWG** uses ICMP instead of TCP ping: it doesn't answer TCP or UDP checks.
 
 ## Ping and Auto

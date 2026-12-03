@@ -79,7 +79,7 @@ Her sürümde tüm dosyaların karma değerlerini içeren `SHA256SUMS` ve imzas�
 | Xray yapılandırması | JSON dosyası, yapıştırma veya abonelik | Xray |
 | Clash veya mihomo yapılandırması | YAML dosyası, yapıştırma veya abonelik | mihomo |
 
-Her iki çekirdeğin de desteklediği sunucular için çekirdek Settings → About altından seçilir; varsayılan Xray'dir. Yalnızca bir çekirdekte bulunan bir aktarım türünü kullanan sunucu o çekirdekte çalışır.
+Her iki çekirdeğin de desteklediği sunucular için çekirdek Settings → Advanced → Core settings altından seçilir; varsayılan Xray'dir. Yalnızca bir çekirdekte bulunan bir aktarım türünü kullanan sunucu o çekirdekte çalışır.
 
 Clash ve sing-box yapılandırmaları tek tek sunucular olarak içe aktarılır. Proxy grupları içeren bir mihomo şablonu sağlayan abonelikler bu grupları korur ve mihomo üzerinde çalışır.
 

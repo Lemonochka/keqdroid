@@ -66,7 +66,11 @@ A CDN hands out the node closest to whoever asks. If you resolve a “Direct” 
 
 ## The address of your server
 
-If your server is set by name, the core always resolves its address directly: there's no tunnel yet at that point.
+If your server is set by name, the app resolves its address before starting the connection: it checks your `hosts` entries from settings first, then queries IP-based DoH (from your DNS settings, or Cloudflare and Google at `1.1.1.1` and `8.8.8.8`), and falls back to system DNS only if DoH is unreachable or `localhost` is configured.
+
+Before the tunnel is up, this query goes out directly. Once the VPN is connected, server addresses for HTTP ping, speed tests, and Auto checks are resolved over DoH inside the active tunnel and never bypass the VPN. When switching servers in place on mihomo, the DoH lookup also tries the active tunnel first and falls back to direct DoH only if the previous server can no longer carry traffic.
+
+A DoH answer is cached in memory for the minimum TTL across the response records (including any CNAME chain), capped at 60 seconds. Answers with a TTL of `0` are not cached.
 
 ## Custom DNS servers
 

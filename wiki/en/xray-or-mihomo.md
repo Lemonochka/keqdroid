@@ -12,9 +12,10 @@ A core silently skips settings it doesn't know and doesn't report an error. For 
 | `tuic://`, `anytls://`, `ssr://`, `mierus://` | mihomo |
 | Shadowsocks with a plugin or UDP-over-TCP | mihomo |
 | VLESS and VMess on the HTTP/2 transport | mihomo, Xray no longer supports it |
+| plaintext VLESS or Trojan to a public address, unencrypted VMess (`none`, `zero`) | mihomo, Xray refuses such connections |
 | mKCP | Xray |
 | VMess and Trojan on XHTTP | Xray |
-| a link with finalmask (`fm=`, as 3X-UI produces) | Xray |
+| a link with finalmask (`fm=`, as 3X-UI produces), `pqv=`, or multiple values in `pcs=` / `vcn=` | Xray |
 | ready-made Xray config | Xray |
 | ready-made Clash or mihomo config | mihomo |
 | WireGuard and AmneziaWG | mihomo |

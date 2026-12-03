@@ -10,7 +10,7 @@ The rest isn't shown on the card: the address to move to, the fallback address, 
 
 ## Subscription address
 
-Subscriptions are only downloaded over `https`, because they contain server keys, and over `http` any middleman can read them. Home network addresses and `localhost` are not accepted.
+Subscriptions are only downloaded over `https`, because they contain server keys, and over `http` any middleman can read them. Home network addresses and `localhost` are rejected both directly and on redirects.
 
 When the VPN is on, the subscription is downloaded through the server, not around it.
 
@@ -99,13 +99,18 @@ If the panel responds with `x-hwid-active: true` together with `x-hwid-max-devic
 ## Lines in the subscription body
 
 ```
+#profile-title My provider
+#announce Maintenance on Sunday
+#support-url https://t.me/example
+#profile-web-page-url https://cabinet.example.com
+#profile-update-interval 12
 #new-url https://new.example.com/sub/abc
 #new-domain new.example.com
 #fallback-url https://backup.example.com/sub/abc
 #notification-subs-expire 1
 ```
 
-These lines and a `happ://routing/...` link also work in the subscription body, including inside base64, and take priority over headers. `#profile-title`, `#announce` and the other lines from “Subscription card” are not read from the body, they have to be sent as headers.
+Fields from “Subscription card” and “Moving and fallback address” prefixed with `#` (separated from the value by a space or `: `), as well as a `happ://routing/...` link, also work in the subscription body, including inside base64, and take priority over HTTP headers.
 
 ## What the body can contain
 

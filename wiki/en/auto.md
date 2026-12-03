@@ -2,7 +2,7 @@
 
 Auto keeps the connection on a server from the chosen subscription. If that server stops responding, Auto looks for a backup. After switching, it checks whether it can return to the previous server.
 
-Auto can be on in only one subscription at a time. The app keeps the selected server if it belongs to that subscription, is eligible for Auto, and its latest test was a successful HTTP ping within the past 5 minutes. Otherwise it picks a server by score and applies that choice to the active connection. Selecting a server manually turns Auto off.
+Auto can be on in only one subscription at a time. The app keeps the selected server if it belongs to that subscription, is eligible for Auto, and its latest test on the current network was a successful HTTP ping within the past 5 minutes. Otherwise it picks a server by score for that network and applies the choice to the active connection. Selecting a server manually turns Auto off.
 
 ## Server score
 
@@ -24,10 +24,12 @@ For example, three servers each have three recent measurements:
 
 Auto picks Finland. Germany's best measurement is faster, but its ping jumps a lot. The Netherlands is the fastest, but it failed to answer once.
 
-Servers without a ping go after the scored ones: first those with a speed test result (fastest first), then those never checked, and last those whose latest measurement got no answer. With equal scores the subscription order is kept.
+Measurements are kept separately per network: mobile data as one bucket and each Wi-Fi or wired network on its own. Failures on mobile data don't hurt a server's score at home or push Auto off it when you return to Wi-Fi.
+
+Servers without a ping on the current network go after the scored ones: first those with a speed test result (fastest first), then those not yet checked on this network (along with servers whose last failure on it is older than 24 hours), and last those whose latest measurement on this network within 24 hours got no answer. With equal scores the subscription order is kept.
 
 ::: details Exact definition
-A server keeps its last 5 measurements. The score uses those made with the same method as the latest one (TCP, URL or ICMP) and no older than 24 hours. Let $r_1 \le r_2 \le \dots \le r_n$ be the delays of the answered measurements in milliseconds, and $f$ the number of measurements with no answer. Then
+A server keeps up to 5 measurements for each of the 4 most recent networks (each Wi-Fi or wired network separately, and mobile data as a shared group). If the server has no measurements for the current network yet, untagged measurements are used, such as those restored from a backup. A measurement during which the network changed is discarded. The score uses measurements from that network made with the same method as the latest one there (TCP, URL or ICMP) and no older than 24 hours. Let $r_1 \le r_2 \le \dots \le r_n$ be the delays of the answered measurements in milliseconds, and $f$ the number of measurements with no answer. Then
 
 $$
 S =
@@ -52,7 +54,7 @@ While the VPN is on, the app watches the traffic. A check starts if:
 - nothing came in for 30 seconds even though something was sent;
 - a scheduled check is due (roughly every 5 minutes) and the traffic counters show activity.
 
-Roughly once a minute, Auto runs an HTTP ping on the current server even when there is no traffic. If the server fails the test, Auto looks for a backup. On Android this check also runs in the background while the app is running. Traffic-triggered checks and scheduled checks of several servers require the app to be in the foreground on Android. If the phone is offline, Auto waits for the network to return.
+Roughly once a minute, Auto runs an HTTP ping on the current server even when there is no traffic. If the server fails the test, Auto looks for a backup. On Android this check also runs in the background while the app is running. Traffic-triggered checks and scheduled checks of several servers require the app to be in the foreground on Android. If the phone has no network at all, Auto waits for it to return, while on restricted mobile networks that Android marks as having no internet access it keeps looking for a working server.
 
 ## How a check works
 
@@ -67,7 +69,7 @@ If a recovery check finds no working server, the next one tries candidates it ha
 When switching, Auto scores servers using the latest test and their HTTP ping history. Variation in latency and failed tests still count.
 
 ::: details Exact definition
-Let $L$ be the server's ping in this check, $A$ the set of $L$ and its successful HTTP pings over 24 hours, and $f$ the number of failed HTTP pings over the same time:
+Let $L$ be the server's ping in this check, $A$ the set of $L$ and its successful HTTP pings on the current network over 24 hours (or untagged HTTP pings if it has none for this network yet), and $f$ the number of failed HTTP pings there over the same time:
 
 $$
 S' = L + (\max A - \min A) + 1000 \cdot f

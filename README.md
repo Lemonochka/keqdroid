@@ -79,7 +79,7 @@ Each release includes `SHA256SUMS` with the hash of every file and `SHA256SUMS.s
 | Xray configuration | JSON file, paste or subscription | Xray |
 | Clash or mihomo configuration | YAML file, paste or subscription | mihomo |
 
-For servers that both cores support, the core is selected in Settings → About; the default is Xray. A server that uses a transport available in only one core runs on that core.
+For servers that both cores support, the core is selected in Settings → Advanced → Core settings; the default is Xray. A server that uses a transport available in only one core runs on that core.
 
 Clash and sing-box configurations are imported as individual servers. Subscriptions that supply a mihomo template with proxy groups keep those groups and run on mihomo.
 

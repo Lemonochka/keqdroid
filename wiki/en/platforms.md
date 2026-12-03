@@ -60,11 +60,11 @@ Windows 10 and 11, x64. Each release has a `setup.exe` installer and a portable 
 | updating from the app | the new version is installed by the installer, without its windows | files are replaced in the same folder |
 | uninstalling | “Apps” in Windows Settings | delete the folder |
 
-Both versions use the same settings in `%APPDATA%\com.keqdroid\keqdroid\`, so only one of them can run at a time. When uninstalling, the installer stops the cores, removes the system proxy, autostart and the `keqdroid://` link handler, and asks whether to delete settings, subscriptions and logs as well. By default they are kept.
+Both versions use the same settings in `%APPDATA%\com.keqdroid\keqdroid\`, so only one of them can run at a time; if the app is already in the tray, launching the shortcut again brings up its window, even when the running instance is elevated. Alongside the settings file, the app keeps a backup in `shared_preferences.backup.json` and restores your subscriptions and servers if an abrupt power loss corrupts the main file. If a portable archive is launched without extracting or antivirus removes files from the `data` folder, the app shows an error dialog explaining what is missing. When uninstalling, the installer stops the cores, removes the system proxy, autostart and the `keqdroid://` link handler, and asks whether to delete settings, subscriptions and logs as well. By default they are kept.
 
 ### Modes
 
-In Proxy mode the app sets the system proxy itself, no admin rights needed. For TUN mode the app installs its own service once: Windows asks for permission, and after that TUN turns on without it and without a restart. After an app update the service needs updating too, and the app offers it.
+In Proxy mode the app sets the system proxy itself, no admin rights needed. For TUN mode the app installs its own service once: Windows asks for permission, and after that TUN turns on without it and without a restart. Updating through the installer updates the service automatically; in the portable version the app offers to update it on the next TUN connection.
 
 ### Tray and autostart
 
@@ -83,7 +83,7 @@ The window remembers its size and position.
 
 ### Hotkeys
 
-Hotkeys are set in “Advanced” settings, in the “Hotkeys” section. They can connect and disconnect, switch between TUN and Proxy, move to the server with the best ping, and show or hide the window. On Windows they work from any window, even when the app is in the tray.
+Hotkeys are set in “Advanced” → “Hotkeys”. They can connect and disconnect, switch between TUN and Proxy, move to the server with the best ping, and show or hide the window. On Windows and macOS they work from any window, even when the app is hidden in the tray.
 
 Ctrl+V adds links from the clipboard on the “Servers” tab and a subscription on the “Subscriptions” tab.
 
@@ -106,7 +106,7 @@ The packages install the app so that only root can change its files.
 
 In Proxy mode the app writes the system proxy into GNOME and KDE settings. Firefox picks it up from there in any desktop environment. In other environments, set the address `127.0.0.1` and the port in your programs manually.
 
-TUN mode needs root: when you connect, the app asks for your password through `pkexec`. If you turn on “Passwordless TUN” in “Permissions”, the app installs a polkit rule once and stops asking for the password.
+TUN mode needs root: on the first connection the app asks for your password through `pkexec`, installs a polkit rule along with verified core copies in `/usr/local/libexec/keqdroid/bin` (supporting Fedora SELinux and ostree-based atomic desktops), and won't ask again until the cores change on update. In “Advanced” → “Permissions”, the “Passwordless TUN” toggle lets you set this up beforehand or turn it off so every connection asks for your password.
 
 On NixOS, `programs.keqdroid` enables polkit and the `pkexec` wrapper automatically (set `programs.keqdroid.tun.enable = false` if you only use Proxy mode). In Hyprland, Sway, niri and river, run a polkit authentication agent alongside your session. “Passwordless TUN” writes its rule to `/etc/polkit-1/rules.d`, so it is unavailable when `system.etc.overlay.mutable = false`.
 
@@ -116,9 +116,9 @@ In the “Linux” section you can hide the window to the tray on close and star
 
 With “Minimize to tray on close” on, the close button doesn't quit the app: the window hides to the tray, or gets minimized if there is no tray. In Hyprland, Sway, niri and river the window is simply hidden. Ctrl+Q quits the app.
 
-The tray icon menu lets you connect or disconnect, open the window and quit.
+The tray icon menu shows the selected server and lets you connect or disconnect, open the window and quit.
 
-On Linux, hotkeys only work while the app window has focus.
+On Linux, hotkeys work system-wide and from the tray on X11 and on Wayland desktops that support the Global Shortcuts portal (KDE, GNOME, Hyprland; on Wayland the system confirms each shortcut in its own dialog). Under XWayland or in Wayland sessions without that portal, they work only while the app window has focus.
 
 ## macOS
 
@@ -130,11 +130,11 @@ In Proxy mode, keqdroid sets the system proxy on active network services and res
 
 ### Menu bar and autostart
 
-The keqdroid menu bar icon lets you connect, disconnect, open the window, or quit. In “macOS” settings, you can hide the window on close, start the app at login, and connect automatically. “Start in the tray, without a window” keeps the app in the menu bar on autostart.
+The keqdroid menu bar icon shows the selected server and lets you connect, disconnect, open the window, or quit. In “macOS” settings, you can hide the window on close, start the app at login, and connect automatically. “Start in the tray, without a window” keeps the app in the menu bar on autostart.
 
 ## Backup
 
-“Advanced” settings have “Backup & restore”. It saves four sections to a file and restores them from a file, and you can pick each one separately:
+The “Settings” tab has “Backup & restore”. It saves four sections to a file and restores them from a file, and you can pick each one separately:
 
 | Section | What's inside |
 |---|---|

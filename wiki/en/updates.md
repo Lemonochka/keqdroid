@@ -61,4 +61,4 @@ To check a file's hash against `SHA256SUMS`, run for example:
 sha256sum -c SHA256SUMS --ignore-missing
 ```
 
-The app verifies the `SHA256SUMS` signature. The 0.40.3 build skipped the SignPath code-signing step for Windows. The macOS app is signed ad hoc and ships without Apple notarization. [0.40.3 build on GitHub Actions](https://github.com/Lemonochka/keqdroid/actions/runs/46277179318)
+The app verifies the `SHA256SUMS` signature. The 0.41.0 build skipped the SignPath code-signing step for Windows. The macOS app is signed ad hoc and ships without Apple notarization. [0.41.0 build on GitHub Actions](https://github.com/Lemonochka/keqdroid/actions/runs/46874911461)

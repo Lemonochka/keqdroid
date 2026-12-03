@@ -12,9 +12,10 @@
 | `tuic://`, `anytls://`, `ssr://`, `mierus://` | mihomo |
 | Shadowsocks с плагином или UDP-over-TCP | mihomo |
 | VLESS и VMess на транспорте HTTP/2 | mihomo, Xray его больше не поддерживает |
+| VLESS и Trojan без TLS на публичный адрес, VMess без шифрования (`none`, `zero`) | mihomo, Xray такие подключения отклоняет |
 | mKCP | Xray |
 | VMess и Trojan на XHTTP | Xray |
-| ссылка с finalmask (`fm=`, такие выдаёт 3X-UI) | Xray |
+| ссылка с finalmask (`fm=`, такие выдаёт 3X-UI), `pqv=` или несколькими значениями в `pcs=` / `vcn=` | Xray |
 | готовый конфиг Xray | Xray |
 | готовый конфиг Clash или mihomo | mihomo |
 | WireGuard и AmneziaWG | mihomo |

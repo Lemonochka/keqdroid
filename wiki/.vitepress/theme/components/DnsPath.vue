@@ -8,7 +8,7 @@ const ru = {
   cols: ['Программа', 'Ядро', 'Сервер VPN', 'Резолвер'],
   rows: [
     { why: 'обычный сайт', result: 'настоящий адрес, запрос шёл через VPN' },
-    { why: 'адрес вашего сервера', result: 'напрямую – через сам сервер его адрес не узнать' },
+    { why: 'адрес сервера при подключении', result: 'напрямую – туннеля к серверу ещё нет' },
     { why: 'с Fake IP', result: 'ядро сразу отвечает 198.18.0.7' },
   ],
 }
@@ -19,7 +19,7 @@ const en: typeof ru = {
   cols: ['Program', 'Core', 'VPN server', 'Resolver'],
   rows: [
     { why: 'regular site', result: 'real address, the query went through the VPN' },
-    { why: 'your server address', result: 'direct – the server can’t look up its own address' },
+    { why: 'server address on connect', result: 'direct – there is no tunnel to the server yet' },
     { why: 'with Fake IP', result: 'the core answers 198.18.0.7 right away' },
   ],
 }

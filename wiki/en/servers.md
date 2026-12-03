@@ -74,7 +74,7 @@ Which core connects a server that both cores support is explained on the [Xray o
 
 ### Clash and sing-box
 
-A Clash or sing-box config is split into separate servers, one per node, wherever it came from. If a node can't be written as a link (WireGuard and AmneziaWG, MASQUE, Snell, SSH) or has settings that links don't carry (`ss-opts`, `smux`, a `dialer-proxy` chain, shadow-tls), it still becomes a separate server and runs on mihomo as is.
+A Clash or sing-box config is split into separate servers, one per node, wherever it came from. If a Clash node can't be written as a link (WireGuard and AmneziaWG, HTTP, MASQUE, Snell, SSH) or has settings that links don't carry (`ss-opts`, `smux`, a `dialer-proxy` chain, shadow-tls), it still becomes a separate server and runs on mihomo as is; from a sing-box config, WireGuard and HTTP nodes are imported onto mihomo the same way.
 
 A Clash config that can't be split (nodes from `proxy-providers`, unknown node types) is added as a single server and also runs on mihomo as is. A subscription with mihomo groups works differently, see [mihomo groups](/en/mihomo-groups).
 
@@ -93,6 +93,7 @@ The app always sets up the core's inbounds and log itself. The log path from the
 | `script` in routing, DNS and `finalmask` | can run programs on the device |
 | `useSystemHosts` in DNS | pulls in the device's system `hosts` file |
 | `webhook` on rules | sends connection details to an outside address |
+| `certificateFile`, `keyFile`, `masterKeyLog`, `xdriveSettings`, `remoteFolder`, `masquerade` | read or write local files on the device or enable server-side modes |
 
 Your routes apply to whatever the config's own rules didn't catch. How the “Rules” and “DNS” items in “Ignore from provider” change this is covered in [Routing](/en/routing#ready-made-config-from-the-provider) and [DNS](/en/dns#ready-made-config-from-the-provider).
 
