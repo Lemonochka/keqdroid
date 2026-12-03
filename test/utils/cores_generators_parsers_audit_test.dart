@@ -233,8 +233,9 @@ void main() {
       );
     });
 
-    test('preserves unencoded + in pbk, pqv, extra and mieru traffic-pattern', () {
+    test('normalizes unencoded + in pbk to RawURLEncoding and preserves mieru traffic-pattern', () {
       const pbkWithPlus = 'abc+def/ghi=';
+      const pbkRawUrl = 'abc-def_ghi';
       const link =
           'vless://$_uuid@198.51.100.1:443?security=reality&sni=a.example&pbk=$pbkWithPlus&sid=01';
       final xray =
@@ -245,7 +246,7 @@ void main() {
       ) as Map<String, dynamic>;
       expect(
         ((xrayProxy['streamSettings'] as Map)['realitySettings'] as Map)['publicKey'],
-        pbkWithPlus,
+        pbkRawUrl,
       );
 
       final mihomo =
@@ -254,7 +255,7 @@ void main() {
           )
               as Map<String, dynamic>;
       final mihomoProxy = (mihomo['proxies'] as List).first as Map<String, dynamic>;
-      expect((mihomoProxy['reality-opts'] as Map)['public-key'], pbkWithPlus);
+      expect((mihomoProxy['reality-opts'] as Map)['public-key'], pbkRawUrl);
 
       final mieru = MieruLink.tryParse(
         'mierus://user:pass@198.51.100.1?port=8443&protocol=TCP&traffic-pattern=AA+BB/CC==',

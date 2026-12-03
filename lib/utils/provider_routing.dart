@@ -215,7 +215,7 @@ Map<String, dynamic>? _decodeObject(String payload) {
   if (text.contains('%')) {
     try {
       text = Uri.decodeComponent(text);
-    } on FormatException {
+    } on Object {
       return null;
     }
   }

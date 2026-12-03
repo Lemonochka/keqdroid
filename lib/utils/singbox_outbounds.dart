@@ -386,7 +386,7 @@ class SingboxOutbounds {
     final fp = utls?['enabled'] == true ? _str(utls!['fingerprint']) : '';
     final sni = _str(tls['server_name']);
     final alpn = _list(tls['alpn']);
-    final pbk = isReality ? _str(reality!['public_key']) : '';
+    final pbk = isReality ? _realityBase64(_str(reality!['public_key'])) : '';
     final sid = isReality ? _str(reality!['short_id']) : '';
     final ech = _ech(tls['ech']);
     return {
@@ -399,6 +399,12 @@ class SingboxOutbounds {
       if (ech.isNotEmpty) 'ech': ech,
     };
   }
+
+  static String _realityBase64(String raw) => raw
+      .trim()
+      .replaceAll('+', '-')
+      .replaceAll('/', '_')
+      .replaceFirst(RegExp(r'=+$'), '');
 
   // ECH у sing-box в PEM, у ссылки тот же ECHConfigList голым base64
   static String _ech(Object? raw) {

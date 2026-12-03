@@ -32,8 +32,7 @@
     "ads": {
       "type": "http",
       "behavior": "domain",
-      "url": "https://provider.example/ads.yaml",
-      "path": "./ads.yaml"
+      "url": "https://provider.example/ads.yaml"
     }
   },
   "rules": [

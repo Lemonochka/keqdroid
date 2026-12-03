@@ -487,7 +487,9 @@ class XrayCoreSettings {
     final schemeMatch = RegExp(r'^([a-z][a-z0-9.+-]*)://').firstMatch(lower);
     if (schemeMatch != null) {
       final scheme = schemeMatch.group(1)!;
+      final rawScheme = trimmed.substring(0, schemeMatch.end - 3);
       final rest = trimmed.substring(schemeMatch.end);
+      final bracketedRest = _bracketBareIpv6InRest(rest);
       switch (scheme) {
         case 'https':
         case 'https+local':
@@ -496,11 +498,11 @@ class XrayCoreSettings {
         case 'tcp':
         case 'tcp+local':
         case 'quic+local':
-          return (address: trimmed, port: null);
+          return (address: '$rawScheme://$bracketedRest', port: null);
         case 'quic':
         case 'doq':
         case 'doq+local':
-          return (address: 'quic+local://$rest', port: null);
+          return (address: 'quic+local://$bracketedRest', port: null);
         case 'udp':
         case 'udp+local':
         case 'dns':
@@ -511,6 +513,22 @@ class XrayCoreSettings {
     }
 
     return _hostPort(trimmed);
+  }
+
+  static String _bracketBareIpv6InRest(String rest) {
+    final cut = rest.indexOf(RegExp(r'[/?#]'));
+    final authority = cut < 0 ? rest : rest.substring(0, cut);
+    final tail = cut < 0 ? '' : rest.substring(cut);
+    if (authority.isEmpty || authority.startsWith('[')) return rest;
+    final at = authority.lastIndexOf('@');
+    final userInfo = at < 0 ? '' : authority.substring(0, at + 1);
+    final hostPart = at < 0 ? authority : authority.substring(at + 1);
+    if (!hostPart.contains(':')) return rest;
+    final ip = InternetAddress.tryParse(hostPart);
+    if (ip != null && ip.type == InternetAddressType.IPv6) {
+      return '$userInfo[$hostPart]$tail';
+    }
+    return rest;
   }
 
   static ({String address, int? port})? _hostPort(String raw) {

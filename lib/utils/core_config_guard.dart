@@ -114,6 +114,27 @@ class CoreConfigGuard {
     return true;
   }
 
+  // encoding/json и structure.go сверяют ключи через EqualFold, где U+017F и U+212A равны s и k
+  static String foldGoAsciiKey(String key) {
+    StringBuffer? buf;
+    for (var i = 0; i < key.length; i++) {
+      final code = key.codeUnitAt(i);
+      final int? folded = switch (code) {
+        >= 0x41 && <= 0x5a => code + 0x20,
+        0x017f => 0x73,
+        0x212a => 0x6b,
+        _ => null,
+      };
+      if (folded != null) {
+        buf ??= StringBuffer(key.substring(0, i));
+        buf.writeCharCode(folded);
+      } else if (buf != null) {
+        buf.writeCharCode(code);
+      }
+    }
+    return buf?.toString() ?? key;
+  }
+
   static bool stripXrayDeniedKeys(Object? node, {bool asciiKeysOnly = false}) =>
       _stripDenied(
         node,
@@ -121,8 +142,74 @@ class CoreConfigGuard {
         asciiKeysOnly: asciiKeysOnly,
       );
 
-  static bool stripMihomoDeniedKeys(Object? node) =>
-      _stripDenied(node, denied: mihomoDeniedKeysAnywhere);
+  static bool stripMihomoDeniedKeys(Object? node) {
+    var changed = false;
+    if (node is Map) {
+      List<Object?>? dropTop;
+      for (final key in node.keys) {
+        final folded = foldGoAsciiKey('$key');
+        if (mihomoDeniedTopSections.contains(folded)) {
+          (dropTop ??= <Object?>[]).add(key);
+          continue;
+        }
+        if (folded == 'rule-providers' || folded == 'proxy-providers') {
+          if (_sanitizeMihomoProviders(node[key])) changed = true;
+        }
+      }
+      if (dropTop != null) {
+        for (final key in dropTop) {
+          node.remove(key);
+        }
+        changed = true;
+      }
+    }
+    if (_stripDenied(node, denied: mihomoDeniedKeysAnywhere)) {
+      changed = true;
+    }
+    return changed;
+  }
+
+  static bool _sanitizeMihomoProviders(Object? rawProviders) {
+    if (rawProviders is! Map) return false;
+    var changed = false;
+    List<Object?>? dropProviders;
+    for (final entry in rawProviders.entries) {
+      final prov = entry.value;
+      if (prov is! Map) {
+        (dropProviders ??= <Object?>[]).add(entry.key);
+        continue;
+      }
+      var isFile = false;
+      List<Object?>? dropFields;
+      for (final fEntry in prov.entries) {
+        final fLower = foldGoAsciiKey('${fEntry.key}');
+        if (fLower == 'type') {
+          final tv = fEntry.value;
+          if (tv is! String || foldGoAsciiKey(tv.trim()) == 'file') {
+            isFile = true;
+            break;
+          }
+        } else if (fLower == 'path') {
+          (dropFields ??= <Object?>[]).add(fEntry.key);
+        }
+      }
+      if (isFile) {
+        (dropProviders ??= <Object?>[]).add(entry.key);
+      } else if (dropFields != null) {
+        for (final fk in dropFields) {
+          prov.remove(fk);
+        }
+        changed = true;
+      }
+    }
+    if (dropProviders != null) {
+      for (final pk in dropProviders) {
+        rawProviders.remove(pk);
+      }
+      changed = true;
+    }
+    return changed;
+  }
 
   static bool _stripDenied(
     Object? node, {
@@ -134,7 +221,7 @@ class CoreConfigGuard {
       List<Object?>? toRemove;
       for (final key in node.keys) {
         final text = '$key';
-        if (denied.contains(text.toLowerCase()) ||
+        if (denied.contains(foldGoAsciiKey(text)) ||
             (asciiKeysOnly && !isAsciiJsonKey(text))) {
           (toRemove ??= <Object?>[]).add(key);
         }
@@ -178,7 +265,7 @@ class CoreConfigGuard {
     var changed = false;
     json.removeWhere((key, _) {
       final drop =
-          !xrayAllowedTopSections.contains(key.toLowerCase()) ||
+          !xrayAllowedTopSections.contains(foldGoAsciiKey(key)) ||
           !isAsciiJsonKey(key);
       changed |= drop;
       return drop;
@@ -188,7 +275,7 @@ class CoreConfigGuard {
     }
     List<String>? dropTopKeys;
     for (final entry in json.entries) {
-      final keyLower = entry.key.toLowerCase();
+      final keyLower = foldGoAsciiKey(entry.key);
       if (keyLower == 'metrics') {
         final metrics = entry.value;
         if (metrics is! Map) {
@@ -196,7 +283,7 @@ class CoreConfigGuard {
           continue;
         }
         for (final mEntry in metrics.entries) {
-          if ('${mEntry.key}'.toLowerCase() != 'listen') continue;
+          if (foldGoAsciiKey('${mEntry.key}') != 'listen') continue;
           final listen = mEntry.value;
           if (listen != null &&
               (listen is! String || !_isLoopbackListen(listen))) {
@@ -213,7 +300,7 @@ class CoreConfigGuard {
             if (item is! Map) continue;
             List<Object?>? dropListen;
             for (final iEntry in item.entries) {
-              if ('${iEntry.key}'.toLowerCase() != 'listen') continue;
+              if (foldGoAsciiKey('${iEntry.key}') != 'listen') continue;
               final listen = iEntry.value;
               if (listen != null &&
                   (listen is! String || !_isSafeInboundListen(listen))) {
@@ -234,7 +321,7 @@ class CoreConfigGuard {
       if (keyLower != 'log' || log is! Map) continue;
       List<Object?>? clearLogKeys;
       for (final logEntry in log.entries) {
-        final name = '${logEntry.key}'.toLowerCase();
+        final name = foldGoAsciiKey('${logEntry.key}');
         if (name != 'access' && name != 'error') continue;
         final value = logEntry.value;
         if (value == null || value == '' || '$value'.toLowerCase() == 'none') {
@@ -420,7 +507,7 @@ class CoreConfigGuard {
                 ? (jsonDecode(text.substring(start - 1, end + 1)) as String)
                 : text.substring(start, end);
             final norm = caseInsensitiveKeys
-                ? decodedKey.toLowerCase()
+                ? foldGoAsciiKey(decodedKey)
                 : decodedKey;
             if (!keys.add(norm)) return true;
           }
@@ -478,7 +565,7 @@ class CoreConfigGuard {
         for (final entry in node.entries) {
           final key = '${entry.key}';
           if (asciiKeysOnly && !isAsciiJsonKey(key)) return false;
-          final lower = key.toLowerCase();
+          final lower = foldGoAsciiKey(key);
           if (deniedAnywhere.contains(lower)) return false;
           if (top && topDenied.contains(lower)) return false;
           if (top && topAllowed.isNotEmpty && !topAllowed.contains(lower)) {
@@ -489,7 +576,7 @@ class CoreConfigGuard {
             for (final logEntry in logMap.entries) {
               final logKey = '${logEntry.key}';
               if (!isAsciiJsonKey(logKey)) return false;
-              final logLower = logKey.toLowerCase();
+              final logLower = foldGoAsciiKey(logKey);
               if (deniedAnywhere.contains(logLower)) return false;
               if (logLower == 'access' || logLower == 'error') {
                 final v = logEntry.value;
@@ -509,7 +596,7 @@ class CoreConfigGuard {
               for (final mEntry in mVal.entries) {
                 final mKey = '${mEntry.key}';
                 if (!isAsciiJsonKey(mKey)) return false;
-                final mLower = mKey.toLowerCase();
+                final mLower = foldGoAsciiKey(mKey);
                 if (deniedAnywhere.contains(mLower)) return false;
                 if (mLower == 'listen') {
                   final v = mEntry.value;
@@ -530,7 +617,7 @@ class CoreConfigGuard {
                 for (final iEntry in item.entries) {
                   final iKey = '${iEntry.key}';
                   if (!isAsciiJsonKey(iKey)) return false;
-                  final iLower = iKey.toLowerCase();
+                  final iLower = foldGoAsciiKey(iKey);
                   if (deniedAnywhere.contains(iLower)) return false;
                   if (iLower == 'listen') {
                     final v = iEntry.value;
@@ -572,13 +659,13 @@ class CoreConfigGuard {
                 var allowedType = false;
                 for (final lEntry in item.entries) {
                   final lKey = '${lEntry.key}';
-                  final lLower = lKey.toLowerCase();
+                  final lLower = foldGoAsciiKey(lKey);
                   if (deniedAnywhere.contains(lLower)) return false;
                   if (lLower == 'type') {
                     final v = lEntry.value;
                     if (v is! String ||
                         !_mihomoAllowedListenerTypes.contains(
-                          v.toLowerCase(),
+                          foldGoAsciiKey(v),
                         )) {
                       return false;
                     }
@@ -588,6 +675,34 @@ class CoreConfigGuard {
                   }
                 }
                 if (!allowedType) return false;
+              }
+            }
+          } else if (top &&
+              !xrayLog &&
+              (lower == 'rule-providers' || lower == 'proxy-providers')) {
+            final pVal = entry.value;
+            if (pVal != null) {
+              if (pVal is! Map) return false;
+              for (final pEntry in pVal.entries) {
+                if (deniedAnywhere.contains(foldGoAsciiKey('${pEntry.key}'))) {
+                  return false;
+                }
+                final prov = pEntry.value;
+                if (prov is! Map) return false;
+                for (final fEntry in prov.entries) {
+                  final fLower = foldGoAsciiKey('${fEntry.key}');
+                  if (deniedAnywhere.contains(fLower) || fLower == 'path') {
+                    return false;
+                  }
+                  if (fLower == 'type') {
+                    final tv = fEntry.value;
+                    if (tv is! String || foldGoAsciiKey(tv.trim()) == 'file') {
+                      return false;
+                    }
+                  } else if (!checkNode(fEntry.value, depth + 2, top: false)) {
+                    return false;
+                  }
+                }
               }
             }
           } else if (!checkNode(entry.value, depth + 1, top: false)) {

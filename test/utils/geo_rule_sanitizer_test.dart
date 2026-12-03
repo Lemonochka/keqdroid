@@ -72,7 +72,7 @@ void main() {
         'domain:vk.com',
         'regexp:.*\\.ru\$',
         'full:example.com',
-        'ext:geoip.dat:cn',
+        'ext:custom.dat:cn',
       ]) {
         expect(isKnownGeoToken(token, index), isTrue, reason: token);
       }
@@ -82,15 +82,19 @@ void main() {
       expect(isKnownGeoToken('geosite:yandex', index), isTrue);
       expect(isKnownGeoToken('GeoSite:YouTube', index), isTrue);
       expect(isKnownGeoToken('geoip:ru', index), isTrue);
+      expect(isKnownGeoToken('ext:geoip.dat:ru', index), isTrue);
       expect(isKnownGeoToken('geosite:sberbank', index), isFalse);
       expect(isKnownGeoToken('geoip:telegram', index), isFalse);
+      expect(isKnownGeoToken('ext:geoip.dat:cn', index), isFalse);
       expect(isKnownGeoToken('geosite:', index), isFalse);
     });
 
     test('negation and attribute syntax is resolved to the bare code', () {
       expect(isKnownGeoToken('geoip:!ru', index), isTrue);
+      expect(isKnownGeoToken('!geoip:ru', index), isTrue);
       expect(isKnownGeoToken('geosite:google@ads', index), isTrue);
       expect(isKnownGeoToken('geoip:!nowhere', index), isFalse);
+      expect(isKnownGeoToken('!geoip:nowhere', index), isFalse);
       expect(isKnownGeoToken('geosite:nowhere@ads', index), isFalse);
     });
 

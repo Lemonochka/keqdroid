@@ -7,6 +7,7 @@ import 'geo_asset_index.dart';
 import 'geo_rule_sanitizer.dart';
 import 'proxy_link.dart';
 import 'removed_tls_fields.dart';
+import 'rule_lists.dart';
 
 class CustomXrayConfig {
   CustomXrayConfig._(this.json);
@@ -224,11 +225,24 @@ class CustomXrayConfig {
   static Map<String, dynamic> _withoutReverse(Map<String, dynamic> outbound) {
     final out = (jsonDecode(jsonEncode(outbound)) as Map)
         .cast<String, dynamic>();
-    final settings = out['settings'];
-    if (out['protocol']?.toString().toLowerCase() == 'vless' &&
-        settings is Map) {
-      out['settings'] = _asStringMap(settings)
-        ..removeWhere((k, _) => k.toLowerCase() == 'reverse');
+    var isVless = false;
+    for (final entry in out.entries) {
+      if (CoreConfigGuard.foldGoAsciiKey(entry.key) == 'protocol' &&
+          entry.value?.toString().toLowerCase() == 'vless') {
+        isVless = true;
+        break;
+      }
+    }
+    if (isVless) {
+      for (final key in out.keys.toList()) {
+        if (CoreConfigGuard.foldGoAsciiKey(key) == 'settings' &&
+            out[key] is Map) {
+          out[key] = _asStringMap(out[key] as Map)
+            ..removeWhere(
+              (k, _) => CoreConfigGuard.foldGoAsciiKey(k) == 'reverse',
+            );
+        }
+      }
     }
     CoreConfigGuard.stripXrayDeniedKeys(out);
     return out;
@@ -469,7 +483,9 @@ class CustomXrayConfig {
     final out =
         (jsonDecode(jsonEncode(_asStringMap(dns))) as Map)
             .cast<String, dynamic>()
-          ..removeWhere((k, _) => k.toLowerCase() == 'usesystemhosts');
+          ..removeWhere(
+            (k, _) => CoreConfigGuard.foldGoAsciiKey(k) == 'usesystemhosts',
+          );
     CoreConfigGuard.stripXrayDeniedKeys(out);
     return out;
   }
@@ -514,7 +530,7 @@ class CustomXrayConfig {
         'domains': domains,
         if (map['skipFallback'] == true) 'skipFallback': true,
       };
-      for (final field in const ['expectIPs', 'expectedIPs']) {
+      for (final field in const ['expectIPs', 'expectedIPs', 'unexpectedIPs']) {
         final rawIps = map[field];
         if (rawIps is! List) continue;
         final ips = <String>[
@@ -533,12 +549,17 @@ class CustomXrayConfig {
   }
 
   static bool _isPlainDnsRuleToken(Object? raw) {
-    final token = raw?.toString().trim() ?? '';
-    if (token.isEmpty) return false;
-    final lower = token.toLowerCase();
+    var lower = raw?.toString().trim().toLowerCase() ?? '';
+    while (lower.startsWith('!')) {
+      lower = lower.substring(1).trimLeft();
+    }
+    if (lower.isEmpty) return false;
     return !lower.startsWith('geosite:') &&
         !lower.startsWith('geoip:') &&
-        !lower.startsWith('ext:');
+        !lower.startsWith('ext:') &&
+        !lower.startsWith('ext-ip:') &&
+        !lower.startsWith('ext-domain:') &&
+        !lower.startsWith('ext-site:');
   }
 
   static String? _toLocalDnsAddress(String address, int? port) {
@@ -710,7 +731,7 @@ class CustomXrayConfig {
   }) {
     final out = <String, dynamic>{};
     for (final entry in _deepCopy(json).entries) {
-      final lower = entry.key.toLowerCase();
+      final lower = CoreConfigGuard.foldGoAsciiKey(entry.key);
       if (!_providerKeys.contains(lower) &&
           lower != 'log' &&
           lower != 'inbounds') {
@@ -1067,10 +1088,21 @@ List<String> stripUnknownGeoFromConfig(
   final dropped = <String>[];
   if (index.isEmpty) return dropped;
 
+  bool hadEntries(Object? raw) =>
+      (raw is List && raw.isNotEmpty) ||
+      (raw is String && raw.trim().isNotEmpty);
+
   List<String>? clean(Object? raw) {
-    if (raw is! List) return null;
+    final Iterable<Object?> items;
+    if (raw is List) {
+      items = raw;
+    } else if (raw is String) {
+      items = routingEntries(raw);
+    } else {
+      return null;
+    }
     final kept = <String>[];
-    for (final item in raw) {
+    for (final item in items) {
       final token = item?.toString().trim() ?? '';
       if (token.isEmpty) continue;
       if (isKnownGeoToken(token, index)) {
@@ -1084,26 +1116,37 @@ List<String> stripUnknownGeoFromConfig(
     return kept;
   }
 
-  final routing = config['routing'];
-  if (routing is Map) {
+  const ruleGeoFields = {
+    'domain',
+    'domains',
+    'ip',
+    'source',
+    'sourceip',
+    'localip',
+  };
+
+  final rawRouting = config['routing'];
+  if (rawRouting is Map) {
+    final routing = config['routing'] = Map<String, dynamic>.from(rawRouting);
     final rules = routing['rules'];
     if (rules is List) {
-      final keptRules = <Object?>[];
-      for (final rule in rules) {
-        if (rule is! Map) {
-          keptRules.add(rule);
-          continue;
-        }
+      final keptRules = <Map<String, dynamic>>[];
+      for (final rawRule in rules) {
+        if (rawRule is! Map) continue;
+        final rule = Map<String, dynamic>.from(rawRule);
         var lostCondition = false;
-        for (final field in const ['domain', 'ip']) {
-          final original = rule[field];
+        for (final key in rule.keys.toList()) {
+          if (!ruleGeoFields.contains(CoreConfigGuard.foldGoAsciiKey(key))) {
+            continue;
+          }
+          final original = rule[key];
           final cleaned = clean(original);
           if (cleaned == null) continue;
           if (cleaned.isEmpty) {
-            rule.remove(field);
-            if (original is List && original.isNotEmpty) lostCondition = true;
+            rule.remove(key);
+            if (hadEntries(original)) lostCondition = true;
           } else {
-            rule[field] = cleaned;
+            rule[key] = cleaned;
           }
         }
         // Если условие вычистилось, правило стало бы шире задуманного ({ip: geoip:sberbank, port: 443} -> весь 443).
@@ -1115,66 +1158,125 @@ List<String> stripUnknownGeoFromConfig(
     }
   }
 
-  final dns = config['dns'];
-  if (dns is Map) {
+  const serverIpFilterFields = {'expectips', 'expectedips', 'unexpectedips'};
+
+  final rawDns = config['dns'];
+  if (rawDns is Map) {
+    final dns = config['dns'] = Map<String, dynamic>.from(rawDns);
     final servers = dns['servers'];
     if (servers is List) {
       final keptServers = <Object?>[];
-      for (final server in servers) {
-        if (server is! Map) {
-          keptServers.add(server);
+      for (final rawServer in servers) {
+        if (rawServer is! Map) {
+          keptServers.add(rawServer);
           continue;
         }
-        final domains = clean(server['domains']);
-        // сервер без доменов стал бы общим для всех запросов
-        if (domains != null && domains.isEmpty) continue;
-        if (domains != null) server['domains'] = domains;
-        // пустой expectIPs пропускает любой адрес, шире, чем хотел автор
-        var lostFilter = false;
-        for (final field in const ['expectIPs', 'expectedIPs']) {
-          final original = server[field];
-          final ips = clean(original);
-          if (ips == null) continue;
-          if (ips.isEmpty) {
-            server.remove(field);
-            if (original is List && original.isNotEmpty) lostFilter = true;
-          } else {
-            server[field] = ips;
+        final server = Map<String, dynamic>.from(rawServer);
+        var dropServer = false;
+        for (final key in server.keys.toList()) {
+          final lower = CoreConfigGuard.foldGoAsciiKey(key);
+          if (lower == 'domains') {
+            final domains = clean(server[key]);
+            // сервер без доменов стал бы общим для всех запросов
+            if (domains != null && domains.isEmpty) {
+              dropServer = true;
+              break;
+            }
+            if (domains != null) server[key] = domains;
+          } else if (serverIpFilterFields.contains(lower)) {
+            // пустой фильтр IP пропускает или режет шире, чем хотел автор
+            final original = server[key];
+            final ips = clean(original);
+            if (ips == null) continue;
+            if (ips.isEmpty) {
+              server.remove(key);
+              if (hadEntries(original)) {
+                dropServer = true;
+                break;
+              }
+            } else {
+              server[key] = ips;
+            }
           }
         }
-        if (lostFilter) continue;
-        keptServers.add(server);
+        if (!dropServer) keptServers.add(server);
       }
       dns['servers'] = keptServers;
+    }
+
+    for (final dKey in dns.keys.toList()) {
+      if (CoreConfigGuard.foldGoAsciiKey(dKey) != 'hosts') continue;
+      final hosts = dns[dKey];
+      if (hosts is! Map) continue;
+      final nextHosts = <String, dynamic>{};
+      for (final hEntry in hosts.entries) {
+        final rawVal = hEntry.value;
+        Object? nextVal = rawVal;
+        if (rawVal is String) {
+          final v = rawVal.trim();
+          if (v.isNotEmpty && !isKnownGeoToken(v, index)) {
+            final subs = geoSubstitutes(v, index);
+            if (subs != null) {
+              nextVal = subs.length == 1 ? subs.single : subs;
+            } else {
+              dropped.add(v);
+              continue;
+            }
+          }
+        } else if (rawVal is List) {
+          final cleanedVal = clean(rawVal)!;
+          if (cleanedVal.isEmpty && rawVal.isNotEmpty) continue;
+          nextVal = cleanedVal;
+        }
+
+        final keyStr = '${hEntry.key}'.trim();
+        if (isKnownGeoToken(keyStr, index)) {
+          nextHosts['${hEntry.key}'] = nextVal;
+        } else if (geoSubstitutes(keyStr, index) case final subs?) {
+          for (final sub in subs) {
+            nextHosts.putIfAbsent(sub, () => nextVal);
+          }
+        } else {
+          dropped.add(keyStr);
+        }
+      }
+      dns[dKey] = nextHosts;
     }
   }
 
   return dropped;
 }
 
+const _ruleConditionFields = {
+  'domain',
+  'domains',
+  'ip',
+  'port',
+  'sourceport',
+  'network',
+  'source',
+  'sourceip',
+  'user',
+  'vlessroute',
+  'inboundtag',
+  'protocol',
+  'attrs',
+  'localip',
+  'localport',
+  'process',
+  'localos',
+};
+
 // ruleTag и domainMatcher служат метками, а не условиями; список по RawFieldRule в infra/conf/router.go,
 // без process правило по программе из готового конфига выбрасывалось как пустое
 bool _ruleHasCondition(Map<dynamic, dynamic> rule) =>
-    const [
-      'domain',
-      'domains',
-      'ip',
-      'port',
-      'sourcePort',
-      'network',
-      'source',
-      'sourceIP',
-      'user',
-      'vlessRoute',
-      'inboundTag',
-      'protocol',
-      'attrs',
-      'localIP',
-      'localPort',
-      'process',
-      'localOS',
-    ].any((field) {
-      final value = rule[field];
+    rule.entries.any((entry) {
+      if (!_ruleConditionFields.contains(
+        CoreConfigGuard.foldGoAsciiKey('${entry.key}'),
+      )) {
+        return false;
+      }
+      final value = entry.value;
       if (value == null) return false;
       if (value is Iterable) return value.isNotEmpty;
       if (value is String) return value.trim().isNotEmpty;

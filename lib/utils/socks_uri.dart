@@ -79,7 +79,7 @@ class SocksLink {
   static String _decode(String raw) {
     try {
       return Uri.decodeComponent(raw);
-    } on ArgumentError {
+    } on Object {
       return raw;
     }
   }

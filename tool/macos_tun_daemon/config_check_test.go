@@ -37,6 +37,11 @@ func TestXrayConfigIsSafe(t *testing.T) {
 		{"tls keyFile", `{"outbounds": [{"streamSettings": {"tlsSettings": {"certificates": [{"keyFile": "/etc/k"}]}}}]}`},
 		{"tls certificateFile", `{"outbounds": [{"streamSettings": {"tlsSettings": {"certificates": [{"CertificateFile": "/etc/c"}]}}}]}`},
 		{"escaped denied key", `{"outbounds": [{"\u006beyFile": "/etc/k"}]}`},
+		{"kelvin sign keyFile utf8", "{\"outbounds\": [{\"\xE2\x84\xAAeyFile\": \"/etc/k\"}]}"},
+		{"kelvin sign keyFile escaped", `{"outbounds": [{"\u212aeyFile": "/etc/k"}]}`},
+		{"long s script utf8", "{\"routing\": {\"ſcript\": \"a.lua\"}}"},
+		{"long s script escaped", `{"routing": {"\u017fcript": "a.lua"}}`},
+		{"long s localhost listen", `{"inbounds": [{"tag": "in", "protocol": "socks", "listen": "localho\u017ft"}]}`},
 		{"non-ascii key", `{"\u0430pi": {}}`},
 		{"json comment", "{\"log\": {} // comment\n}"},
 		{"trailing bytes", `{"log": {}} extra`},
@@ -57,7 +62,15 @@ func TestMihomoConfigIsSafe(t *testing.T) {
 		"secret": "s3cr3t",
 		"listeners": [{"name": "lan", "type": "socks", "listen": "0.0.0.0", "port": "2080"}],
 		"tun": {"enable": true, "device": "utun99", "stack": "gvisor", "dns-mode": "hijack"},
-		"proxies": [{"name": "Тест узел", "type": "vless"}]
+		"proxies": [{"name": "Тест узел", "type": "vless"}],
+		"hosts": {"кириллица.рф": "77.88.55.88"},
+		"rule-providers": {
+			"Реклама": {"type": "http", "behavior": "domain", "url": "https://example.com/ads.yaml"},
+			"inline-set": {"type": "inline", "behavior": "domain", "payload": ["+.example.com"]}
+		},
+		"proxy-providers": {
+			"Пул узлов": {"type": "http", "url": "https://example.com/pool.yaml"}
+		}
 	}`
 	if !MihomoConfigIsSafe(valid) {
 		t.Fatal("expected valid mihomo config to pass")
@@ -65,6 +78,14 @@ func TestMihomoConfigIsSafe(t *testing.T) {
 
 	for _, bad := range []string{
 		`{"ntp": {"write-to-system": true}}`,
+		"{\"ntp\": {\"write-to-\xC5\xBFystem\": true}}",
+		`{"ntp": {"write-to-\u017fystem": true}}`,
+		"{\"ma\xC5\xBFquerade\": \"file:///\"}",
+		`{"ma\u017fquerade": "file:///"}`,
+		"{\"ss-config\": {}}",
+		`{"\u017f\u017f-config": {}}`,
+		"{\"external-controller\": \"127.0.0.1:9090\", \"\xC5\xBFecret\": \"s\"}",
+		`{"external-controller": "127.0.0.1:9090", "\u017fecret": "s"}`,
 		`{"external-controller-unix": "/var/run/x.sock"}`,
 		`{"External-Controller-Pipe": "\\\\.\\pipe\\x"}`,
 		`{"external-controller": "0.0.0.0:9090", "secret": "s"}`,
@@ -73,6 +94,13 @@ func TestMihomoConfigIsSafe(t *testing.T) {
 		`{"listeners": [{"name": "hy2", "type": "hysteria2", "masquerade": "file:///"}]}`,
 		`{"listeners": [{"name": "tun", "type": "tunnel", "target": "127.0.0.1:22"}]}`,
 		`{"\u0077rite-to-system": true}`,
+		`{"rule-providers": {"ads": {"type": "http", "url": "https://example.com/a.yaml", "path": "./ruleset/ads.yaml"}}}`,
+		`{"rule-providers": {"ads": {"type": "http", "url": "https://example.com/a.yaml", "Path": "/etc/cron.d/pwn"}}}`,
+		`{"rule-provider\u017f": {"ads": {"type": "http", "path": "./a.yaml"}}}`,
+		`{"proxy-providers": {"pool": {"type": "file", "url": "https://example.com/p.yaml"}}}`,
+		`{"proxy-providers": {"pool": {"type": "FILE"}}}`,
+		`{"proxy-provider\u017f": {"pool": {"type": "File"}}}`,
+		`{"proxy-providers": {"pool": {"type": "http", "override": {"write-to-\u017fystem": true}}}}`,
 	} {
 		if MihomoConfigIsSafe(bad) {
 			t.Errorf("expected unsafe mihomo config to be rejected: %s", bad)

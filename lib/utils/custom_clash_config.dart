@@ -541,6 +541,7 @@ class CustomClashConfig {
       if (groups.isNotEmpty) 'proxy-groups': groups,
       'rules': ['MATCH,$target'],
     };
+    CoreConfigGuard.stripMihomoDeniedKeys(out);
     return _aliasCommaTargets(_aliasTrimmedTarget(out));
   }
 
@@ -602,7 +603,7 @@ class CustomClashConfig {
   }) {
     final out = (jsonDecode(jsonEncode(map)) as Map).cast<String, dynamic>();
     out.removeWhere((key, _) {
-      final lower = key.toLowerCase();
+      final lower = CoreConfigGuard.foldGoAsciiKey(key);
       return _remarkKeys.contains(lower) || _strippedKeys.contains(lower);
     });
     CoreConfigGuard.stripMihomoDeniedKeys(out);
@@ -622,7 +623,9 @@ class CustomClashConfig {
     final keptDns = out['dns'];
     if (keptDns is Map) {
       out['dns'] = {...keptDns}
-        ..removeWhere((k, _) => '$k'.toLowerCase() == 'listen');
+        ..removeWhere(
+          (k, _) => CoreConfigGuard.foldGoAsciiKey('$k') == 'listen',
+        );
     }
 
     out['rules'] = _mergeRules(
@@ -648,6 +651,7 @@ class CustomClashConfig {
     }
 
     out.addAll(extra);
+    CoreConfigGuard.stripMihomoDeniedKeys(out);
     return _aliasCommaTargets(_aliasTrimmedTarget(out));
   }
 

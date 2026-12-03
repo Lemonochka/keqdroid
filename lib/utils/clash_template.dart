@@ -3,7 +3,9 @@ import 'dart:convert';
 import '../models/app_settings.dart';
 import '../models/server_item.dart';
 import '../tunnel/vpn_backend.dart';
+import 'core_config_guard.dart';
 import 'custom_clash_config.dart';
+import 'multi_ping_config.dart';
 import 'vpn_core_support.dart';
 
 enum ClashMemberKind { node, group, direct, block, other }
@@ -137,7 +139,7 @@ class ClashTemplate {
     final allProxies = [
       for (final p in config.proxies)
         if ((p['name']?.toString() ?? '').isNotEmpty) p['name'].toString(),
-    ];
+    ]..sort();
     final raw = config.map['proxy-groups'];
     if (raw is! List) return null;
     final byName = <String, Map<String, dynamic>>{
@@ -146,6 +148,19 @@ class ClashTemplate {
           g['name'].toString(): g.cast<String, dynamic>(),
     };
     if (byName.isEmpty) return null;
+    final typeByName = <String, String>{
+      'DIRECT': 'Direct',
+      'REJECT': 'Reject',
+      'REJECT-DROP': 'RejectDrop',
+      'PASS': 'Pass',
+      'PASS-RULE': 'PassRule',
+      'COMPATIBLE': 'Compatible',
+      for (final p in config.proxies)
+        if ((p['name']?.toString() ?? '').isNotEmpty)
+          p['name'].toString(): p['type']?.toString() ?? '',
+      for (final MapEntry(key: name, value: g) in byName.entries)
+        name: g['type']?.toString() ?? '',
+    };
     // на relay и незнакомом типе ядро отказало бы всему шаблону, а узлами подписка работает (outboundgroup/parser.go)
     if (byName.values.any(
       (g) => !_groupTypes.contains(g['type']?.toString()),
@@ -166,7 +181,7 @@ class ClashTemplate {
           _isSet(g['use']) ||
           _isSet(g['include-all']) ||
           _isSet(g['include-all-providers']);
-      final members = _members(g, allProxies);
+      final members = _members(g, allProxies, typeByName);
       if (members.length < 2 && !fromProviders) continue;
       final def = g['default-selected']?.toString();
       groups.add(
@@ -186,7 +201,7 @@ class ClashTemplate {
     if (groups.isEmpty) return null;
     // нажатый сервер ставится в главную сам, но группы в ней (Public у Moondrop) иначе не выбрать ничем
     final mainGroup = byName[main]!;
-    final mainMembers = _members(mainGroup, allProxies);
+    final mainMembers = _members(mainGroup, allProxies, typeByName);
     if (mainMembers.any((m) => m != main && byName.containsKey(m))) {
       final mainDef = mainGroup['default-selected']?.toString();
       final mainFromProviders =
@@ -230,39 +245,43 @@ class ClashTemplate {
     return null;
   }
 
-  // как ядро (adapter/outboundgroup/parser.go): свои пункты, потом узлы по filter, без exclude-filter;
-  // у ядра regexp2, у нас RegExp, на простых шаблонах они совпадают, а непонятный фильтр не применяем
+  // как ядро (adapter/outboundgroup/parser.go и groupbase.go): свои пункты, потом узлы по filter,
+  // затем отсев по exclude-filter и exclude-type
   static List<String> _members(
     Map<String, dynamic> g,
     List<String> allProxies,
+    Map<String, String> typeByName,
   ) {
-    List<RegExp>? patterns(Object? raw) {
-      final text = raw?.toString() ?? '';
-      if (text.isEmpty) return null;
-      try {
-        return [for (final f in text.split('`')) RegExp(f)];
-      } on FormatException {
-        return null;
-      }
-    }
-
     final out = <String>[
       for (final m in (g['proxies'] is List ? g['proxies'] as List : const []))
         m.toString(),
     ];
     if (_isSet(g['include-all']) || _isSet(g['include-all-proxies'])) {
-      final filter = patterns(g['filter']);
+      final filter = MultiPingConfig.tryCompileBacktickRegexps(
+        g['filter']?.toString() ?? '',
+      );
       out.addAll(
         filter == null
             ? allProxies
             : allProxies.where((p) => filter.any((r) => r.hasMatch(p))),
       );
     }
-    final exclude = patterns(g['exclude-filter']);
+    final exclude = MultiPingConfig.tryCompileBacktickRegexps(
+      g['exclude-filter']?.toString() ?? '',
+    );
+    final excludeTypes = MultiPingConfig.parseExcludeTypes(
+      g['exclude-type']?.toString() ?? '',
+    );
     final seen = <String>{};
     return [
       for (final m in out)
-        if (seen.add(m) && !(exclude?.any((r) => r.hasMatch(m)) ?? false)) m,
+        if (seen.add(m) &&
+            !(exclude?.any((r) => r.hasMatch(m)) ?? false) &&
+            !MultiPingConfig.matchesMihomoExcludeType(
+              typeByName[m] ?? m,
+              excludeTypes,
+            ))
+          m,
     ];
   }
 
@@ -460,6 +479,7 @@ class ClashTemplate {
       if (profile is Map) ...profile.cast<String, dynamic>(),
       'store-selected': false,
     };
+    CoreConfigGuard.stripMihomoDeniedKeys(out);
     return const JsonEncoder.withIndent('  ').convert(out);
   }
 }

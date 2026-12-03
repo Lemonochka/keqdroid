@@ -37,7 +37,7 @@ class HysteriaLinkParams {
     } catch (_) {
       return false;
     }
-    final params = uri.queryParameters;
+    final params = _safeQueryParams(uri);
     if (params['version']?.trim() == '1') return true;
     return const [
       'upmbps',
@@ -47,6 +47,30 @@ class HysteriaLinkParams {
       'protocol',
       'auth_str',
     ].any((key) => (params[key] ?? '').trim().isNotEmpty);
+  }
+
+  static Map<String, String> _safeQueryParams(Uri uri) {
+    if (uri.query.isEmpty) return const {};
+    try {
+      return uri.queryParameters;
+    } on Object {
+      final out = <String, String>{};
+      for (final pair in uri.query.split('&')) {
+        if (pair.isEmpty) continue;
+        final eq = pair.indexOf('=');
+        try {
+          if (eq < 0) {
+            out[Uri.decodeQueryComponent(pair)] = '';
+          } else {
+            out[Uri.decodeQueryComponent(pair.substring(0, eq))] =
+                Uri.decodeQueryComponent(pair.substring(eq + 1));
+          }
+        } on Object {
+          continue;
+        }
+      }
+      return out;
+    }
   }
 
   // без порта 443 (Hysteria 2 URI Scheme); явный :0 оставляем, как v2rayN, Uri его от пропуска не отличает
@@ -107,18 +131,24 @@ class HysteriaLinkParams {
         for (final pair in uri.query.split('&')) {
           final eq = pair.indexOf('=');
           if (eq < 0) continue;
-          if (Uri.decodeComponent(pair.substring(0, eq)) != key) continue;
-          final value = Uri.decodeComponent(pair.substring(eq + 1)).trim();
-          if (value.isNotEmpty) return value;
+          try {
+            if (Uri.decodeComponent(pair.substring(0, eq)) != key) continue;
+            final value = Uri.decodeComponent(pair.substring(eq + 1)).trim();
+            if (value.isNotEmpty) return value;
+          } on Object {
+            continue;
+          }
         }
         return '';
       }
 
+      final params = _safeQueryParams(uri);
+
       String q(String key, [List<String> aliases = const []]) {
-        final v = uri.queryParameters[key];
+        final v = params[key];
         if (v != null && v.trim().isNotEmpty) return v.trim();
         for (final a in aliases) {
-          final av = uri.queryParameters[a];
+          final av = params[a];
           if (av != null && av.trim().isNotEmpty) return av.trim();
         }
         return '';

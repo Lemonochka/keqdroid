@@ -105,6 +105,9 @@ class Scanner {
         ok = SecretValue();
       } else if (top && !policy_.xray_log && name == "listeners") {
         ok = ListenersValue(depth + 1);
+      } else if (top && !policy_.xray_log &&
+                 (name == "rule-providers" || name == "proxy-providers")) {
+        ok = ProvidersValue(depth + 1);
       } else {
         ok = Value(depth + 1);
       }
@@ -228,7 +231,7 @@ class Scanner {
         } else {
           std::string value;
           bool value_ascii = true;
-          if (!String(&value, &value_ascii)) return false;
+          if (!String(&value, &value_ascii) || !value_ascii) return false;
           if (!IsSafeInboundListen(Lower(value))) return false;
         }
       } else if (!Value(depth + 1)) {
@@ -318,6 +321,59 @@ class Scanner {
     }
   }
 
+  bool ProvidersValue(int depth) {
+    if (Peek() == 'n') return Literal("null");
+    if (depth > 512 || !Consume('{')) return false;
+    SkipSpace();
+    if (Consume('}')) return true;
+    while (true) {
+      std::string key;
+      bool ascii = true;
+      if (!String(&key, &ascii)) return false;
+      if (Listed(policy_.denied_anywhere, Lower(key))) return false;
+      SkipSpace();
+      if (!Consume(':')) return false;
+      SkipSpace();
+      if (!ProviderObject(depth + 1)) return false;
+      SkipSpace();
+      if (Consume(',')) {
+        SkipSpace();
+        continue;
+      }
+      return Consume('}');
+    }
+  }
+
+  bool ProviderObject(int depth) {
+    if (depth > 512 || !Consume('{')) return false;
+    SkipSpace();
+    if (Consume('}')) return true;
+    while (true) {
+      std::string key;
+      bool ascii = true;
+      if (!String(&key, &ascii)) return false;
+      const std::string name = Lower(key);
+      if (Listed(policy_.denied_anywhere, name) || name == "path") return false;
+      SkipSpace();
+      if (!Consume(':')) return false;
+      SkipSpace();
+      if (name == "type") {
+        std::string value;
+        bool value_ascii = true;
+        if (!String(&value, &value_ascii)) return false;
+        if (TrimSpace(Lower(value)) == "file") return false;
+      } else if (!Value(depth + 1)) {
+        return false;
+      }
+      SkipSpace();
+      if (Consume(',')) {
+        SkipSpace();
+        continue;
+      }
+      return Consume('}');
+    }
+  }
+
   bool Value(int depth) {
     if (depth > 512) return false;
     const char c = Peek();
@@ -395,7 +451,14 @@ class Scanner {
           }
           if (code >= 0x80) {
             *ascii = false;
-            out->push_back('?');
+            if (code < 0x800) {
+              out->push_back(static_cast<char>(0xC0 | (code >> 6)));
+              out->push_back(static_cast<char>(0x80 | (code & 0x3F)));
+            } else {
+              out->push_back(static_cast<char>(0xE0 | (code >> 12)));
+              out->push_back(static_cast<char>(0x80 | ((code >> 6) & 0x3F)));
+              out->push_back(static_cast<char>(0x80 | (code & 0x3F)));
+            }
           } else {
             out->push_back(static_cast<char>(code));
           }
@@ -461,11 +524,42 @@ class Scanner {
   }
 
   static std::string Lower(const std::string& v) {
-    std::string out = v;
-    for (char& c : out) {
-      if (c >= 'A' && c <= 'Z') c = static_cast<char>(c - 'A' + 'a');
+    std::string out;
+    out.reserve(v.size());
+    for (std::size_t i = 0; i < v.size(); ++i) {
+      const unsigned char c = static_cast<unsigned char>(v[i]);
+      if (c >= 'A' && c <= 'Z') {
+        out.push_back(static_cast<char>(c - 'A' + 'a'));
+      } else if (c == 0xC5 && i + 1 < v.size() &&
+                 static_cast<unsigned char>(v[i + 1]) == 0xBF) {
+        out.push_back('s');
+        ++i;
+      } else if (c == 0xE2 && i + 2 < v.size() &&
+                 static_cast<unsigned char>(v[i + 1]) == 0x84 &&
+                 static_cast<unsigned char>(v[i + 2]) == 0xAA) {
+        out.push_back('k');
+        i += 2;
+      } else {
+        out.push_back(static_cast<char>(c));
+      }
     }
     return out;
+  }
+
+  static std::string TrimSpace(const std::string& v) {
+    std::size_t start = 0;
+    while (start < v.size() &&
+           (v[start] == ' ' || v[start] == '\t' || v[start] == '\n' ||
+            v[start] == '\r')) {
+      ++start;
+    }
+    std::size_t end = v.size();
+    while (end > start &&
+           (v[end - 1] == ' ' || v[end - 1] == '\t' || v[end - 1] == '\n' ||
+            v[end - 1] == '\r')) {
+      --end;
+    }
+    return v.substr(start, end - start);
   }
 
   const std::string& s_;

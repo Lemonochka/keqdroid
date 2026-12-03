@@ -825,7 +825,26 @@ class MihomoConfigGen {
     final name = scheme.group(1)!.toLowerCase();
     if (!_dnsSchemes.contains(name)) return null;
     final local = scheme.group(2) != null && name != 'dhcp';
-    return '$name://${v.substring(scheme.end)}${local ? '#DIRECT' : ''}';
+    final rest = name == 'dhcp'
+        ? v.substring(scheme.end)
+        : _bracketBareIpv6InRest(v.substring(scheme.end));
+    return '$name://$rest${local ? '#DIRECT' : ''}';
+  }
+
+  static String _bracketBareIpv6InRest(String rest) {
+    final cut = rest.indexOf(RegExp(r'[/?#]'));
+    final authority = cut < 0 ? rest : rest.substring(0, cut);
+    final tail = cut < 0 ? '' : rest.substring(cut);
+    if (authority.isEmpty || authority.startsWith('[')) return rest;
+    final at = authority.lastIndexOf('@');
+    final prefix = at < 0 ? '' : authority.substring(0, at + 1);
+    final hostPart = at < 0 ? authority : authority.substring(at + 1);
+    if (!hostPart.contains(':')) return rest;
+    final ip = InternetAddress.tryParse(hostPart);
+    if (ip != null && ip.type == InternetAddressType.IPv6) {
+      return '$prefix[$hostPart]$tail';
+    }
+    return rest;
   }
 
   static String _logLevel(String xrayLevel) =>
@@ -910,9 +929,30 @@ class MihomoConfigGen {
   }
 
   static String _param(Uri uri, String key, [String def = '']) {
-    final all = uri.queryParametersAll[key];
-    if (all == null || all.isEmpty) return def;
-    return all.first.isNotEmpty ? all.first : def;
+    if (uri.query.isEmpty) return def;
+    try {
+      final all = uri.queryParametersAll[key];
+      if (all == null || all.isEmpty) return def;
+      return all.first.isNotEmpty ? all.first : def;
+    } on Object {
+      for (final pair in uri.query.split('&')) {
+        if (pair.isEmpty) continue;
+        final eq = pair.indexOf('=');
+        try {
+          final k = Uri.decodeQueryComponent(
+            eq < 0 ? pair : pair.substring(0, eq),
+          );
+          if (k != key) continue;
+          final v = eq < 0
+              ? ''
+              : Uri.decodeQueryComponent(pair.substring(eq + 1));
+          return v.isNotEmpty ? v : def;
+        } on Object {
+          continue;
+        }
+      }
+      return def;
+    }
   }
 
   // + не трогаем: панели его не кодируют, а queryParameters делает из него пробел
@@ -920,8 +960,12 @@ class MihomoConfigGen {
     for (final pair in uri.query.split('&')) {
       final eq = pair.indexOf('=');
       if (eq < 0) continue;
-      if (Uri.decodeComponent(pair.substring(0, eq)) != key) continue;
-      return Uri.decodeComponent(pair.substring(eq + 1));
+      try {
+        if (Uri.decodeComponent(pair.substring(0, eq)) != key) continue;
+        return Uri.decodeComponent(pair.substring(eq + 1));
+      } on Object {
+        continue;
+      }
     }
     return '';
   }
@@ -931,13 +975,34 @@ class MihomoConfigGen {
   static Map<String, dynamic>? _echOpts(String raw) {
     final value = raw.trim();
     if (value.isEmpty) return null;
-    if (!value.contains('://')) return {'enable': true, 'config': value};
+    if (!value.contains('://')) {
+      return {'enable': true, 'config': _normalizeEchConfig(value)};
+    }
     final name = value.split('+').first.trim();
     return {
       'enable': true,
       if (name.isNotEmpty && !name.contains('://')) 'query-server-name': name,
     };
   }
+
+  static String _normalizeEchConfig(String value) {
+    if (value.startsWith('-----BEGIN')) return value;
+    final std = value
+        .replaceAll(RegExp(r'\s+'), '')
+        .replaceAll('-', '+')
+        .replaceAll('_', '/');
+    try {
+      return base64.normalize(std);
+    } on FormatException {
+      return value;
+    }
+  }
+
+  static String _normalizeRealityBase64(String raw) => raw
+      .trim()
+      .replaceAll('+', '-')
+      .replaceAll('/', '_')
+      .replaceFirst(RegExp(r'=+$'), '');
 
   // REALITY в xray с 26.9.9 молча отказывает приветствию без X25519MLKEM768 (REALITY authentication failed),
   // а mihomo без флага ключ вырезает; ключ несут только профили chrome, firefox у mihomo застрял на 120
@@ -946,7 +1011,7 @@ class MihomoConfigGen {
     required String shortId,
   }) {
     return {
-      'public-key': publicKey,
+      'public-key': _normalizeRealityBase64(publicKey),
       'short-id': shortId,
       'support-x25519mlkem768': true,
     };
@@ -970,8 +1035,9 @@ class MihomoConfigGen {
     required String network,
     required String host,
   }) {
-    _refuseForeignTransport(protocol, network);
-    switch (network) {
+    final net = network.trim().toLowerCase();
+    _refuseForeignTransport(protocol, net);
+    switch (net) {
       case '' || 'tcp' || 'raw':
         // маскировка HTTP у mihomo отдельный network, а не флаг: без неё сервер ждёт заголовки и молчит
         if (_param(uri, 'headerType').toLowerCase() == 'http') {
@@ -1071,13 +1137,17 @@ class MihomoConfigGen {
     if (query >= 0) {
       final parsed = Uri.tryParse(rawPath);
       if (parsed != null) {
-        final params = Map<String, String>.from(parsed.queryParameters);
-        size ??= int.tryParse(params.remove('ed') ?? '');
-        final inPath = params.remove('eh') ?? '';
-        if (header.isEmpty) header = inPath;
-        path = params.isEmpty
-            ? rawPath.substring(0, query)
-            : Uri(path: parsed.path, queryParameters: params).toString();
+        try {
+          final params = Map<String, String>.from(parsed.queryParameters);
+          size ??= int.tryParse(params.remove('ed') ?? '');
+          final inPath = params.remove('eh') ?? '';
+          if (header.isEmpty) header = inPath;
+          path = params.isEmpty
+              ? rawPath.substring(0, query)
+              : Uri(path: parsed.path, queryParameters: params).toString();
+        } on Object {
+          path = rawPath;
+        }
       }
     }
     return (path: path, size: size, header: header.isEmpty ? null : header);
@@ -1345,7 +1415,7 @@ class MihomoConfigGen {
       throw ArgumentError('${type.toUpperCase()} requires UUID in userInfo');
     }
 
-    final security = _param(uri, 'security', 'none');
+    final security = _param(uri, 'security', 'none').trim().toLowerCase();
     final sni = _param(uri, 'sni', _param(uri, 'host', uri.host));
     final fp = _param(uri, 'fp');
 
@@ -1383,7 +1453,7 @@ class MihomoConfigGen {
       out,
       uri,
       protocol: type,
-      network: _param(uri, 'type', 'tcp'),
+      network: _param(uri, 'type', 'tcp').trim().toLowerCase(),
       host: sni,
     );
     return out;
@@ -1431,7 +1501,7 @@ class MihomoConfigGen {
       'udp': true,
       ..._packetEncoding('', vmess: true),
     };
-    if (s('tls') == 'tls') {
+    if (s('tls').trim().toLowerCase() == 'tls') {
       out['tls'] = true;
       if (sni.isNotEmpty) out['servername'] = sni;
       final fp = s('fp');
@@ -1445,14 +1515,14 @@ class MihomoConfigGen {
       _assignCertPin(out, s('pcs'));
     }
 
-    final net = s('net', 'tcp');
+    final net = s('net', 'tcp').trim().toLowerCase();
     final synthetic = Uri(
       scheme: 'vmess',
       host: host.isEmpty ? 'x' : host,
       queryParameters: {
         'type': net,
         // type в json vmess задаёт заголовок маскировки, а не транспорт
-        'headerType': s('type'),
+        'headerType': s('type').trim().toLowerCase(),
         'path': s('path', '/'),
         'host': s('host'),
         'serviceName': s('path'),
@@ -1507,7 +1577,7 @@ class MihomoConfigGen {
       'client-fingerprint': fp.isNotEmpty ? fp : defaultTlsFingerprint,
       'ech-opts': ?_echOpts(_rawParam(uri, 'ech')),
     };
-    final network = _param(uri, 'type', 'tcp');
+    final network = _param(uri, 'type', 'tcp').trim().toLowerCase();
     final alpn = _alpn(_param(uri, 'alpn'));
     if (alpn != null) out['alpn'] = _alpnForTrojan(network, alpn);
     // без reality-opts trojan шёл обычным TLS и получал сертификат маскировочного сайта
@@ -1730,10 +1800,10 @@ class MihomoConfigGen {
       'port': uri.hasPort ? uri.port : 443,
       'udp': true,
       if (split > 0) ...{
-        'uuid': Uri.decodeComponent(userInfo.substring(0, split)),
-        'password': Uri.decodeComponent(userInfo.substring(split + 1)),
+        'uuid': _unescaped(userInfo.substring(0, split)),
+        'password': _unescaped(userInfo.substring(split + 1)),
       } else
-        'token': Uri.decodeComponent(userInfo),
+        'token': _unescaped(userInfo),
     };
 
     final sni = _param(uri, 'sni', _param(uri, 'peer'));
@@ -1776,7 +1846,7 @@ class MihomoConfigGen {
     final userInfo = uri.userInfo;
     if (userInfo.isEmpty) throw ArgumentError('AnyTLS requires password');
     final split = userInfo.indexOf(':');
-    final password = Uri.decodeComponent(
+    final password = _unescaped(
       split >= 0 ? userInfo.substring(split + 1) : userInfo,
     );
 

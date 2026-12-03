@@ -3,35 +3,46 @@
 library;
 
 int migrateDeprecatedXrayFields(Map<String, dynamic> config) {
-  final outbounds = config['outbounds'];
-  if (outbounds is! List) return 0;
+  final rawOutbounds = config['outbounds'];
+  if (rawOutbounds is! List) return 0;
+  final outbounds = config['outbounds'] = <Object?>[
+    for (final item in rawOutbounds)
+      item is Map ? Map<String, dynamic>.from(item) : item,
+  ];
   var migrated = 0;
   for (final outbound in outbounds) {
-    if (outbound is! Map) continue;
+    if (outbound is! Map<String, dynamic>) continue;
     final protocol = outbound['protocol']?.toString().toLowerCase();
     if (protocol == 'dns' && _migrateDnsOutbound(outbound)) migrated++;
     if (protocol == 'freedom' && _migrateFreedomStrategy(outbound)) migrated++;
-    if (_migrateWsHost(outbound)) migrated++;
+    final rawStream = outbound['streamSettings'];
+    if (rawStream is Map) {
+      final stream = Map<String, dynamic>.from(rawStream);
+      if (_migrateStreamHostHeaders(stream)) {
+        outbound['streamSettings'] = stream;
+        migrated++;
+      }
+    }
   }
   return migrated;
 }
 
 // вместе с rules старые поля ядро не принимает, такой конфиг оставляем как есть
-bool _migrateDnsOutbound(Map<dynamic, dynamic> outbound) {
-  final settings = outbound['settings'];
-  if (settings is! Map) return false;
-  if (!settings.containsKey('nonIPQuery') &&
-      !settings.containsKey('blockTypes')) {
+bool _migrateDnsOutbound(Map<String, dynamic> outbound) {
+  final rawSettings = outbound['settings'];
+  if (rawSettings is! Map) return false;
+  if (!rawSettings.containsKey('nonIPQuery') &&
+      !rawSettings.containsKey('blockTypes')) {
     return false;
   }
-  if (settings.containsKey('rules')) return false;
+  if (rawSettings.containsKey('rules')) return false;
 
-  final rawMode = settings['nonIPQuery'];
+  final rawMode = rawSettings['nonIPQuery'];
   if (rawMode != null && rawMode is! String) return false;
   final mode = rawMode is String && rawMode.isNotEmpty ? rawMode : 'reject';
   if (!const {'reject', 'drop', 'skip'}.contains(mode)) return false;
 
-  final rawTypes = settings['blockTypes'];
+  final rawTypes = rawSettings['blockTypes'];
   if (rawTypes != null && rawTypes is! List) return false;
   final types = <int>[];
   for (final t in (rawTypes as List?) ?? const []) {
@@ -39,6 +50,7 @@ bool _migrateDnsOutbound(Map<dynamic, dynamic> outbound) {
     types.add(t);
   }
 
+  final settings = outbound['settings'] = Map<String, dynamic>.from(rawSettings);
   settings
     ..remove('nonIPQuery')
     ..remove('blockTypes')
@@ -73,15 +85,15 @@ const _strategies = {
 };
 
 // свой targetStrategy на аутбаунде побеждает, поле freedom ядро тогда не читает
-bool _migrateFreedomStrategy(Map<dynamic, dynamic> outbound) {
-  final settings = outbound['settings'];
-  if (settings is! Map) return false;
-  if (!settings.containsKey('domainStrategy') &&
-      !settings.containsKey('targetStrategy')) {
+bool _migrateFreedomStrategy(Map<String, dynamic> outbound) {
+  final rawSettings = outbound['settings'];
+  if (rawSettings is! Map) return false;
+  if (!rawSettings.containsKey('domainStrategy') &&
+      !rawSettings.containsKey('targetStrategy')) {
     return false;
   }
-  final target = settings['targetStrategy'];
-  final domain = settings['domainStrategy'];
+  final target = rawSettings['targetStrategy'];
+  final domain = rawSettings['domainStrategy'];
   if ((target != null && target is! String) ||
       (domain != null && domain is! String)) {
     return false;
@@ -91,6 +103,7 @@ bool _migrateFreedomStrategy(Map<dynamic, dynamic> outbound) {
       : (domain is String ? domain : '');
   if (!_strategies.contains(value.toLowerCase())) return false;
 
+  final settings = outbound['settings'] = Map<String, dynamic>.from(rawSettings);
   settings
     ..remove('targetStrategy')
     ..remove('domainStrategy');
@@ -101,36 +114,105 @@ bool _migrateFreedomStrategy(Map<dynamic, dynamic> outbound) {
     return true;
   }
 
-  final stream = outbound['streamSettings'] is Map
-      ? outbound['streamSettings'] as Map
-      : (outbound['streamSettings'] = <String, dynamic>{});
-  final sockopt = stream['sockopt'] is Map
-      ? stream['sockopt'] as Map
-      : (stream['sockopt'] = <String, dynamic>{});
+  final rawStream = outbound['streamSettings'];
+  final stream = outbound['streamSettings'] = rawStream is Map
+      ? Map<String, dynamic>.from(rawStream)
+      : <String, dynamic>{};
+  final rawSockopt = stream['sockopt'];
+  final sockopt = stream['sockopt'] = rawSockopt is Map
+      ? Map<String, dynamic>.from(rawSockopt)
+      : <String, dynamic>{};
   sockopt['domainStrategy'] = value;
   return true;
 }
 
-bool _migrateWsHost(Map<dynamic, dynamic> outbound) {
-  final stream = outbound['streamSettings'];
+const _hostHeaderSettingsKeys = [
+  'wsSettings',
+  'httpupgradeSettings',
+  'xhttpSettings',
+  'splithttpSettings',
+];
+
+bool migrateStreamSettingsHostHeaders(Object? stream) =>
+    _migrateStreamHostHeaders(stream);
+
+bool _migrateStreamHostHeaders(Object? stream) {
   if (stream is! Map) return false;
-  final ws = stream['wsSettings'];
-  if (ws is! Map) return false;
-  final headers = ws['headers'];
-  if (headers is! Map) return false;
+  var changed = false;
+  for (final settingsKey in _hostHeaderSettingsKeys) {
+    final rawSettings = stream[settingsKey];
+    if (rawSettings is! Map) continue;
+    final settings = Map<String, dynamic>.from(rawSettings);
+    var settingsChanged = false;
+    final isXhttp =
+        settingsKey == 'xhttpSettings' || settingsKey == 'splithttpSettings';
+    if (_extractHostHeaderInto(settings, settings)) settingsChanged = true;
+    if (isXhttp) {
+      final rawExtra = settings['extra'];
+      if (rawExtra is Map) {
+        final extra = Map<String, dynamic>.from(rawExtra);
+        var extraChanged = false;
+        if (_extractHostHeaderInto(extra, settings)) extraChanged = true;
+        final rawExtraDl = extra['downloadSettings'];
+        if (rawExtraDl is Map) {
+          final extraDl = Map<String, dynamic>.from(rawExtraDl);
+          if (_migrateStreamHostHeaders(extraDl)) {
+            extra['downloadSettings'] = extraDl;
+            extraChanged = true;
+          }
+        }
+        if (extraChanged) {
+          settingsChanged = true;
+          if (extra.isEmpty) {
+            settings.remove('extra');
+          } else {
+            settings['extra'] = extra;
+          }
+        }
+      }
+      final rawDl = settings['downloadSettings'];
+      if (rawDl is Map) {
+        final dl = Map<String, dynamic>.from(rawDl);
+        if (_migrateStreamHostHeaders(dl)) {
+          settings['downloadSettings'] = dl;
+          settingsChanged = true;
+        }
+      }
+    }
+    if (settingsChanged) {
+      stream[settingsKey] = settings;
+      changed = true;
+    }
+  }
+  return changed;
+}
+
+bool _extractHostHeaderInto(
+  Map<String, dynamic> headersOwner,
+  Map<String, dynamic> hostOwner,
+) {
+  final rawHeaders = headersOwner['headers'];
+  if (rawHeaders is! Map) return false;
   final hostKeys = [
-    for (final key in headers.keys)
+    for (final key in rawHeaders.keys)
       if (key.toString().toLowerCase() == 'host') key,
   ];
   if (hostKeys.isEmpty) return false;
-  if (hostKeys.any((k) => headers[k] is! String)) return false;
+  if (hostKeys.any((k) => rawHeaders[k] is! String)) return false;
 
-  final own = ws['host'];
+  final own = hostOwner['host'];
   if (own != null && own is! String) return false;
-  if (own is! String || own.isEmpty) ws['host'] = headers[hostKeys.first];
+  if (own is! String || own.isEmpty) {
+    hostOwner['host'] = rawHeaders[hostKeys.first];
+  }
+  final headers = Map<String, dynamic>.from(rawHeaders);
   for (final key in hostKeys) {
     headers.remove(key);
   }
-  if (headers.isEmpty) ws.remove('headers');
+  if (headers.isEmpty) {
+    headersOwner.remove('headers');
+  } else {
+    headersOwner['headers'] = headers;
+  }
   return true;
 }

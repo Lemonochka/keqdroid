@@ -156,6 +156,8 @@ func (sc *scanner) object(depth int, top bool) bool {
 			ok = sc.secretValue()
 		} else if top && !sc.policy.xrayLog && name == "listeners" {
 			ok = sc.listenersValue(depth + 1)
+		} else if top && !sc.policy.xrayLog && (name == "rule-providers" || name == "proxy-providers") {
+			ok = sc.providersValue(depth + 1)
 		} else {
 			ok = sc.value(depth + 1)
 		}
@@ -318,8 +320,8 @@ func (sc *scanner) inboundObject(depth int) bool {
 					return false
 				}
 			} else {
-				val, _, ok := sc.readString()
-				if !ok || !isSafeInboundListen(asciiLower(val)) {
+				val, valASCII, ok := sc.readString()
+				if !ok || !valASCII || !isSafeInboundListen(asciiLower(val)) {
 					return false
 				}
 			}
@@ -435,6 +437,81 @@ func (sc *scanner) listenerObject(depth int) bool {
 	}
 }
 
+func (sc *scanner) providersValue(depth int) bool {
+	if sc.peek() == 'n' {
+		return sc.literal("null")
+	}
+	if depth > 512 || !sc.consume('{') {
+		return false
+	}
+	sc.skipSpace()
+	if sc.consume('}') {
+		return true
+	}
+	for {
+		key, _, ok := sc.readString()
+		if !ok {
+			return false
+		}
+		if _, denied := sc.policy.deniedAnywhere[asciiLower(key)]; denied {
+			return false
+		}
+		sc.skipSpace()
+		if !sc.consume(':') {
+			return false
+		}
+		sc.skipSpace()
+		if !sc.providerObject(depth + 1) {
+			return false
+		}
+		sc.skipSpace()
+		if sc.consume(',') {
+			sc.skipSpace()
+			continue
+		}
+		return sc.consume('}')
+	}
+}
+
+func (sc *scanner) providerObject(depth int) bool {
+	if depth > 512 || !sc.consume('{') {
+		return false
+	}
+	sc.skipSpace()
+	if sc.consume('}') {
+		return true
+	}
+	for {
+		key, _, ok := sc.readString()
+		if !ok {
+			return false
+		}
+		name := asciiLower(key)
+		if _, denied := sc.policy.deniedAnywhere[name]; denied || name == "path" {
+			return false
+		}
+		sc.skipSpace()
+		if !sc.consume(':') {
+			return false
+		}
+		sc.skipSpace()
+		if name == "type" {
+			val, _, ok := sc.readString()
+			if !ok || asciiLower(strings.TrimSpace(val)) == "file" {
+				return false
+			}
+		} else if !sc.value(depth + 1) {
+			return false
+		}
+		sc.skipSpace()
+		if sc.consume(',') {
+			sc.skipSpace()
+			continue
+		}
+		return sc.consume('}')
+	}
+}
+
 func (sc *scanner) value(depth int) bool {
 	if depth > 512 {
 		return false
@@ -529,7 +606,14 @@ func (sc *scanner) readString() (string, bool, bool) {
 			}
 			if code >= 0x80 {
 				ascii = false
-				out.WriteByte('?')
+				if code < 0x800 {
+					out.WriteByte(byte(0xC0 | (code >> 6)))
+					out.WriteByte(byte(0x80 | (code & 0x3F)))
+				} else {
+					out.WriteByte(byte(0xE0 | (code >> 12)))
+					out.WriteByte(byte(0x80 | ((code >> 6) & 0x3F)))
+					out.WriteByte(byte(0x80 | (code & 0x3F)))
+				}
 			} else {
 				out.WriteByte(byte(code))
 			}
@@ -592,10 +676,18 @@ func asciiLower(s string) string {
 	b.Grow(len(s))
 	for i := 0; i < len(s); i++ {
 		c := s[i]
-		if c >= 'A' && c <= 'Z' {
-			c += 'a' - 'A'
+		switch {
+		case c >= 'A' && c <= 'Z':
+			b.WriteByte(c + ('a' - 'A'))
+		case c == 0xC5 && i+1 < len(s) && s[i+1] == 0xBF:
+			b.WriteByte('s')
+			i++
+		case c == 0xE2 && i+2 < len(s) && s[i+1] == 0x84 && s[i+2] == 0xAA:
+			b.WriteByte('k')
+			i += 2
+		default:
+			b.WriteByte(c)
 		}
-		b.WriteByte(c)
 	}
 	return b.String()
 }

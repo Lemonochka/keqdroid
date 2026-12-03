@@ -78,11 +78,25 @@ const _geositeAliases = {
 // незнакомый код на известные, если для него есть замена и вся она есть в базе, иначе null
 List<String>? geoSubstitutes(String token, GeoAssetIndex index) {
   final trimmed = token.trim();
-  final colon = trimmed.indexOf(':');
-  if (colon < 0) return null;
-  if (trimmed.substring(0, colon).toLowerCase() != 'geosite') return null;
-  final targets =
-      _geositeAliases[trimmed.substring(colon + 1).trim().toLowerCase()];
+  if (trimmed.startsWith('!')) return null;
+  final lower = trimmed.toLowerCase();
+  String? rawCode;
+  if (lower.startsWith('geosite:')) {
+    rawCode = lower.substring('geosite:'.length).trim();
+  } else {
+    for (final prefix in const [
+      'ext:geosite.dat:',
+      'ext-domain:geosite.dat:',
+      'ext-site:geosite.dat:',
+    ]) {
+      if (lower.startsWith(prefix)) {
+        rawCode = lower.substring(prefix.length).trim();
+        break;
+      }
+    }
+  }
+  if (rawCode == null) return null;
+  final targets = _geositeAliases[rawCode];
   if (targets == null ||
       !targets.every((t) => index.geositeCodes.contains(t.split('@').first))) {
     return null;
@@ -91,18 +105,58 @@ List<String>? geoSubstitutes(String token, GeoAssetIndex index) {
 }
 
 bool isKnownGeoToken(String token, GeoAssetIndex index) {
-  final lower = token.trim().toLowerCase();
-  final isGeoip = lower.startsWith('geoip:');
-  final isGeosite = lower.startsWith('geosite:');
-  if (!isGeoip && !isGeosite) return true;
+  var lower = token.trim().toLowerCase();
+  while (lower.startsWith('!')) {
+    lower = lower.substring(1).trimLeft();
+  }
+  final bool checkGeoip;
+  final String rest;
+  if (lower.startsWith('geoip:')) {
+    checkGeoip = true;
+    rest = lower.substring('geoip:'.length);
+  } else if (lower.startsWith('geosite:')) {
+    checkGeoip = false;
+    rest = lower.substring('geosite:'.length);
+  } else if (lower.startsWith('ext:') ||
+      lower.startsWith('ext-ip:') ||
+      lower.startsWith('ext-domain:') ||
+      lower.startsWith('ext-site:')) {
+    final firstColon = lower.indexOf(':');
+    final prefix = lower.substring(0, firstColon + 1);
+    final body = lower.substring(firstColon + 1);
+    final secondColon = body.indexOf(':');
+    if (secondColon <= 0) return false;
+    final file = body.substring(0, secondColon).trim();
+    if (file.isEmpty) return false;
+    rest = body.substring(secondColon + 1);
+    if (file == 'geoip.dat' &&
+        prefix != 'ext-domain:' &&
+        prefix != 'ext-site:') {
+      checkGeoip = true;
+    } else if (file == 'geosite.dat' && prefix != 'ext-ip:') {
+      checkGeoip = false;
+    } else {
+      var customCode = rest.trim();
+      while (customCode.startsWith('!')) {
+        customCode = customCode.substring(1).trimLeft();
+      }
+      final attr = customCode.indexOf('@');
+      if (attr >= 0) customCode = customCode.substring(0, attr).trim();
+      return customCode.isNotEmpty;
+    }
+  } else {
+    return true;
+  }
 
-  var code = lower.substring(lower.indexOf(':') + 1).trim();
-  if (code.startsWith('!')) code = code.substring(1).trim();
+  var code = rest.trim();
+  while (code.startsWith('!')) {
+    code = code.substring(1).trimLeft();
+  }
   final attr = code.indexOf('@');
   if (attr >= 0) code = code.substring(0, attr).trim();
   if (code.isEmpty) return false;
 
-  final known = isGeoip ? index.geoipCodes : index.geositeCodes;
+  final known = checkGeoip ? index.geoipCodes : index.geositeCodes;
   // база не прочиталась, не нам решать, что код неверный
   if (known.isEmpty) return true;
   return known.contains(code);

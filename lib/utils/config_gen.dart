@@ -8,6 +8,7 @@ import '../models/xray_core_settings.dart';
 import '../tunnel/app_routing_mode.dart';
 import '../utils/core_config_guard.dart';
 import '../utils/custom_xray_config.dart';
+import '../utils/deprecated_xray_fields.dart';
 import '../utils/desktop_tun.dart';
 import '../utils/exit_ip_probe.dart';
 import '../utils/fake_ip.dart';
@@ -283,7 +284,7 @@ class ConfigGeneratorV2 {
     }
     final alpn = _splitAlpn(alpnQuery);
     if (alpn != null) tls['alpn'] = _alpnForNetwork(network, alpn);
-    final ech = echConfigList?.trim() ?? '';
+    final ech = _normalizeEchValue(echConfigList ?? '');
     if (ech.isNotEmpty) tls['echConfigList'] = ech;
     final pin = ProxyLink.normalizeCertSha256PinsCsv(
       pinnedPeerCertSha256 ?? '',
@@ -294,16 +295,69 @@ class ConfigGeneratorV2 {
     return tls;
   }
 
+  static String _normalizeRealityBase64(String raw) => raw
+      .trim()
+      .replaceAll('+', '-')
+      .replaceAll('/', '_')
+      .replaceFirst(RegExp(r'=+$'), '');
+
+  static String _normalizeEchValue(String raw) {
+    final value = raw.trim();
+    if (value.isEmpty ||
+        value.contains('://') ||
+        value.startsWith('-----BEGIN')) {
+      return value;
+    }
+    final std = value
+        .replaceAll(RegExp(r'\s+'), '')
+        .replaceAll('-', '+')
+        .replaceAll('_', '/');
+    try {
+      return base64.normalize(std);
+    } on FormatException {
+      return value;
+    }
+  }
+
   // + не трогаем: запрос по RFC 3986, а не по правилам формы
   static String _rawQueryParam(Uri uri, String key, String def) {
     for (final pair in uri.query.split('&')) {
       final eq = pair.indexOf('=');
       if (eq < 0) continue;
-      if (Uri.decodeComponent(pair.substring(0, eq)) != key) continue;
-      final value = Uri.decodeComponent(pair.substring(eq + 1));
-      if (value.isNotEmpty) return value;
+      try {
+        if (Uri.decodeComponent(pair.substring(0, eq)) != key) continue;
+        final value = Uri.decodeComponent(pair.substring(eq + 1));
+        if (value.isNotEmpty) return value;
+      } on Object {
+        continue;
+      }
     }
     return def;
+  }
+
+  static String? _queryParamFirst(Uri uri, String key) {
+    if (uri.query.isEmpty) return null;
+    try {
+      final vals = uri.queryParametersAll[key];
+      return (vals == null || vals.isEmpty) ? null : vals.first;
+    } on Object {
+      for (final pair in uri.query.split('&')) {
+        if (pair.isEmpty) continue;
+        final eq = pair.indexOf('=');
+        try {
+          final k = Uri.decodeQueryComponent(
+            eq < 0 ? pair : pair.substring(0, eq),
+          );
+          if (k != key) continue;
+          return eq < 0
+              ? ''
+              : Uri.decodeQueryComponent(pair.substring(eq + 1));
+        } on Object {
+          continue;
+        }
+      }
+      return null;
+    }
   }
 
   static String _decodeBase64UrlCompat(String input) {
@@ -514,12 +568,15 @@ class ConfigGeneratorV2 {
         final raw = _rawQueryParam(uri, key, '');
         return raw.isNotEmpty ? raw : def;
       }
-      final val = uri.queryParametersAll[key];
+      final val = _queryParamFirst(uri, key);
       if (val == null || val.isEmpty) return def;
-      return val.first.isNotEmpty ? val.first : def;
+      return val;
     }
 
-    final networkType = getParam('type', isHysteria ? 'hysteria' : 'tcp');
+    final networkType = getParam(
+      'type',
+      isHysteria ? 'hysteria' : 'tcp',
+    ).trim().toLowerCase();
 
     final Map<String, dynamic> outbound;
     Map<String, dynamic> streamSettings = {'network': networkType};
@@ -1061,10 +1118,13 @@ class ConfigGeneratorV2 {
   static List<String> _normalizeDomains(List<String> domains) => domains.map((
     d,
   ) {
-    final c = d.trim().toLowerCase();
+    final trimmed = d.trim();
+    final c = trimmed.toLowerCase();
+    if (c.startsWith('regexp:')) {
+      return 'regexp:${trimmed.substring('regexp:'.length)}';
+    }
     if (c.startsWith('domain:') ||
         c.startsWith('full:') ||
-        c.startsWith('regexp:') ||
         c.startsWith('geosite:')) {
       return c;
     }
@@ -1779,8 +1839,12 @@ class ConfigGeneratorV2 {
   }
 
   // extra у xray замещает весь блок XHTTP, от внешнего остаются host, path и mode
-  static Map<String, dynamic>? _xhttpExtra(String raw, String paddingBytes) {
+  static ({Map<String, dynamic>? extra, String extractedHost}) _xhttpExtra(
+    String raw,
+    String paddingBytes,
+  ) {
     Map<String, dynamic>? extra;
+    var extractedHost = '';
     final trimmed = raw.trim();
     if (trimmed.isNotEmpty) {
       try {
@@ -1788,6 +1852,26 @@ class ConfigGeneratorV2 {
         if (decoded is Map) {
           extra = Map<String, dynamic>.from(decoded);
           CoreConfigGuard.stripXrayDeniedKeys(extra, asciiKeysOnly: true);
+          final headers = extra['headers'];
+          if (headers is Map) {
+            final hostKeys = [
+              for (final k in headers.keys)
+                if (k.toString().toLowerCase() == 'host') k,
+            ];
+            if (hostKeys.isNotEmpty &&
+                hostKeys.every((k) => headers[k] is String)) {
+              extractedHost = (headers[hostKeys.first] as String).trim();
+              final copyHeaders = Map<String, dynamic>.from(headers);
+              for (final k in hostKeys) {
+                copyHeaders.remove(k.toString());
+              }
+              if (copyHeaders.isEmpty) {
+                extra.remove('headers');
+              } else {
+                extra['headers'] = copyHeaders;
+              }
+            }
+          }
         }
       } on FormatException {
         // битый extra: сервер без паддинга лучше, чем не добавившийся
@@ -1799,29 +1883,51 @@ class ConfigGeneratorV2 {
       extra.putIfAbsent('xPaddingBytes', () => padding);
     }
     final download = extra?['downloadSettings'];
-    if (download is Map<String, dynamic>) _fillDownloadFingerprint(download);
-    return (extra == null || extra.isEmpty) ? null : extra;
+    if (download is Map) {
+      final dlMap = Map<String, dynamic>.from(download);
+      _fillDownloadFingerprint(dlMap);
+      migrateStreamSettingsHostHeaders(dlMap);
+      extra!['downloadSettings'] = dlMap;
+    }
+    return (
+      extra: (extra == null || extra.isEmpty) ? null : extra,
+      extractedHost: extractedHost,
+    );
   }
 
   // у downloadSettings своё TLS-соединение, без отпечатка ядро представилось бы Chrome
   static void _fillDownloadFingerprint(Map<String, dynamic> download) {
-    final key = switch (download['security']?.toString().toLowerCase()) {
+    final key = switch (download['security']?.toString().trim().toLowerCase()) {
       'tls' => 'tlsSettings',
       'reality' => 'realitySettings',
       _ => null,
     };
     if (key == null) return;
+    download['security'] = key == 'tlsSettings' ? 'tls' : 'reality';
     final settings = download[key] is Map
         ? Map<String, dynamic>.from(download[key] as Map)
         : <String, dynamic>{};
     if ((settings['fingerprint']?.toString().trim() ?? '').isEmpty) {
       settings['fingerprint'] = defaultTlsFingerprint;
     }
-    final dlPin = settings['pinnedPeerCertSha256']?.toString() ?? '';
-    if (dlPin.trim().isNotEmpty) {
-      settings['pinnedPeerCertSha256'] = ProxyLink.normalizeCertSha256PinsCsv(
-        dlPin,
-      );
+    if (key == 'tlsSettings') {
+      final dlPin = settings['pinnedPeerCertSha256']?.toString() ?? '';
+      if (dlPin.trim().isNotEmpty) {
+        settings['pinnedPeerCertSha256'] = ProxyLink.normalizeCertSha256PinsCsv(
+          dlPin,
+        );
+      }
+      final dlEch = settings['echConfigList']?.toString() ?? '';
+      if (dlEch.trim().isNotEmpty) {
+        settings['echConfigList'] = _normalizeEchValue(dlEch);
+      }
+    } else {
+      for (final rKey in const ['publicKey', 'password', 'mldsa65Verify']) {
+        final rv = settings[rKey];
+        if (rv is String && rv.trim().isNotEmpty) {
+          settings[rKey] = _normalizeRealityBase64(rv);
+        }
+      }
     }
     download[key] = settings;
   }
@@ -1972,12 +2078,12 @@ class ConfigGeneratorV2 {
 
     return (String key, [String def = '']) {
       final value = switch (key) {
-        'type' => raw('net'),
-        'headerType' => raw('type'),
-        'security' => raw('tls').toLowerCase() == 'tls' ? 'tls' : '',
+        'type' => raw('net').trim().toLowerCase(),
+        'headerType' => raw('type').trim().toLowerCase(),
+        'security' => raw('tls').trim().toLowerCase() == 'tls' ? 'tls' : '',
         'serviceName' => raw('path'),
         'seed' =>
-          const {'kcp', 'mkcp'}.contains(raw('net').toLowerCase())
+          const {'kcp', 'mkcp'}.contains(raw('net').trim().toLowerCase())
               ? raw('path')
               : raw('seed'),
         _ => raw(key),
@@ -2229,8 +2335,8 @@ class ConfigGeneratorV2 {
     String defaultSecurity = 'none',
     String? sniFallback,
   }) {
-    final type = getParam('type', 'tcp');
-    final security = getParam('security', defaultSecurity);
+    final type = getParam('type', 'tcp').trim().toLowerCase();
+    final security = getParam('security', defaultSecurity).trim().toLowerCase();
     final sni = getParam('sni', sniFallback ?? getParam('host', address));
 
     final stream = existing;
@@ -2249,15 +2355,15 @@ class ConfigGeneratorV2 {
       );
     } else if (security == 'reality') {
       final rfp = getParam('fp', '').trim();
+      final pqv = _normalizeRealityBase64(getParam('pqv'));
       stream['realitySettings'] = {
         'show': false,
         'fingerprint': rfp.isNotEmpty ? rfp : defaultTlsFingerprint,
         'serverName': sni,
-        'publicKey': getParam('pbk'),
+        'publicKey': _normalizeRealityBase64(getParam('pbk')),
         'shortId': getParam('sid'),
         'spiderX': getParam('spx'),
-        if (getParam('pqv').trim().isNotEmpty)
-          'mldsa65Verify': getParam('pqv').trim(),
+        if (pqv.isNotEmpty) 'mldsa65Verify': pqv,
       };
     }
 
@@ -2277,20 +2383,26 @@ class ConfigGeneratorV2 {
         final authority = getParam('authority');
         stream['grpcSettings'] = {
           'serviceName': getParam('serviceName'),
-          'multiMode': getParam('mode') == 'multi',
+          'multiMode': getParam('mode').trim().toLowerCase() == 'multi',
           if (authority.isNotEmpty) 'authority': authority,
         };
       case 'xhttp':
       case 'splithttp':
+        final extraResult = _xhttpExtra(
+          getParam('extra'),
+          getParam('x_padding_bytes', getParam('xPaddingBytes')),
+        );
         final host = getParam('host');
+        final effectiveHost = host.isNotEmpty
+            ? host
+            : (extraResult.extractedHost.isNotEmpty
+                  ? extraResult.extractedHost
+                  : sni);
         stream['xhttpSettings'] = {
           'path': getParam('path', '/'),
-          'host': host.isNotEmpty ? host : sni,
+          'host': effectiveHost,
           if (getParam('mode').isNotEmpty) 'mode': getParam('mode'),
-          'extra': ?_xhttpExtra(
-            getParam('extra'),
-            getParam('x_padding_bytes', getParam('xPaddingBytes')),
-          ),
+          'extra': ?extraResult.extra,
         };
       case 'httpupgrade':
         stream['httpupgradeSettings'] = {
@@ -2311,7 +2423,7 @@ class ConfigGeneratorV2 {
           if (masks != null) stream['finalmask'] = {'udp': masks};
         }
       case 'tcp' || 'raw':
-        if (getParam('headerType') == 'http') {
+        if (getParam('headerType').trim().toLowerCase() == 'http') {
           // пустой список путей ядро поймёт как запрос без пути, а по умолчанию у него /
           final path = getParam('path');
           final method = getParam('method');

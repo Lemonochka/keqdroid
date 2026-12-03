@@ -2,14 +2,76 @@ library;
 
 import '../models/app_settings.dart';
 
-// пробел тоже: в домене и адресе его не бывает, а записи через пробел склеивались в одну мёртвую
-final _separators = RegExp(r'[\s,]+');
+// пробел делит домены и адреса, но внутри regexp: запятые в {1,3}, [...] и (...) резать токен не должны
+final _whitespace = RegExp(r'\s');
 
-List<String> routingEntries(String field) => field
-    .split(_separators)
-    .map((e) => e.trim())
-    .where((e) => e.isNotEmpty)
-    .toList();
+List<String> routingEntries(String field) {
+  final out = <String>[];
+  for (final rawLine in field.split(RegExp(r'[\r\n]+'))) {
+    final line = rawLine.trim();
+    if (line.isEmpty) continue;
+    if (!_whitespace.hasMatch(line) &&
+        line.toLowerCase().startsWith('regexp:')) {
+      out.add(line);
+      continue;
+    }
+    var i = 0;
+    while (i < line.length) {
+      while (i < line.length &&
+          (line[i] == ',' || _whitespace.hasMatch(line[i]))) {
+        i++;
+      }
+      if (i >= line.length) break;
+      final start = i;
+      final isRegexp =
+          i + 7 <= line.length &&
+          line.substring(i, i + 7).toLowerCase() == 'regexp:';
+      if (!isRegexp) {
+        while (i < line.length &&
+            line[i] != ',' &&
+            !_whitespace.hasMatch(line[i])) {
+          i++;
+        }
+      } else {
+        i += 7;
+        var inClass = false;
+        var classStart = -1;
+        var parenDepth = 0;
+        var braceDepth = 0;
+        while (i < line.length) {
+          final c = line[i];
+          if (c == r'\' && i + 1 < line.length) {
+            i += 2;
+            continue;
+          }
+          if (inClass) {
+            if (c == ']' && i > classStart) inClass = false;
+            i++;
+            continue;
+          }
+          if (_whitespace.hasMatch(c)) break;
+          if (c == ',' && parenDepth == 0 && braceDepth == 0) break;
+          if (c == '[') {
+            inClass = true;
+            classStart = i + (i + 1 < line.length && line[i + 1] == '^' ? 2 : 1);
+          } else if (c == '(') {
+            parenDepth++;
+          } else if (c == ')' && parenDepth > 0) {
+            parenDepth--;
+          } else if (c == '{') {
+            braceDepth++;
+          } else if (c == '}' && braceDepth > 0) {
+            braceDepth--;
+          }
+          i++;
+        }
+      }
+      final token = line.substring(start, i).trim();
+      if (token.isNotEmpty) out.add(token);
+    }
+  }
+  return out;
+}
 
 bool isRuleListUrl(String entry) {
   final lower = entry.trim().toLowerCase();
