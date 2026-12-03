@@ -61,4 +61,4 @@ gh attestation verify <файл> --repo Lemonochka/keqdroid
 sha256sum -c SHA256SUMS --ignore-missing
 ```
 
-Подпись `SHA256SUMS` проверяет само приложение. Для Windows этап подписи кода через SignPath был пропущен в 0.41.0. На macOS приложение подписано ad-hoc и выпущено без нотаризации Apple. [Сборка 0.41.0 в GitHub Actions](https://github.com/Lemonochka/keqdroid/actions/runs/46874911461)
+Подпись `SHA256SUMS` проверяет само приложение. Для Windows этап подписи кода через SignPath был пропущен в 0.41.1. На macOS приложение подписано ad-hoc и выпущено без нотаризации Apple. [Сборка 0.41.1 в GitHub Actions](https://github.com/Lemonochka/keqdroid/actions/runs/47054246436)

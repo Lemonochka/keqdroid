@@ -8,7 +8,7 @@ English | [Русский](BUILD.ru.md)
 - Android: Android Studio with the Android SDK, JDK 17 or newer
 - Windows: Visual Studio 2022 or newer with the Desktop development with C++ workload
 - Linux: Ubuntu 22.04, on its own or in WSL
-- macOS: macOS 13 or newer with Xcode Command Line Tools and Go (used to build the TUN daemon and re-embed core hashes after `codesign`)
+- macOS: macOS 13 or newer with full Xcode and Go (used to build the TUN daemon and re-embed core hashes after `codesign`)
 - Cores: Go and git, plus the Android NDK for the Android cores
 - Windows installer: Inno Setup 7.1.1
 
@@ -112,14 +112,14 @@ Windows cores are not fully stripped (`-w`, not `-s -w`) and must not be started
 
 Releases are built on GitHub: Actions → release → Run workflow. `.github/workflows/release.yml` builds every file, writes and signs `SHA256SUMS`, attests the files and leaves a draft release. Write the notes in the draft and publish it; publishing runs `.github/workflows/nix.yml`, which updates the Nix flake on the `nix` branch from `tool/nix/` and the signed `SHA256SUMS` (`tool/nix/nix/source.json` on `master` is only a bootstrap fixture for local `nix flake check`). With draft unticked, the run only builds and keeps the files in its `release-files` artifact. The secrets it needs are listed at the top of the workflow.
 
-Locally, the same files go to `release\<version>\`:
+Locally on Windows, `tool\make_release.ps1` builds the Android, Windows and (through WSL) Linux files in `release\<version>\`:
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File tool\make_release.ps1
 powershell -ExecutionPolicy Bypass -File tool\make_release.ps1 -SigningKey key.pem -Publish -NotesFile notes.md
 ```
 
-`-Publish` creates the GitHub release through `gh` and requires `-SigningKey`. `-SkipAndroid`, `-SkipWindows`, `-SkipInstaller` and `-SkipLinux` leave parts out. Once the release is public, `tool/publish_aur.sh` pushes the PKGBUILD to the AUR package `keqdroid-bin`; this needs an AUR account with the machine's SSH key.
+The macOS builds (`keqdroid-<version>-macos-arm64.dmg` and `keqdroid-<version>-macos-x86_64.dmg`) are built on macOS with `bash tool/package_macos.sh all`: place both `.dmg` files in `release\<version>\` before running `-Publish` so they are covered by `SHA256SUMS` and uploaded together (without them `-Publish` stops unless `-SkipMacos` is passed). `-Publish` creates the GitHub release through `gh` and requires `-SigningKey`. `-SkipAndroid`, `-SkipWindows`, `-SkipInstaller`, `-SkipLinux` and `-SkipMacos` leave parts out. Once the release is public, `tool/publish_aur.sh` pushes the PKGBUILD to the AUR package `keqdroid-bin`; this needs an AUR account with the machine's SSH key.
 
 What the app expects from a release:
 

@@ -8,7 +8,7 @@ Servers get into the app in two ways: through a subscription from your provider,
 
 - On the “Subscriptions” tab, tap +, paste the subscription address and tap “Add & Fetch”.
 - Tap the “Add to keqdroid” button on your provider's page, see [Links](/en/provider/links#add-a-subscription).
-- On Android, scan a QR code with the subscription address: “Scan QR code” in the add menu.
+- On Android, scan a QR code with the subscription address via “Scan QR code”; on a computer, open the add menu on the “Servers” tab and pick “QR code” → “From the screen” or “From a picture”.
 - On a computer, press Ctrl+V on the “Subscriptions” tab to add the address from the clipboard.
 
 Subscriptions are only downloaded over `https`, because they contain the server keys. A subscription with an `http` address is not updated, and its card shows a “Switch to https” button.
@@ -41,6 +41,7 @@ The add menu on the “Servers” tab has these items:
 | “Paste link(s)” | from the clipboard: server links, one per line, or a whole Xray, Clash, sing-box or AmneziaWG config; with an empty clipboard a text field opens |
 | “Import file” | a file with links or a config |
 | “Scan QR code” (Android) | a server link, a subscription or a routing profile |
+| “QR code” (Windows, Linux, macOS) | from the screen (“From the screen”) or an image file (“From a picture”): a server link, a subscription or a routing profile |
 | “Receive from phone” (Android TV) | a subscription from your phone, see [Platforms](/en/platforms#android-tv) |
 
 On a computer, Ctrl+V on the “Servers” tab adds links from the clipboard. On Android, just tap a `vless://`, `vmess://`, `trojan://`, `ss://`, `hysteria2://` or `hy2://` link and it opens in the app.

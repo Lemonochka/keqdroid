@@ -19,10 +19,16 @@
     SHA256SUMS                                  (sha256sum format, every asset)
     SHA256SUMS.sig                              (only with -SigningKey)
 
-  Releases are normally built by .github/workflows/release.yml, which also
-  signs SHA256SUMS. This script is the local twin: same packages, same
-  checks, signed only with -SigningKey. The app refuses an update or geo base
-  whose SHA256SUMS lacks a valid SHA256SUMS.sig.
+  Releases are normally built by .github/workflows/release.yml, which builds
+  every platform (including both macOS DMGs), signs SHA256SUMS and drafts the
+  release. This script runs on Windows + WSL and builds the Android, Windows
+  and Linux files into release\<version>\ with the same checks, signing
+  SHA256SUMS only when -SigningKey is passed. It does not build macOS DMGs:
+  build keqdroid-<version>-macos-arm64.dmg and keqdroid-<version>-macos-x86_64.dmg
+  on macOS with "bash tool/package_macos.sh all" and copy them into
+  release\<version>\ before running this script with -Publish (or pass
+  -SkipMacos to allow publishing without them). The app refuses an update or
+  geo base whose SHA256SUMS lacks a valid SHA256SUMS.sig.
 
   Every version since 0.5.0 reads the hash from a release-wide SHA256SUMS
   (tool/write_sha256sums.ps1). The one sidecar left is geoip.dat.sha256: the
@@ -46,6 +52,9 @@
 
 .PARAMETER SkipLinux
   Do not build the Linux packages in WSL.
+
+.PARAMETER SkipMacos
+  Allow -Publish even when the prebuilt macOS DMGs are not in release\<version>\.
 
 .PARAMETER NoClean
   Skip `flutter clean`. A release should not: persistent build directories
@@ -84,6 +93,7 @@ param(
   [switch]$SkipInstaller,
   [string]$Iscc,
   [switch]$SkipLinux,
+  [switch]$SkipMacos,
   [switch]$NoClean,
   [string]$WslDistro = 'Ubuntu-22.04',
   [switch]$Publish,
@@ -442,6 +452,17 @@ if (-not (Test-Path -LiteralPath $geoSrc)) { throw "full geoip.dat not found at 
 $geoOut = Join-Path $outDir 'geoip.dat'
 Copy-Item -LiteralPath $geoSrc -Destination $geoOut -Force
 Write-Host ("    geoip.dat OK ({0} MB)" -f [math]::Round((Get-Item -LiteralPath $geoOut).Length / 1MB, 1))
+
+# --- macOS DMGs check when publishing ----------------------------------------
+if ($Publish -and -not $SkipMacos) {
+  $missingMacos = @(
+    "keqdroid-$version-macos-arm64.dmg",
+    "keqdroid-$version-macos-x86_64.dmg"
+  ) | Where-Object { -not (Test-Path -LiteralPath (Join-Path $outDir $_)) }
+  if ($missingMacos.Count -gt 0) {
+    throw "Missing macOS release files in ${outDir}: $($missingMacos -join ', '). Build them on macOS with 'bash tool/package_macos.sh all' and copy them into $outDir before running -Publish, or pass -SkipMacos."
+  }
+}
 
 # --- SHA256SUMS --------------------------------------------------------------
 # One script for this and for .github/workflows/release.yml.
