@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:collection';
 import 'dart:convert';
 import 'dart:io';
 import 'package:flutter/foundation.dart';
@@ -41,6 +42,41 @@ enum PingLatencyQuality { good, fair, poor }
 
 const String kDefaultPingTestUrl =
     'https://connectivitycheck.gstatic.com/generate_204';
+
+class _PingDns {
+  _PingDns(this._lookup);
+
+  static const maxConcurrent = 8;
+  final Future<String?> Function(ServerItem) _lookup;
+  final _byHost = <String, Future<String?>>{};
+  final _waiters = Queue<Completer<void>>();
+  int _active = 0;
+
+  Future<String?> resolve(ServerItem server) async {
+    final host = server.address.trim();
+    if (host.isEmpty || host == '0.0.0.0' || host == '::') return null;
+    return _byHost.putIfAbsent(host, () async {
+      if (_active == maxConcurrent) {
+        final gate = Completer<void>();
+        _waiters.addLast(gate);
+        await gate.future;
+      } else {
+        ++_active;
+      }
+
+      try {
+        final ip = await _lookup(server);
+        return ip == '' ? null : ip;
+      } finally {
+        if (_waiters.isEmpty) {
+          --_active;
+        } else {
+          _waiters.removeFirst().complete();
+        }
+      }
+    });
+  }
+}
 
 class PingResult {
   final String serverId;
@@ -453,6 +489,7 @@ class PingService {
     String testUrl = kDefaultPingTestUrl,
     int timeoutSeconds = 15,
     Map<String, String>? resolvedIps,
+    Future<String?> Function(ServerItem server)? resolveServerIp,
     int? localHttpProxyPort,
     void Function(PingResult)? onResult,
     int? concurrency,
@@ -461,13 +498,22 @@ class PingService {
     if (servers.isEmpty) return [];
     final workers = concurrency ?? urlPingConcurrency;
 
-    final ips =
-        resolvedIps ??
-        await _resolveServerIps(
-          servers,
-          settings: settings,
-          localHttpProxyPort: localHttpProxyPort,
-        );
+    final dns = resolvedIps == null
+        ? _PingDns(
+            resolveServerIp ??
+                (server) => DohLookup.resolveServerAddress(
+                  server.address,
+                  settings: settings,
+                  localHttpProxyPort: localHttpProxyPort,
+                  allowDirectFallback: localHttpProxyPort == null,
+                ),
+          )
+        : null;
+    Future<String?> ipFor(ServerItem server) async {
+      if (dns != null) return dns.resolve(server);
+      return resolvedIps?[server.id];
+    }
+
     final takenPorts = <int>{};
     final outboundInterface = await _tunBypassInterface(settings);
 
@@ -517,23 +563,26 @@ class PingService {
             batches.add((core: entry.key, chunk: chunk));
           }
         }
-        final measured = await mapPooled(
-          batches,
-          multiPingBatches,
-          (batch) => _pingUrlMulti(
+        final measured = await mapPooled(batches, multiPingBatches, (
+          batch,
+        ) async {
+          final ips = await Future.wait(batch.chunk.map(ipFor));
+          return _pingUrlMulti(
             batch.chunk,
             settings,
             core: batch.core,
             testUrl: testUrl,
             timeoutMs: timeoutSeconds * 1000,
-            ips: ips,
+            ips: {
+              for (var i = 0; i < ips.length; ++i) batch.chunk[i].id: ?ips[i],
+            },
             takenPorts: takenPorts,
             outboundInterface: outboundInterface,
             onResult: onResult,
             templateServers: templateServers,
             precomputedExits: exitsById,
-          ),
-        );
+          );
+        });
         for (final list in measured) {
           for (final result in list) {
             results[result.serverId] = result;
@@ -545,7 +594,7 @@ class PingService {
             settings,
             testUrl: testUrl,
             timeoutMs: timeoutSeconds * 1000,
-            resolvedIp: ips[server.id],
+            resolvedIp: await ipFor(server),
             takenPorts: takenPorts,
             outboundInterface: outboundInterface,
             viaTemplate: templateServers.contains(server.id),
@@ -576,7 +625,7 @@ class PingService {
         settings,
         testUrl: testUrl,
         timeoutMs: timeoutSeconds * 1000,
-        resolvedIp: ips[server.id],
+        resolvedIp: await ipFor(server),
         takenPorts: takenPorts,
         outboundInterface: outboundInterface,
         viaTemplate: templateServers.contains(server.id),
@@ -1498,7 +1547,9 @@ class PingService {
       byHost.putIfAbsent(host, () => []).add(s);
     }
     final out = <String, String>{};
-    await mapPooled(byHost.entries.toList(), 8, (entry) async {
+    await mapPooled(byHost.entries.toList(), _PingDns.maxConcurrent, (
+      entry,
+    ) async {
       final ip = await lookup(entry.value.first);
       if (ip == null || ip.isEmpty) return;
       for (final s in entry.value) {
@@ -1747,15 +1798,12 @@ class PingService {
     }
 
     if (urlServers.isNotEmpty) {
-      final ips = resolveServerIp != null
-          ? await _resolveDeduplicatedIps(urlServers, resolveServerIp)
-          : null;
       final urlResults = await pingUrlBatch(
         urlServers,
         settings,
         testUrl: url,
         timeoutSeconds: timeoutSeconds,
-        resolvedIps: ips,
+        resolveServerIp: resolveServerIp,
         onResult: onResult,
         templateServers: templateServers,
       );

@@ -281,6 +281,31 @@ void main() {
       },
     );
 
+    test('ограничивает одновременные повторы к молчащему прокси', () async {
+      const count = 12;
+      final proxy = await ServerSocket.bind(InternetAddress.loopbackIPv4, 0);
+      final sockets = <Socket>[];
+      proxy.listen(sockets.add);
+      addTearDown(() async {
+        for (final socket in sockets) {
+          socket.destroy();
+        }
+        await proxy.close();
+      });
+
+      final results = await Future.wait([
+        for (var i = 0; i < count; i++)
+          EphemeralXrayPing.httpProbeViaSocks(
+            testUrl: 'https://example.com/generate_204',
+            socksPort: proxy.port,
+            timeoutMs: 2600,
+          ),
+      ]);
+
+      expect(results.map((result) => result.success), everyElement(isFalse));
+      expect(sockets.length, inInclusiveRange(count + 1, count + 3));
+    });
+
     test(
       'blackholed proxy stays within the outer timeout budget across both attempts',
       () async {

@@ -657,6 +657,8 @@ class EphemeralXrayPing {
 
   static const _retryPause = Duration(milliseconds: 120);
   static const _minRetryBudgetMs = 650;
+  static const _maxParallelProbeRetries = 3;
+  static int _parallelProbeRetries = 0;
 
   @visibleForTesting
   static int firstProbeAttemptMs(int timeoutMs) {
@@ -751,7 +753,11 @@ class EphemeralXrayPing {
       Future<void>.delayed(Duration(milliseconds: staggerMs)),
     ]);
 
-    if (pass1Done) {
+    final hedgeBudgetMs = totalMs - wallClock.elapsedMilliseconds;
+    if (pass1Done ||
+        hedgeBudgetMs < _minRetryBudgetMs ||
+        _parallelProbeRetries >= _maxParallelProbeRetries) {
+      await signal1.future;
       if (first.result.success) return first.result;
       final remainingAfterPauseMs =
           totalMs - wallClock.elapsedMilliseconds - _retryPause.inMilliseconds;
@@ -777,11 +783,7 @@ class EphemeralXrayPing {
       return second.result;
     }
 
-    final hedgeBudgetMs = totalMs - wallClock.elapsedMilliseconds;
-    if (hedgeBudgetMs < _minRetryBudgetMs) {
-      return (await pass1Future).result;
-    }
-
+    ++_parallelProbeRetries;
     final handle2 = _ProbeAttemptHandle();
     var pass2Done = false;
     late ({UrlTestResult result, Object? rawError}) second;
@@ -836,6 +838,7 @@ class EphemeralXrayPing {
     } finally {
       handle1.abort();
       handle2.abort();
+      --_parallelProbeRetries;
     }
   }
 

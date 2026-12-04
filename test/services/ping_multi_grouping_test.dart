@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter_test/flutter_test.dart';
@@ -96,6 +97,79 @@ proxies:
 ''';
   const xrayJson =
       '{"outbounds":[{"protocol":"vless","tag":"proxy","settings":{"vnext":[{"address":"e.example.com","port":443,"users":[{"id":"bfd62637-6d18-49ea-b726-82274f5dda83"}]}]}}]}';
+
+  for (final grouped in [true, false]) {
+    test(
+      'URL-пинг показывает готовые результаты до конца DNS (пачка $grouped)',
+      () async {
+        final backend = _OneBadServerBackend();
+        PingService.debugEngine = VpnEngine.withBackend(backend);
+        PingService.debugMultiPingSupported = grouped;
+        addTearDown(() {
+          PingService.debugEngine = null;
+          PingService.debugMultiPingSupported = null;
+          backend.dispose();
+        });
+
+        final releaseLastHost = Completer<void>();
+        final firstResult = Completer<void>();
+        final queries = <String, int>{};
+        final delivered = <String>[];
+        var inFlight = 0;
+        var peak = 0;
+        final servers = [
+          for (var i = 0; i < 40; i++)
+            ServerItem(
+              id: 'node-$i',
+              config: vless.replaceFirst(
+                'a.example.com',
+                'node-${i == 39 ? 0 : i}.example.com',
+              ),
+              type: ServerItemType.subscription,
+              subscriptionId: 's1',
+            ),
+        ];
+
+        final pending = PingService.pingBatch(
+          servers,
+          PingType.url,
+          resolveServerIp: (server) async {
+            final host = server.address;
+            queries.update(host, (count) => count + 1, ifAbsent: () => 1);
+            ++inFlight;
+            if (inFlight > peak) peak = inFlight;
+            if (server.id == 'node-38') await releaseLastHost.future;
+            await Future<void>.delayed(Duration.zero);
+            --inFlight;
+            return '192.0.2.1';
+          },
+          onResult: (result) {
+            delivered.add(result.serverId);
+            if (!firstResult.isCompleted) firstResult.complete();
+          },
+        );
+
+        await firstResult.future.timeout(
+          const Duration(seconds: 2),
+          onTimeout: () {},
+        );
+        final deliveredBeforeLastHost = delivered.isNotEmpty;
+        releaseLastHost.complete();
+        final results = await pending;
+
+        expect(deliveredBeforeLastHost, isTrue);
+        expect(peak, inInclusiveRange(2, 8));
+        expect(queries, hasLength(39));
+        expect(queries.values, everyElement(1));
+        expect(
+          results.map((result) => result.serverId),
+          servers.map((server) => server.id),
+        );
+        expect(results.map((result) => result.success), everyElement(isTrue));
+        expect(delivered, unorderedEquals(servers.map((server) => server.id)));
+      },
+    );
+  }
 
   test('ссылки и готовые конфиги складываются в пачку', () {
     expect(PingService.mergeableForMultiPing(vless), isTrue);

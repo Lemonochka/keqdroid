@@ -17,7 +17,9 @@ Anything worse is shown in red.
 
 **HTTP ping** checks the whole server: the app connects to it the same way as for a real connection and opens the test site through it. The result includes the path to the server, from the server to the site and back, so it's several times higher than the TCP ping, and that's normal.
 
-By default two requests are sent over the same connection so the second one skips the handshakes with the server, and the faster of the two counts. If you turn off “Measure on a warm connection”, a single request with all the handshakes counts, like opening a site for the first time. If the first attempt drops, stalls, or gets a temporary error (`408`, `429`, `5xx`) while time remains in the timeout, the app retries on a fresh connection within the remaining time.
+By default two requests are sent over the same connection so the second one skips the handshakes with the server, and the faster of the two counts. If you turn off “Measure on a warm connection”, a single request with all the handshakes counts, like opening a site for the first time. If the first attempt drops, stalls, or gets a temporary error (`408`, `429`, `5xx`), the app can retry on a fresh connection within the same timeout. On desktop, only a limited number of backup attempts can run alongside the original attempts at a time.
+
+When checking a large group, the app starts measuring as addresses become available. Completed results appear while the remaining servers are still being checked.
 
 The test site is chosen in “HTTP test URL”: Google (the default), Cloudflare, Microsoft or your own address. Redirects are not followed: `/generate_204` URLs accept only HTTP `204` (`200` and `3xx` captive-portal responses fail), and the built-in Cloudflare and Microsoft URLs accept only `2xx`.
 
