@@ -1,7 +1,10 @@
+import 'dart:async';
 import 'dart:math' as math;
+import 'dart:ui' as ui;
 
 import 'package:androidx_graphics_shapes/material_shapes.dart';
 import 'package:androidx_graphics_shapes/shapes.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:material_color_utilities/material_color_utilities.dart';
 
@@ -13,6 +16,161 @@ enum CardArt {
   shapePattern,
   shapeEdge,
   shapeAccent,
+}
+
+class CachedCardArt extends StatelessWidget {
+  const CachedCardArt({
+    super.key,
+    required this.painter,
+    required this.bottomBleed,
+  });
+
+  final CardArtPainter painter;
+  final double bottomBleed;
+
+  @override
+  Widget build(BuildContext context) {
+    final scale = MediaQuery.devicePixelRatioOf(context);
+    final fallback = CustomPaint(painter: painter);
+    // при дробном масштабе растровая подложка смягчает края точек и контуров
+    if (scale != scale.roundToDouble()) return fallback;
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final size = constraints.biggest;
+        if (!constraints.isTight || size.isEmpty || !size.isFinite) {
+          return fallback;
+        }
+        final imageKey = (
+          art: painter.art,
+          scheme: painter.scheme,
+          rtl: painter.rtl,
+          size: size,
+          scale: scale,
+          bottomBleed: bottomBleed,
+        );
+        final width = (size.width * scale).ceil();
+        final height = ((size.height + bottomBleed) * scale).ceil();
+        if (width * height > 1024 * 1024) return fallback;
+        return _SizedCardArt(imageKey: imageKey, fallback: fallback);
+      },
+    );
+  }
+}
+
+typedef _CardArtImageKey = ({
+  CardArt art,
+  ColorScheme scheme,
+  bool rtl,
+  Size size,
+  double scale,
+  double bottomBleed,
+});
+
+class _SizedCardArt extends StatefulWidget {
+  const _SizedCardArt({required this.imageKey, required this.fallback});
+
+  final _CardArtImageKey imageKey;
+  final Widget fallback;
+
+  @override
+  State<_SizedCardArt> createState() => _SizedCardArtState();
+}
+
+class _SizedCardArtState extends State<_SizedCardArt> {
+  Timer? _timer;
+  bool _ready = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _waitForStableSize();
+  }
+
+  @override
+  void didUpdateWidget(_SizedCardArt oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.imageKey != oldWidget.imageKey) _waitForStableSize();
+  }
+
+  void _waitForStableSize() {
+    _timer?.cancel();
+    _ready = PaintingBinding.instance.imageCache
+        .statusForKey(widget.imageKey)
+        .keepAlive;
+    if (_ready) return;
+    _timer = Timer(const Duration(milliseconds: 100), () {
+      setState(() => _ready = true);
+    });
+  }
+
+  @override
+  void dispose() {
+    _timer?.cancel();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (!_ready) return widget.fallback;
+    final key = widget.imageKey;
+    final vector = Align(
+      alignment: Alignment.topCenter,
+      child: SizedBox.fromSize(size: key.size, child: widget.fallback),
+    );
+    final height = key.size.height + key.bottomBleed;
+    return OverflowBox(
+      alignment: Alignment.topCenter,
+      minHeight: height,
+      maxHeight: height,
+      child: Image(
+        image: _CardArtImage(key),
+        fit: BoxFit.fill,
+        filterQuality: FilterQuality.low,
+        excludeFromSemantics: true,
+        frameBuilder: (context, child, frame, _) =>
+            frame == null ? vector : child,
+        errorBuilder: (context, error, stack) => vector,
+      ),
+    );
+  }
+}
+
+class _CardArtImage extends ImageProvider<_CardArtImageKey> {
+  const _CardArtImage(this.key);
+
+  final _CardArtImageKey key;
+
+  @override
+  Future<_CardArtImageKey> obtainKey(ImageConfiguration configuration) =>
+      SynchronousFuture(key);
+
+  @override
+  ImageStreamCompleter loadImage(
+    _CardArtImageKey key,
+    ImageDecoderCallback decode,
+  ) => OneFrameImageStreamCompleter(_rasterize(key));
+
+  static Future<ImageInfo> _rasterize(_CardArtImageKey key) async {
+    final width = (key.size.width * key.scale).ceil();
+    final logicalHeight = key.size.height + key.bottomBleed;
+    final height = (logicalHeight * key.scale).ceil();
+    final recorder = ui.PictureRecorder();
+    final canvas = Canvas(recorder)
+      ..scale(width / key.size.width, height / logicalHeight);
+    CardArtPainter(key.art, key.scheme, rtl: key.rtl).paint(canvas, key.size);
+    final picture = recorder.endRecording();
+    try {
+      return ImageInfo(image: await picture.toImage(width, height));
+    } finally {
+      picture.dispose();
+    }
+  }
+
+  @override
+  bool operator ==(Object other) => other is _CardArtImage && key == other.key;
+
+  @override
+  int get hashCode => key.hashCode;
 }
 
 class CardArtPainter extends CustomPainter {

@@ -1352,6 +1352,7 @@ class _SubItemState extends ConsumerState<_SubItem> {
                           child: cardTheme.background(
                             context,
                             veil: sub.cardVeil,
+                            cacheArt: PlatformBootstrap.isDesktop,
                           ),
                         ),
                       ),

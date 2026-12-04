@@ -104,6 +104,8 @@ class SubscriptionCardTheme {
     required CardVeil veil,
     Widget? overlay,
     int maxDimension = maxCoverDimension,
+    bool cacheArt = false,
+    double artBottomBleed = 0,
   }) {
     final scheme = Theme.of(context).colorScheme;
     final asset = this.asset;
@@ -118,13 +120,15 @@ class SubscriptionCardTheme {
     }
     final art = this.art;
     if (art == null) return const SizedBox.shrink();
-    return CustomPaint(
-      painter: CardArtPainter(
-        art,
-        scheme,
-        rtl: Directionality.of(context) == TextDirection.rtl,
-      ),
+    final painter = CardArtPainter(
+      art,
+      scheme,
+      rtl: Directionality.of(context) == TextDirection.rtl,
     );
+    if (cacheArt && (art == CardArt.halftone || art == CardArt.shapePattern)) {
+      return CachedCardArt(painter: painter, bottomBleed: artBottomBleed);
+    }
+    return CustomPaint(painter: painter);
   }
 }
 

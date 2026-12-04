@@ -115,7 +115,15 @@ void main() {
     expect(arts, hasLength(CardArt.values.length));
     for (final id in arts) {
       await _pump(tester, _sub(id));
-      expect(_art, findsOneWidget, reason: id);
+      final cached = find.descendant(
+        of: _header,
+        matching: find.byType(CachedCardArt),
+      );
+      expect(
+        _art.evaluate().isNotEmpty || cached.evaluate().isNotEmpty,
+        isTrue,
+        reason: id,
+      );
       await tester.pump(const Duration(seconds: 5));
       await tester.pumpWidget(const SizedBox());
     }

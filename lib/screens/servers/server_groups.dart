@@ -245,7 +245,13 @@ class _GroupHeaderBackground extends StatelessWidget {
                         left: 0,
                         right: 0,
                         height: artHeight,
-                        child: theme.background(context, veil: CardVeil.none),
+                        child: theme.background(
+                          context,
+                          veil: CardVeil.none,
+                          cacheArt: PlatformBootstrap.isDesktop,
+                          // точки и контуры рисунка заходят под строку Авто
+                          artBottomBleed: 32,
+                        ),
                       ),
                       veils,
                     ],

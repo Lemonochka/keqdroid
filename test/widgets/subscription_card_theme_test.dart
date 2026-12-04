@@ -671,6 +671,42 @@ void main() {
     );
 
     testWidgets(
+      'сложный рисунок на ПК заменяется изображением после стабилизации размера',
+      (tester) async {
+        PlatformBootstrap.debugIsDesktopOverride = true;
+        addTearDown(() => PlatformBootstrap.debugIsDesktopOverride = null);
+        await _pumpTab(tester, _sub(cardThemeId: 'halftone'));
+        await tester.pump(const Duration(milliseconds: 150));
+
+        final image = find.byWidgetPredicate(
+          (w) => w is Image && w.excludeFromSemantics && w.fit == BoxFit.fill,
+        );
+        expect(image, findsOneWidget);
+
+        await tester.tap(find.byIcon(Icons.expand_more_rounded));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 16));
+        expect(image, findsNothing);
+        expect(
+          find.byWidgetPredicate(
+            (w) => w is CustomPaint && w.painter is CardArtPainter,
+          ),
+          findsOneWidget,
+        );
+
+        await tester.pumpAndSettle();
+        await tester.pump(const Duration(milliseconds: 150));
+        expect(image, findsOneWidget);
+
+        tester.view.devicePixelRatio = 1.25;
+        addTearDown(tester.view.resetDevicePixelRatio);
+        await tester.pumpAndSettle();
+        await tester.pump(const Duration(milliseconds: 150));
+        expect(image, findsNothing);
+      },
+    );
+
+    testWidgets(
       'карточка сворачивается пружиной, как группа серверов: край пружинит, '
       'а свёрнутое обратно не выглядывает',
       (tester) async {
