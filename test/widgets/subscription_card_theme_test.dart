@@ -707,6 +707,47 @@ void main() {
     );
 
     testWidgets(
+      'новая карточка сразу берёт живое изображение после сброса imageCache',
+      (tester) async {
+        final scheme = ColorScheme.fromSeed(seedColor: Colors.teal);
+        final painter = CardArtPainter(CardArt.halftone, scheme);
+        Widget host({required bool showSecond}) => MaterialApp(
+          home: Scaffold(
+            body: Column(
+              children: [
+                SizedBox(
+                  key: const ValueKey(1),
+                  width: 300,
+                  height: 120,
+                  child: CachedCardArt(painter: painter, bottomBleed: 12),
+                ),
+                if (showSecond)
+                  SizedBox(
+                    key: const ValueKey(2),
+                    width: 300,
+                    height: 120,
+                    child: CachedCardArt(painter: painter, bottomBleed: 12),
+                  ),
+              ],
+            ),
+          ),
+        );
+
+        await tester.pumpWidget(host(showSecond: false));
+        await tester.pump(const Duration(milliseconds: 150));
+        expect(find.byType(Image), findsOneWidget);
+
+        // В трее через 2 минуты вызывается imageCache.clear(): keepAlive уходит,
+        // а смонтированная карточка остаётся в liveImages.
+        PaintingBinding.instance.imageCache.clear();
+
+        await tester.pumpWidget(host(showSecond: true));
+        await tester.pump();
+        expect(find.byType(Image), findsNWidgets(2));
+      },
+    );
+
+    testWidgets(
       'карточка сворачивается пружиной, как группа серверов: край пружинит, '
       'а свёрнутое обратно не выглядывает',
       (tester) async {

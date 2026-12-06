@@ -171,6 +171,86 @@ proxies:
     );
   }
 
+  test(
+    'серверы с готовым IP не ждут восемь подвисших доменов, а сбой резолвера не роняет пачку',
+    () async {
+      final backend = _OneBadServerBackend();
+      PingService.debugEngine = VpnEngine.withBackend(backend);
+      PingService.debugMultiPingSupported = true;
+      addTearDown(() {
+        PingService.debugEngine = null;
+        PingService.debugMultiPingSupported = null;
+        backend.dispose();
+      });
+
+      final releaseDomains = Completer<void>();
+      final ipBatchDone = Completer<void>();
+      final queries = <String, int>{};
+      final delivered = <String>[];
+      final servers = <ServerItem>[
+        for (var i = 0; i < 10; i++)
+          ServerItem(
+            id: 'dom-$i',
+            config: vless.replaceFirst(
+              'a.example.com',
+              i == 9 ? 'DOM-0.EXAMPLE.COM.' : 'dom-$i.example.com',
+            ),
+            type: ServerItemType.subscription,
+            subscriptionId: 's1',
+          ),
+        for (var i = 0; i < 10; i++)
+          ServerItem(
+            id: 'ip-$i',
+            config: vless.replaceFirst(
+              'a.example.com',
+              i == 9 ? '[2001:db8::1]' : '198.51.100.${10 + i}',
+            ),
+            type: ServerItemType.subscription,
+            subscriptionId: 's1',
+          ),
+      ];
+
+      final pending = PingService.pingBatch(
+        servers,
+        PingType.url,
+        resolveServerIp: (server) async {
+          queries.update(server.address, (n) => n + 1, ifAbsent: () => 1);
+          if (server.id == 'ip-0') throw StateError('resolver crashed');
+          if (server.id.startsWith('dom-')) {
+            await releaseDomains.future;
+            return '192.0.2.10';
+          }
+          return server.address.replaceAll('[', '').replaceAll(']', '');
+        },
+        onResult: (result) {
+          delivered.add(result.serverId);
+          if (delivered.where((id) => id.startsWith('ip-')).length == 10 &&
+              !ipBatchDone.isCompleted) {
+            ipBatchDone.complete();
+          }
+        },
+      );
+
+      await ipBatchDone.future.timeout(
+        const Duration(seconds: 2),
+        onTimeout: () {},
+      );
+      final ipFinishedWhileDomainsBlocked =
+          delivered.where((id) => id.startsWith('ip-')).length == 10;
+      releaseDomains.complete();
+      final results = await pending;
+
+      expect(ipFinishedWhileDomainsBlocked, isTrue);
+      // dom-0.example.com и DOM-0.EXAMPLE.COM. делят одну запись в кэше пачки
+      expect(
+        queries.keys.where((h) => h.toLowerCase().contains('dom-0')),
+        hasLength(1),
+      );
+      expect(results, hasLength(20));
+      expect(results.map((r) => r.success), everyElement(isTrue));
+    },
+  );
+
   test('ссылки и готовые конфиги складываются в пачку', () {
     expect(PingService.mergeableForMultiPing(vless), isTrue);
     expect(PingService.mergeableForMultiPing(hysteria), isTrue);

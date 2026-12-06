@@ -52,10 +52,33 @@ class _PingDns {
   final _waiters = Queue<Completer<void>>();
   int _active = 0;
 
+  static String _unbracketAndTrimDots(String raw) {
+    var clean = raw.trim();
+    if (clean.startsWith('[') && clean.endsWith(']') && clean.length > 2) {
+      clean = clean.substring(1, clean.length - 1);
+    }
+    while (clean.endsWith('.')) {
+      clean = clean.substring(0, clean.length - 1);
+    }
+    return clean;
+  }
+
   Future<String?> resolve(ServerItem server) async {
-    final host = server.address.trim();
+    final host = _unbracketAndTrimDots(server.address);
     if (host.isEmpty || host == '0.0.0.0' || host == '::') return null;
-    return _byHost.putIfAbsent(host, () async {
+    final key = host.toLowerCase();
+    // готовый IP не занимает слот DNS: иначе пачка с IP ждёт восемь мёртвых доменов
+    if (InternetAddress.tryParse(host) != null) {
+      return _byHost.putIfAbsent(key, () async {
+        try {
+          final ip = await _lookup(server);
+          return ip == '' ? null : ip;
+        } catch (_) {
+          return null;
+        }
+      });
+    }
+    return _byHost.putIfAbsent(key, () async {
       if (_active == maxConcurrent) {
         final gate = Completer<void>();
         _waiters.addLast(gate);
@@ -67,6 +90,8 @@ class _PingDns {
       try {
         final ip = await _lookup(server);
         return ip == '' ? null : ip;
+      } catch (_) {
+        return null;
       } finally {
         if (_waiters.isEmpty) {
           --_active;

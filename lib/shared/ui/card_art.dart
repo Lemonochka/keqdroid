@@ -94,12 +94,13 @@ class _SizedCardArtState extends State<_SizedCardArt> {
 
   void _waitForStableSize() {
     _timer?.cancel();
-    _ready = PaintingBinding.instance.imageCache
-        .statusForKey(widget.imageKey)
-        .keepAlive;
+    final status = PaintingBinding.instance.imageCache.statusForKey(
+      widget.imageKey,
+    );
+    _ready = status.keepAlive || status.live;
     if (_ready) return;
     _timer = Timer(const Duration(milliseconds: 100), () {
-      setState(() => _ready = true);
+      if (mounted) setState(() => _ready = true);
     });
   }
 
