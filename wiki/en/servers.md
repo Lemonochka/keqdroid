@@ -117,7 +117,7 @@ The “Another server” route sends chosen sites through another server from yo
 | WireGuard, AmneziaWG | no | yes |
 | chain | no | yes, if mihomo supports all its nodes |
 | Xray config | yes, its main outbound | no |
-| Clash config | no | yes, its first group, or its first node if there are no groups |
+| Clash config | no | yes, the group or node in `MATCH`, otherwise its first group, or its first node if there are no groups |
 
 From a ready-made config, only the outbounds and everything they connect through go into the route. That config's rules and DNS don't apply inside another connection. A Clash config can't be a route server if its groups take nodes from `proxy-providers` or via `include-all`, or filter them by name with `exclude-filter`.
 
