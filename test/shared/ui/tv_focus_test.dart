@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:keqdroid/platform/platform_bootstrap.dart';
 import 'package:keqdroid/shared/ui/tv_focus.dart';
@@ -95,5 +96,46 @@ void main() {
     expect(node.hasPrimaryFocus, isTrue);
     expect(fillAt(tester), isNull);
     expect(tester.getRect(find.byKey(boxKey)).width, 100);
+  });
+
+  testWidgets('TvTappable без телевизора не создаёт детектор фокуса пульта', (
+    tester,
+  ) async {
+    PlatformBootstrap.debugIsTelevisionOverride = false;
+    var taps = 0;
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: TvTappable(
+            onTap: () => taps++,
+            child: const SizedBox(key: boxKey, width: 80, height: 32),
+          ),
+        ),
+      ),
+    );
+    expect(
+      find.descendant(
+        of: find.byType(TvTappable),
+        matching: find.byType(FocusableActionDetector),
+      ),
+      findsNothing,
+    );
+
+    PlatformBootstrap.debugIsTelevisionOverride = true;
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: TvTappable(
+            onTap: () => taps++,
+            child: const SizedBox(key: boxKey, width: 80, height: 32),
+          ),
+        ),
+      ),
+    );
+    Focus.of(tester.element(find.byKey(boxKey))).requestFocus();
+    await tester.pump();
+    await tester.sendKeyEvent(LogicalKeyboardKey.select);
+    await tester.pump();
+    expect(taps, 1);
   });
 }

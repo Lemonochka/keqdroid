@@ -156,4 +156,39 @@ void main() {
     // копию держит share_plus, наша в кэше не копится
     expect(temp.listSync(), isEmpty);
   });
+
+  testWidgets('длинный журнал виртуализируется, а не строит все строки разом', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(900, 900);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    await tester.runAsync(() async {
+      for (var i = 0; i < 250; i++) {
+        AppLogger.instance.info('line-${i.toString().padLeft(3, '0')}');
+      }
+    });
+
+    await tester.pumpWidget(
+      MaterialApp(
+        localizationsDelegates: AppLocalizations.localizationsDelegates,
+        supportedLocales: AppLocalizations.supportedLocales,
+        locale: const Locale('en'),
+        home: appLogScreenForTest(),
+      ),
+    );
+    await _frames(tester);
+    await tester.tap(find.text('App'));
+    await _settle(tester, find.textContaining('line-249'));
+
+    final list = tester.widget<ListView>(find.byType(ListView).last);
+    expect(list.shrinkWrap, isFalse);
+    final builtRows = find
+        .descendant(of: find.byType(ListView).last, matching: find.byType(Text))
+        .evaluate()
+        .length;
+    expect(builtRows, lessThan(80));
+  });
 }

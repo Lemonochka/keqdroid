@@ -1,4 +1,8 @@
+import 'dart:convert';
+import 'dart:io';
+
 import 'package:flutter_test/flutter_test.dart';
+import 'package:keqdroid/models/connection_entry.dart';
 import 'package:keqdroid/services/connections_service.dart';
 
 // Ответ GET /connections у sing-box и mihomo одинаков по форме, но
@@ -83,5 +87,54 @@ void main() {
       'metadata': {...base['metadata'] as Map, 'type': 'Inner'},
     };
     expect(ConnectionsService.entryFromClashJson(hop), isNull);
+  });
+
+  test('крупный ответ /connections разбирается в изоляте без потери записей', () async {
+    final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    addTearDown(() async {
+      ConnectionsService.debugClashPort = null;
+      ConnectionsService.resetTracker();
+      await server.close(force: true);
+    });
+    final payload = jsonEncode({
+      'connections': [
+        for (var i = 0; i < 600; i++)
+          {
+            'id': 'c-$i',
+            'rule': 'DomainSuffix',
+            'rulePayload': 'host-$i.example.org',
+            'chains': ['proxy'],
+            'start':
+                '2026-08-22T10:${(i ~/ 60).toString().padLeft(2, '0')}:'
+                '${(i % 60).toString().padLeft(2, '0')}Z',
+            'upload': i * 10,
+            'download': i * 20,
+            'metadata': {
+              'network': 'tcp',
+              'host': 'sub-$i.very-long-hostname-for-isolate-threshold.example.org',
+              'destinationIP': '203.0.113.${(i % 250) + 1}',
+              'destinationPort': '443',
+              'sourceIP': '10.0.0.2',
+              'sourcePort': '${40000 + i}',
+              'type': 'Mixed',
+            },
+          },
+      ],
+    });
+    expect(payload.length, greaterThan(128 * 1024));
+    server.listen((req) {
+      req.response
+        ..statusCode = 200
+        ..headers.contentType = ContentType.json
+        ..write(payload)
+        ..close();
+    });
+
+    ConnectionsService.resetTracker();
+    ConnectionsService.debugClashPort = server.port;
+    final snap = await ConnectionsService.snapshot();
+    expect(snap.source, ConnectionsSource.coreApi);
+    expect(snap.entries.length, 600);
+    expect(snap.entries.first.host, contains('sub-599.'));
   });
 }

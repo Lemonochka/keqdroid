@@ -322,4 +322,29 @@ void main() {
       await tester.pump(const Duration(seconds: 2));
     },
   );
+
+  testWidgets(
+    'прыжок в конец одноколоночного списка не строит промежуточные плитки, '
+    'а без телевизора сегменты не заворачиваются в TvFocusHighlight',
+    (tester) async {
+      PlatformBootstrap.debugIsTelevisionOverride = false;
+      addTearDown(() => PlatformBootstrap.debugIsTelevisionOverride = null);
+      await _pumpServers(tester, _FakeSubs.new);
+      await tester.pump(const Duration(seconds: 1));
+
+      expect(find.byType(SliverFixedExtentList), findsOneWidget);
+      final scroll = tester.state<ScrollableState>(
+        find
+            .descendant(
+              of: find.byType(ServersTab),
+              matching: find.byType(Scrollable),
+            )
+            .first,
+      );
+      scroll.position.jumpTo(scroll.position.maxScrollExtent);
+      await tester.pump();
+      expect(_builtTiles(), inExclusiveRange(0, 40));
+      expect(find.text('Node 199'), findsOneWidget);
+    },
+  );
 }

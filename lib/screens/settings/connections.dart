@@ -161,31 +161,9 @@ class _ConnectionsScreenState extends ConsumerState<_ConnectionsScreen> {
         Platform.isAndroid &&
         (split.excludePackages.isNotEmpty || split.includePackages.isNotEmpty);
 
-    final scaffold = Scaffold(
-      backgroundColor: AppTheme.bg(context),
-      appBar: ExpressiveScrolledUnderBar(
-        builder: (context, background) => AppBar(
-          backgroundColor: background,
-          title: Text(l10n.settingsConnectionsTitle),
-          actions: [
-            IconButton(
-              tooltip: _paused ? l10n.connectionsResume : l10n.connectionsPause,
-              icon: Icon(
-                _paused ? Icons.play_arrow_rounded : Icons.pause_rounded,
-              ),
-              onPressed: _togglePause,
-            ),
-            IconButton(
-              tooltip: l10n.settingsRefresh,
-              icon: const Icon(Icons.refresh_rounded),
-              onPressed: _refreshAndResume,
-            ),
-          ],
-        ),
-      ),
-      body: _loading
-          ? const Center(child: ShapeLoadingIndicator())
-          : Column(
+    final Widget body = _loading
+        ? const Center(child: ShapeLoadingIndicator())
+        : Column(
               children: [
                 Padding(
                   padding: const EdgeInsets.fromLTRB(12, 10, 12, 6),
@@ -277,6 +255,7 @@ class _ConnectionsScreenState extends ConsumerState<_ConnectionsScreen> {
                           itemCount: entries.length,
                           separatorBuilder: (_, _) => const SizedBox(height: 8),
                           itemBuilder: (_, i) => ConnectionTile(
+                            key: ValueKey(entries[i].groupKey),
                             entry: entries[i],
                             showProcess:
                                 ConnectionsService.supportsProcessNames,
@@ -286,15 +265,34 @@ class _ConnectionsScreenState extends ConsumerState<_ConnectionsScreen> {
                         ),
                 ),
               ],
-            ),
-    );
+            );
     if (widget.embedded) {
-      return ColoredBox(
-        color: AppTheme.bg(context),
-        child: scaffold.body ?? const SizedBox.shrink(),
-      );
+      return ColoredBox(color: AppTheme.bg(context), child: body);
     }
-    return scaffold;
+    return Scaffold(
+      backgroundColor: AppTheme.bg(context),
+      appBar: ExpressiveScrolledUnderBar(
+        builder: (context, background) => AppBar(
+          backgroundColor: background,
+          title: Text(l10n.settingsConnectionsTitle),
+          actions: [
+            IconButton(
+              tooltip: _paused ? l10n.connectionsResume : l10n.connectionsPause,
+              icon: Icon(
+                _paused ? Icons.play_arrow_rounded : Icons.pause_rounded,
+              ),
+              onPressed: _togglePause,
+            ),
+            IconButton(
+              tooltip: l10n.settingsRefresh,
+              icon: const Icon(Icons.refresh_rounded),
+              onPressed: _refreshAndResume,
+            ),
+          ],
+        ),
+      ),
+      body: body,
+    );
   }
 
   // строка живёт под ключом группы: одиночная, обзаведясь соседом, меняет id на group:

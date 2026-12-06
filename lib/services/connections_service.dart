@@ -11,6 +11,7 @@ import '../tunnel/macos_tunnel_backend.dart';
 import '../tunnel/windows_tunnel_backend.dart';
 import '../utils/mihomo_api_session.dart';
 import '../utils/mihomo_config_gen.dart';
+import '../utils/off_ui_isolate.dart';
 import 'connections_tracker.dart';
 import 'debug_log_service.dart';
 import 'xray_access_log_parser.dart';
@@ -127,30 +128,23 @@ class ConnectionsService {
           .timeout(connectionsBodyTimeout);
       chars = body.length;
       poll.stop();
-      final json = jsonDecode(body);
-      if (json is! Map<String, dynamic>) {
+      final decoded = body.length >= _clashOffThreadMinChars
+          ? await OffUiIsolate.run(
+              _decodeClashEntriesSync,
+              body,
+              debugName: 'parseConnectionsApi',
+            )
+          : _decodeClashEntriesSync(body);
+      if (decoded == null) {
         return const ConnectionsSnapshot(
           entries: [],
           source: ConnectionsSource.unavailable,
           note: 'Unexpected core API payload.',
         );
       }
-      final raw = json['connections'];
-      if (raw is List) connections = raw.length;
+      connections = decoded.rawCount;
       ok = true;
-      final entries = <ConnectionEntry>[];
-      if (raw is List) {
-        for (final item in raw) {
-          if (item is! Map) continue;
-          final entry = entryFromClashJson(item.cast<String, dynamic>());
-          if (entry != null) entries.add(entry);
-        }
-      }
-      entries.sort((a, b) {
-        final at = a.startedAt, bt = b.startedAt;
-        if (at == null || bt == null) return 0;
-        return bt.compareTo(at);
-      });
+      final entries = decoded.entries;
 
       // у mihomo правило в ответе уже настоящее, а аутбаунд тоже зовётся proxy:
       // через _resolveEngineVerdicts оно затёрлось бы
@@ -182,6 +176,32 @@ class ConnectionsService {
         connections: connections,
       );
     }
+  }
+
+  static const _clashOffThreadMinChars = 128 * 1024;
+  static const _logOffThreadMinChars = 64 * 1024;
+
+  static ({int? rawCount, List<ConnectionEntry> entries})?
+  _decodeClashEntriesSync(String body) {
+    final json = jsonDecode(body);
+    if (json is! Map<String, dynamic>) return null;
+    final raw = json['connections'];
+    int? rawCount;
+    final entries = <ConnectionEntry>[];
+    if (raw is List) {
+      rawCount = raw.length;
+      for (final item in raw) {
+        if (item is! Map) continue;
+        final entry = entryFromClashJson(item.cast<String, dynamic>());
+        if (entry != null) entries.add(entry);
+      }
+    }
+    entries.sort((a, b) {
+      final at = a.startedAt, bt = b.startedAt;
+      if (at == null || bt == null) return 0;
+      return bt.compareTo(at);
+    });
+    return (rawCount: rawCount, entries: entries);
   }
 
   static const _engineOutboundTag = 'proxy';
@@ -296,7 +316,13 @@ class ConnectionsService {
         note: 'Core log is empty. Connect first.',
       );
     }
-    final snapshot = XrayAccessLogParser.parse(text);
+    final snapshot = text.length >= _logOffThreadMinChars
+        ? await OffUiIsolate.run(
+            XrayAccessLogParser.parse,
+            text,
+            debugName: 'parseConnectionsLog',
+          )
+        : XrayAccessLogParser.parse(text);
     if (!Platform.isAndroid) return snapshot;
     return _withAndroidAppNamesFromSource(snapshot);
   }

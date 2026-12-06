@@ -486,6 +486,7 @@ class _ExpressiveListSegmentState extends State<ExpressiveListSegment>
   late final AnimationController _tint = AnimationController.unbounded(
     vsync: this,
   )..value = widget.selected ? 1 : 0;
+  late final Listenable _merged = Listenable.merge([_shape, _tint]);
 
   @override
   void didUpdateWidget(covariant ExpressiveListSegment oldWidget) {
@@ -517,36 +518,36 @@ class _ExpressiveListSegmentState extends State<ExpressiveListSegment>
       ExpressiveListSegment.selectedCorner,
     );
 
-    return TvFocusHighlight(
-      radius: widget.radius,
-      child: AnimatedBuilder(
-        animation: Listenable.merge([_shape, _tint]),
-        builder: (context, child) {
-          final shape = _shape.value.clamp(0.0, 1.0);
-          final tint = _tint.value.clamp(0.0, 1.0);
-          return ClipRRect(
-            borderRadius: BorderRadius.lerp(
-              widget.radius,
-              selectedRadius,
-              shape,
-            )!,
-            child: Material(
-              color:
-                  TvFocusHighlight.containerOf(context) ??
-                  Color.lerp(widget.color, widget.selectedColor, tint),
-              child: child,
-            ),
-          );
-        },
-        child: InkWell(
-          onTap: widget.onTap,
-          onLongPress: widget.onLongPress,
-          onSecondaryTap: widget.onSecondaryTap,
-          splashColor: widget.splashColor,
-          highlightColor: widget.highlightColor,
-          child: widget.child,
-        ),
+    final body = AnimatedBuilder(
+      animation: _merged,
+      builder: (context, child) {
+        final shape = _shape.value.clamp(0.0, 1.0);
+        final tint = _tint.value.clamp(0.0, 1.0);
+        return ClipRRect(
+          borderRadius: BorderRadius.lerp(
+            widget.radius,
+            selectedRadius,
+            shape,
+          )!,
+          child: Material(
+            color:
+                TvFocusHighlight.containerOf(context) ??
+                Color.lerp(widget.color, widget.selectedColor, tint),
+            child: child,
+          ),
+        );
+      },
+      child: InkWell(
+        onTap: widget.onTap,
+        onLongPress: widget.onLongPress,
+        onSecondaryTap: widget.onSecondaryTap,
+        splashColor: widget.splashColor,
+        highlightColor: widget.highlightColor,
+        child: widget.child,
       ),
     );
+    return TvFocus.enabled
+        ? TvFocusHighlight(radius: widget.radius, child: body)
+        : body;
   }
 }

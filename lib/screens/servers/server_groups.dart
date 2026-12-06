@@ -1591,7 +1591,6 @@ class _SubCardState extends ConsumerState<_SubCard>
     final sortMode = ServerSortMode.fromName(
       ref.watch(serverSortModesProvider.select((m) => m[collapseKey])),
     );
-    final sortedServers = _sortedFor(widget.servers, sortMode);
     final groupIds = _idsFor(widget.servers);
     final activeServerId = ref.watch(
       serversProvider.select((s) {
@@ -1609,24 +1608,41 @@ class _SubCardState extends ConsumerState<_SubCard>
         !picking &&
         ref.watch(serverGroupsTabProvider.select((m) => m[sub!.id] ?? false));
 
-    final activeIndex = activeServerId == null
-        ? -1
-        : sortedServers.indexWhere((s) => s.id == activeServerId);
-    if (activeIndex >= 0) {
-      final row = activeIndex ~/ widget.layout.columns;
-      ServerGroupAnchors.instance.registerActiveServer(
-        serverId: activeServerId!,
-        groupKey: collapseKey,
-        offsetInGroup: collapsed || groupsOpen
-            ? null
-            : _GroupHeaderBackground.heightFor(
-                    sub,
-                    collapsed: false,
-                    groups: template != null,
-                  ) +
-                  widget.layout.gap / 2 +
-                  row * widget.rowExtent,
-      );
+    if (collapsed && _open.value <= 0) _shut = true;
+    final completelyShut = collapsed && (_shut || !_open.isAnimating);
+    final sortedServers = completelyShut
+        ? const <ServerItem>[]
+        : _sortedFor(widget.servers, sortMode);
+
+    if (activeServerId != null) {
+      if (collapsed || groupsOpen) {
+        ServerGroupAnchors.instance.registerActiveServer(
+          serverId: activeServerId,
+          groupKey: collapseKey,
+          offsetInGroup: null,
+        );
+      } else {
+        final activeIndex = sortedServers.indexWhere(
+          (s) => s.id == activeServerId,
+        );
+        if (activeIndex >= 0) {
+          final row = activeIndex ~/ widget.layout.columns;
+          ServerGroupAnchors.instance.registerActiveServer(
+            serverId: activeServerId,
+            groupKey: collapseKey,
+            offsetInGroup:
+                _GroupHeaderBackground.heightFor(
+                  sub,
+                  collapsed: false,
+                  groups: template != null,
+                ) +
+                widget.layout.gap / 2 +
+                row * widget.rowExtent,
+          );
+        } else {
+          ServerGroupAnchors.instance.unregisterActiveServer(collapseKey);
+        }
+      }
     } else {
       ServerGroupAnchors.instance.unregisterActiveServer(collapseKey);
     }
@@ -1649,52 +1665,55 @@ class _SubCardState extends ConsumerState<_SubCard>
             // якорь на шапке: SliverToBoxAdapter раскладывает её всегда, даже за экраном
             child: _groupHeader(),
           ),
-          AnimatedBuilder(
-            animation: _open,
-            // список собирается один раз за обычную сборку, кадры пружины его не пересобирают
-            child: SliverMainAxisGroup(
-              slivers: [
-                SliverToBoxAdapter(
-                  child: SizedBox(height: widget.layout.gap / 2),
-                ),
-                if (groupsOpen)
-                  _TemplateGroupsSliver(
-                    subscription: sub!,
-                    template: template,
-                    servers: widget.servers,
-                    rowExtent: widget.rowExtent,
-                    gap: widget.layout.gap,
-                    accent: accent,
-                    onSelectServer: widget.onSelectServer,
-                  )
-                else
-                  _buildExpandedServerList(
-                    servers: sortedServers,
-                    // всё остальное идёт через группу шаблона, а не через нажатый сервер
-                    activeServerId:
-                        template?.mainChoice(sub!.groupChoices) != null
-                        ? null
-                        : activeServerId,
-                    textLightColor: textLightColor,
-                    accent: accent,
-                    picking: picking,
-                    autoOn: sub?.autoSelect ?? false,
+          if (completelyShut)
+            const SliverToBoxAdapter()
+          else
+            AnimatedBuilder(
+              animation: _open,
+              // список собирается один раз за обычную сборку, кадры пружины его не пересобирают
+              child: SliverMainAxisGroup(
+                slivers: [
+                  SliverToBoxAdapter(
+                    child: SizedBox(height: widget.layout.gap / 2),
                   ),
-                SliverToBoxAdapter(
-                  child: SizedBox(height: widget.layout.gap / 2),
-                ),
-              ],
+                  if (groupsOpen)
+                    _TemplateGroupsSliver(
+                      subscription: sub!,
+                      template: template,
+                      servers: widget.servers,
+                      rowExtent: widget.rowExtent,
+                      gap: widget.layout.gap,
+                      accent: accent,
+                      onSelectServer: widget.onSelectServer,
+                    )
+                  else
+                    _buildExpandedServerList(
+                      servers: sortedServers,
+                      // всё остальное идёт через группу шаблона, а не через нажатый сервер
+                      activeServerId:
+                          template?.mainChoice(sub!.groupChoices) != null
+                          ? null
+                          : activeServerId,
+                      textLightColor: textLightColor,
+                      accent: accent,
+                      picking: picking,
+                      autoOn: sub?.autoSelect ?? false,
+                    ),
+                  SliverToBoxAdapter(
+                    child: SizedBox(height: widget.layout.gap / 2),
+                  ),
+                ],
+              ),
+              builder: (context, list) {
+                // отдача пружины снова приоткрывала уже закрытый список серым краем:
+                // дошёл до нуля, дальше пружинит одна шапка
+                if (collapsed && _open.value <= 0) _shut = true;
+                if (collapsed && (_shut || !_open.isAnimating)) {
+                  return const SliverToBoxAdapter();
+                }
+                return SliverReveal(factor: _open.value, sliver: list!);
+              },
             ),
-            builder: (context, list) {
-              // отдача пружины снова приоткрывала уже закрытый список серым краем:
-              // дошёл до нуля, дальше пружинит одна шапка
-              if (collapsed && _open.value <= 0) _shut = true;
-              if (collapsed && (_shut || !_open.isAnimating)) {
-                return const SliverToBoxAdapter();
-              }
-              return SliverReveal(factor: _open.value, sliver: list!);
-            },
-          ),
         ],
       ),
     );
@@ -1808,7 +1827,8 @@ class _SubCardState extends ConsumerState<_SubCard>
       );
     }
 
-    return SliverList(
+    return SliverFixedExtentList(
+      itemExtent: widget.rowExtent,
       delegate: SliverChildBuilderDelegate(
         (context, index) => tileAt(index),
         childCount: servers.length,

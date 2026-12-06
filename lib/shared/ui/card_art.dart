@@ -299,46 +299,86 @@ class CardArtPainter extends CustomPainter {
     return (depth, right);
   }
 
+  static const _maxGeometryCache = 64;
+  static final _halftoneColumns = <Size, List<({double t, Path dots})>>{};
+  static final _depthWaves = <Size, List<Path>>{};
+  static final _patternItems =
+      <Size, List<({double t, double k, Path shape})>>{};
+
+  static V _memoize<V>(Map<Size, V> cache, Size size, V Function() build) {
+    final hit = cache.remove(size);
+    if (hit != null) {
+      cache[size] = hit;
+      return hit;
+    }
+    if (cache.length >= _maxGeometryCache) {
+      cache.remove(cache.keys.first);
+    }
+    final built = build();
+    cache[size] = built;
+    return built;
+  }
+
   void _halftone(Canvas canvas, Size size) {
     const step = 8.0;
     final from = _p(58, 64, chroma: 56);
     final to = _t(60, 66, chroma: 56);
-    for (double x = step / 2; x < size.width + step; x += step) {
-      final dots = Path();
-      for (double y = step / 2; y < size.height + step; y += step) {
-        final (depth, right) = _under(x, y, size);
-        final r = step * 0.52 * math.sqrt(depth * right);
-        if (r < 0.5) continue;
-        dots.addOval(Rect.fromCircle(center: Offset(x, y), radius: r));
+    final columns = _memoize(_halftoneColumns, size, () {
+      final out = <({double t, Path dots})>[];
+      for (double x = step / 2; x < size.width + step; x += step) {
+        final dots = Path();
+        var nonEmpty = false;
+        for (double y = step / 2; y < size.height + step; y += step) {
+          final (depth, right) = _under(x, y, size);
+          final r = step * 0.52 * math.sqrt(depth * right);
+          if (r < 0.5) continue;
+          dots.addOval(Rect.fromCircle(center: Offset(x, y), radius: r));
+          nonEmpty = true;
+        }
+        if (nonEmpty) {
+          out.add((t: (x / size.width).clamp(0.0, 1.0), dots: dots));
+        }
       }
-      final color = Color.lerp(from, to, (x / size.width).clamp(0.0, 1.0))!;
-      canvas.drawPath(dots, _fill(color.withValues(alpha: 0.6)));
+      return out;
+    });
+    for (final col in columns) {
+      final color = Color.lerp(from, to, col.t)!;
+      canvas.drawPath(col.dots, _fill(color.withValues(alpha: 0.6)));
     }
   }
 
   void _depth(Canvas canvas, Size size) {
-    final h = size.height;
-    // дальние волны короче и ниже
-    final layers = [
-      (0.38, 1.6, 60.0, 0.5, _p(19, 90, chroma: 20)),
-      (0.52, 2.4, 80.0, 2.0, _p(21, 88, chroma: 26)),
-      (0.66, 3.4, 110.0, 3.4, _p(23, 86, chroma: 32)),
-      (0.81, 4.6, 150.0, 1.2, _p(26, 83, chroma: 38)),
+    final colors = [
+      _p(19, 90, chroma: 20),
+      _p(21, 88, chroma: 26),
+      _p(23, 86, chroma: 32),
+      _p(26, 83, chroma: 38),
     ];
-    for (final (level, amp, length, phase, color) in layers) {
-      canvas.drawPath(
-        _water(
-          size,
-          (x) => _surface(
-            x,
-            base: h * level,
-            amp: amp,
-            length: length,
-            phase: phase,
+    final waves = _memoize(_depthWaves, size, () {
+      final h = size.height;
+      // дальние волны короче и ниже
+      const specs = [
+        (0.38, 1.6, 60.0, 0.5),
+        (0.52, 2.4, 80.0, 2.0),
+        (0.66, 3.4, 110.0, 3.4),
+        (0.81, 4.6, 150.0, 1.2),
+      ];
+      return [
+        for (final (level, amp, length, phase) in specs)
+          _water(
+            size,
+            (x) => _surface(
+              x,
+              base: h * level,
+              amp: amp,
+              length: length,
+              phase: phase,
+            ),
           ),
-        ),
-        _fill(color),
-      );
+      ];
+    });
+    for (var i = 0; i < waves.length; i++) {
+      canvas.drawPath(waves[i], _fill(colors[i]));
     }
   }
 
@@ -403,28 +443,43 @@ class CardArtPainter extends CustomPainter {
     const step = 22.0;
     final from = _p(56, 62, chroma: 44);
     final to = _t(58, 64, chroma: 44);
-    var row = 0;
-    for (double y = step / 2; y < size.height + step; y += step * 0.86, row++) {
-      var col = 0;
+    final items = _memoize(_patternItems, size, () {
+      final out = <({double t, double k, Path shape})>[];
+      var row = 0;
       for (
-        double x = row.isOdd ? step : step / 2;
-        x < size.width + step;
-        x += step, col++
+        double y = step / 2;
+        y < size.height + step;
+        y += step * 0.86, row++
       ) {
-        final (depth, right) = _under(x, y, size);
-        final k = math.sqrt(depth) * right;
-        if (k < 0.1) continue;
-        final color = Color.lerp(from, to, (y / size.height).clamp(0.0, 1.0))!;
-        canvas.drawPath(
-          _shape(
-            _patternShapes[(row * 3 + col) % _patternShapes.length],
-            13,
-            at: Offset(x, y),
-            degrees: ((row * 37 + col * 19) % 90).toDouble(),
-          ),
-          _stroke(color.withValues(alpha: 0.8 * k), 1.6),
-        );
+        var col = 0;
+        for (
+          double x = row.isOdd ? step : step / 2;
+          x < size.width + step;
+          x += step, col++
+        ) {
+          final (depth, right) = _under(x, y, size);
+          final k = math.sqrt(depth) * right;
+          if (k < 0.1) continue;
+          out.add((
+            t: (y / size.height).clamp(0.0, 1.0),
+            k: k,
+            shape: _shape(
+              _patternShapes[(row * 3 + col) % _patternShapes.length],
+              13,
+              at: Offset(x, y),
+              degrees: ((row * 37 + col * 19) % 90).toDouble(),
+            ),
+          ));
+        }
       }
+      return out;
+    });
+    for (final item in items) {
+      final color = Color.lerp(from, to, item.t)!;
+      canvas.drawPath(
+        item.shape,
+        _stroke(color.withValues(alpha: 0.8 * item.k), 1.6),
+      );
     }
   }
 

@@ -5,6 +5,7 @@ import 'package:flutter/services.dart';
 
 import '../core/app_logger.dart';
 import '../models/app_internals.dart';
+import '../utils/off_ui_isolate.dart';
 import 'app_internals_service.dart';
 import 'debug_log_service.dart';
 
@@ -31,10 +32,12 @@ class AppLogService {
     if (Platform.isAndroid) AppLogSource.native,
   ];
 
-  static Future<List<LogEntry>> read(AppLogSource source) async =>
-      parse(source, await _readRaw(source));
+  static const _offThreadMinChars = 32 * 1024;
 
-  static Future<String> _readRaw(AppLogSource source) async {
+  static Future<List<LogEntry>> read(AppLogSource source) async =>
+      parseAsync(source, await readRaw(source));
+
+  static Future<String> readRaw(AppLogSource source) async {
     try {
       return switch (source) {
         AppLogSource.app => await AppLogger.instance.readFileLog(),
@@ -45,6 +48,22 @@ class AppLogService {
       return '';
     }
   }
+
+  static Future<List<LogEntry>> parseAsync(
+    AppLogSource source,
+    String text,
+  ) async {
+    if (text.length < _offThreadMinChars) return parse(source, text);
+    return OffUiIsolate.run(
+      _parseIsolate,
+      (source: source, text: text),
+      debugName: 'parseAppLog',
+    );
+  }
+
+  static List<LogEntry> _parseIsolate(
+    ({AppLogSource source, String text}) input,
+  ) => parse(input.source, input.text);
 
   static final _head = RegExp(
     r'^\d{4}-\d{2}-\d{2}T\S+ \[(DEBUG|INFO|WARN|ERROR)\] ',

@@ -24,31 +24,37 @@ class _AutoSkipBadgeState extends State<_AutoSkipBadge>
     ratio: 0.6,
   );
 
-  late final AnimationController _c = AnimationController.unbounded(
-    vsync: this,
-    value: widget.shown ? 1 : 0,
-  );
+  AnimationController? _c;
 
   // глубину выбирает старт почти из покоя, по положению: пружина ещё 0,8 с дрожит в долях пикселя
   // и считается в пути, а смена глубины посреди пути дёргала кружок
   double _depth = 7;
 
   @override
+  void initState() {
+    super.initState();
+    if (widget.shown) {
+      _c = AnimationController.unbounded(vsync: this, value: 1);
+    }
+  }
+
+  @override
   void didUpdateWidget(_AutoSkipBadge oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.shown == widget.shown) return;
+    final c = _c ??= AnimationController.unbounded(vsync: this, value: 0);
     if (MediaQuery.disableAnimationsOf(context)) {
-      _c.value = widget.shown ? 1 : 0;
+      c.value = widget.shown ? 1 : 0;
       return;
     }
-    final v = _c.value;
+    final v = c.value;
     if (widget.shown && v < 0.05) _depth = 7;
     if (!widget.shown && v > 0.85) _depth = 2;
     if (widget.shown) {
-      ExpressiveMotion.springTo(_c, 1, spring: _out, snapToEnd: true);
+      ExpressiveMotion.springTo(c, 1, spring: _out, snapToEnd: true);
     } else {
       // 220 мс на easeIn, одобренные на гифке, на телефоне ей показались медленными
-      _c.animateTo(
+      c.animateTo(
         0,
         duration: Duration(milliseconds: (150 * v.clamp(0.3, 1.0)).round()),
         curve: Curves.easeInQuad,
@@ -58,7 +64,7 @@ class _AutoSkipBadgeState extends State<_AutoSkipBadge>
 
   @override
   void dispose() {
-    _c.dispose();
+    _c?.dispose();
     super.dispose();
   }
 
@@ -67,12 +73,16 @@ class _AutoSkipBadgeState extends State<_AutoSkipBadge>
 
   @override
   Widget build(BuildContext context) {
+    final c = _c;
+    if (c == null) {
+      return const SizedBox.square(dimension: _AutoSkipBadge.size);
+    }
     final red = AppTheme.red(context);
     final rtl = Directionality.of(context) == TextDirection.rtl;
     return AnimatedBuilder(
-      animation: _c,
+      animation: c,
       builder: (context, _) {
-        if (!_c.isAnimating) {
+        if (!c.isAnimating) {
           if (!widget.shown) {
             return const SizedBox.square(dimension: _AutoSkipBadge.size);
           }
@@ -87,7 +97,7 @@ class _AutoSkipBadgeState extends State<_AutoSkipBadge>
             child: _icon(1),
           );
         }
-        final v = _c.value;
+        final v = c.value;
         final shallow = _depth < 7;
         final drop = _DropGeometry(v, rtl: rtl, depth: _depth);
         final icon = shallow

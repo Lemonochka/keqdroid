@@ -242,6 +242,8 @@ class _AppLogSourceScreen extends StatefulWidget {
 
 class _AppLogSourceScreenState extends State<_AppLogSourceScreen> {
   List<LogEntry>? _entries;
+  String? _lastRaw;
+  bool _refreshing = false;
   bool _problemsOnly = false;
   Timer? _poll;
   ValueListenable<TickerModeData>? _tickerMode;
@@ -296,8 +298,21 @@ class _AppLogSourceScreenState extends State<_AppLogSourceScreen> {
   }
 
   Future<void> _refresh() async {
-    final entries = await AppLogService.read(widget.source);
-    if (mounted) setState(() => _entries = entries);
+    if (_refreshing) return;
+    _refreshing = true;
+    try {
+      final raw = await AppLogService.readRaw(widget.source);
+      if (!mounted) return;
+      if (raw == _lastRaw && _entries != null) return;
+      final entries = await AppLogService.parseAsync(widget.source, raw);
+      if (!mounted) return;
+      setState(() {
+        _lastRaw = raw;
+        _entries = entries;
+      });
+    } finally {
+      _refreshing = false;
+    }
   }
 
   List<LogEntry> get _shown {
@@ -385,7 +400,8 @@ class _AppLogSourceScreenState extends State<_AppLogSourceScreen> {
                       ),
                       clipBehavior: Clip.antiAlias,
                       child: ListView.builder(
-                        shrinkWrap: true,
+                        // короткий журнал жмётся к верху рамкой по тексту, а длинный заполняет окно с виртуализацией
+                        shrinkWrap: shown.length <= 60,
                         reverse: true,
                         padding: const EdgeInsets.symmetric(vertical: 8),
                         itemCount: shown.length,
