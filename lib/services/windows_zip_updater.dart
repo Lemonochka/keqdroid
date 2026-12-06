@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/foundation.dart' show visibleForTesting;
@@ -9,6 +10,24 @@ class WindowsZipUpdater {
   WindowsZipUpdater._();
 
   static const exeName = 'keqdroid.exe';
+
+  @visibleForTesting
+  static Future<void> Function(String zipPath, String destination) extractZip =
+      _extractZip;
+
+  @visibleForTesting
+  static Future<void> Function(List<String> psArgs) launchUpdater =
+      _launchUpdater;
+
+  @visibleForTesting
+  static Future<void> Function() clearCoreProcesses =
+      WindowsDesktopService.clearSessionCoreProcesses;
+
+  @visibleForTesting
+  static Future<void> Function() exitAppProcess = () async {
+    await WindowsDesktopService.exitApp();
+    exit(0);
+  };
 
   static String? findPayloadRoot(Directory extractDir) {
     final atRoot = File(p.join(extractDir.path, exeName));
@@ -61,7 +80,7 @@ class WindowsZipUpdater {
     await extractDir.create(recursive: true);
 
     try {
-      await _extractZip(zipPath, extractDir.path);
+      await extractZip(zipPath, extractDir.path);
 
       final payloadRoot = findPayloadRoot(extractDir);
       if (payloadRoot == null) {
@@ -74,7 +93,9 @@ class WindowsZipUpdater {
         scriptPath,
       ).writeAsString('\u{FEFF}${_updaterScript()}', flush: true);
 
-      await _launchDetachedUpdater([
+      await beforeRestart?.call();
+      await clearCoreProcesses();
+      await launchUpdater([
         '-NoProfile',
         '-ExecutionPolicy',
         'Bypass',
@@ -94,10 +115,8 @@ class WindowsZipUpdater {
         stagingRoot.path,
       ]);
 
-      await beforeRestart?.call();
-      await WindowsDesktopService.clearSessionCoreProcesses();
-      await WindowsDesktopService.exitApp();
-      exit(0);
+      await exitAppProcess();
+      return true;
     } catch (e) {
       if (await stagingRoot.exists()) {
         await stagingRoot.delete(recursive: true);
@@ -112,7 +131,8 @@ class WindowsZipUpdater {
       '-ExecutionPolicy',
       'Bypass',
       '-Command',
-      "Expand-Archive -LiteralPath '${_escapePsSingleQuoted(zipPath)}' "
+      "\$ProgressPreference = 'SilentlyContinue'; "
+          "Expand-Archive -LiteralPath '${_escapePsSingleQuoted(zipPath)}' "
           "-DestinationPath '${_escapePsSingleQuoted(destination)}' -Force",
     ]);
 
@@ -127,13 +147,12 @@ class WindowsZipUpdater {
   static String _escapePsSingleQuoted(String value) =>
       value.replaceAll("'", "''");
 
-  // DETACHED_PROCESS напрямую без cmd.exe, чтобы & и скобки в путях папок не разбирались оболочкой
-  static Future<void> _launchDetachedUpdater(List<String> psArgs) {
-    return Process.start(
-      'powershell.exe',
-      psArgs,
-      mode: ProcessStartMode.detached,
-    );
+  // в Windows Sandbox PowerShell с DETACHED_PROCESS не выполняет скрипт,
+  // обычный дочерний процесс переживает exit(0)
+  static Future<void> _launchUpdater(List<String> psArgs) async {
+    final updater = await Process.start('powershell.exe', psArgs);
+    unawaited(updater.stdout.drain<void>());
+    unawaited(updater.stderr.drain<void>());
   }
 
   @visibleForTesting

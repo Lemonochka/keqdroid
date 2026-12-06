@@ -355,6 +355,9 @@ class _UpdateDialogState extends ConsumerState<_UpdateDialog> {
           notice?.progress(received / total);
           if (mounted) setState(() => _progress = received / total);
         },
+        onApplying: () {
+          if (mounted) setState(() => _applying = true);
+        },
         beforeInstaller: notice?.downloaded,
         // только перед самым выходом: путь через браузер этот колбэк не зовёт
         beforeRestart: Platform.isWindows || Platform.isLinux || Platform.isMacOS

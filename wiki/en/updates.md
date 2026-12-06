@@ -43,6 +43,8 @@ The full country database on Android is checked the same way: “About” → �
 
 The app downloads the same kind of file it was installed from: an AppImage updates to an AppImage, a `.deb` to a `.deb`. On Fedora Silverblue, Kinoite, Bazzite and other atomic systems, packages are installed by `rpm-ostree`, so the `.rpm` is just saved to Downloads.
 
+The portable Windows version keeps one verified ZIP in its local cache. During the next update, it reuses matching parts of that archive and fetches the rest from the ZIP on GitHub. When the cache is missing or the ZIP cannot be assembled from parts, the app downloads the whole archive. It verifies the hash of the complete ZIP before installing it.
+
 RPM 6 with `_pkgverify_level=all`, the default policy in Fedora 45, rejects packages without an OpenPGP signature. The app has already verified the file hash against the signed `SHA256SUMS`, so `--nosignature` skips only the duplicate OpenPGP check while RPM integrity verification stays enabled. If an older app version reports “no signature”, download the new `.rpm` and `SHA256SUMS`, check the file with the command below, and update once manually: `sudo rpm -U --nosignature <file.rpm>`.
 
 If the VPN was on, it turns back on after the update: on Android after the APK is installed, on a computer after the restart.
@@ -61,4 +63,4 @@ To check a file's hash against `SHA256SUMS`, run for example:
 sha256sum -c SHA256SUMS --ignore-missing
 ```
 
-The app verifies the `SHA256SUMS` signature. The 0.41.1 build skipped the SignPath code-signing step for Windows. The macOS app is signed ad hoc and ships without Apple notarization. [0.41.1 build on GitHub Actions](https://github.com/Lemonochka/keqdroid/actions/runs/47054246436)
+The app verifies the `SHA256SUMS` signature. The 0.41.3 build skipped the SignPath code-signing step for Windows. The macOS app is signed ad hoc and ships without Apple notarization. [0.41.3 build on GitHub Actions](https://github.com/Lemonochka/keqdroid/actions/runs/47371884750)

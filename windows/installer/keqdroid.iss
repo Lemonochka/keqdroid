@@ -94,6 +94,8 @@ begin
   // имена папок path_provider берёт из CompanyName и ProductName в windows/runner/Runner.rc
   DelTree(ExpandConstant('{userappdata}\com.keqdroid\keqdroid'), True, True, True);
   RemoveDir(ExpandConstant('{userappdata}\com.keqdroid'));
+  DelTree(ExpandConstant('{localappdata}\com.keqdroid\keqdroid'), True, True, True);
+  RemoveDir(ExpandConstant('{localappdata}\com.keqdroid'));
   DelTree(ExpandConstant('{localappdata}\keqdroid'), True, True, True);
   RegDeleteKeyIncludingSubkeys(HKCU, 'Software\KeqDroid');
 end;

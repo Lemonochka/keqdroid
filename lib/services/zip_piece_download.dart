@@ -7,8 +7,6 @@ import 'package:dio/dio.dart';
 
 import '../utils/zip_layout.dart';
 
-// у соседних релизов 85-90% APK совпадают байт в байт (ядра, движок, базы), их берём из установленного;
-// собранный файл проверяется тем же подписанным SHA256SUMS, что и скачанный целиком
 class ZipPieceDownload {
   ZipPieceDownload._();
 
@@ -17,12 +15,12 @@ class ZipPieceDownload {
   // меньше четверти совпало: сборка не наша, проще скачать целиком
   static const minShare = 0.25;
 
-  // null: куски взять неоткуда или сервер не отдаёт Range, качать целиком
   static Future<({int downloaded, int total})?> assemble({
     required Dio dio,
     required String url,
     required File base,
     required File target,
+    bool centralDirectoryFollowsData = false,
     void Function(int received, int total)? onProgress,
   }) async {
     final probe = await _probe(dio, Uri.parse(url));
@@ -47,7 +45,12 @@ class ZipPieceDownload {
 
     final source = await base.open();
     try {
-      final plan = _plan(entries, await _reusable(source), total);
+      final plan = _plan(
+        entries,
+        await _reusable(source),
+        total,
+        lastDataEnd: centralDirectoryFollowsData ? cdStart : null,
+      );
       if (plan == null) return null;
       final toDownload = plan.pieces
           .where((p) => p.download)
@@ -115,14 +118,19 @@ class ZipPieceDownload {
   static _Plan? _plan(
     List<ZipEntry> entries,
     Map<String, int> reusable,
-    int total,
-  ) {
+    int total, {
+    required int? lastDataEnd,
+  }) {
     final pieces = <_Piece>[];
     final reusedAt = <(int, int)>[];
     var cursor = 0;
     var reused = 0;
-    // за последней записью идёт блок подписи, где кончаются её данные, по оглавлению не узнать
-    for (var i = 0; i + 1 < entries.length; i++) {
+    // в APK между последней записью и оглавлением лежит блок подписи
+    for (var i = 0; i < entries.length; i++) {
+      final end = i + 1 < entries.length
+          ? entries[i + 1].localHeaderOffset
+          : lastDataEnd;
+      if (end == null) break;
       final e = entries[i];
       final from = reusable[e.contentKey];
       if (from == null ||
@@ -131,7 +139,7 @@ class ZipPieceDownload {
           e.hasDataDescriptor) {
         continue;
       }
-      final data = entries[i + 1].localHeaderOffset - e.compressedSize;
+      final data = end - e.compressedSize;
       if (data <
               e.localHeaderOffset +
                   ZipLayout.localHeaderSize +
@@ -248,7 +256,7 @@ class ZipPieceDownload {
     var left = length;
     while (left > 0) {
       final chunk = await source.read(math.min(left, 1 << 20));
-      if (chunk.isEmpty) throw StateError('installed APK ended early');
+      if (chunk.isEmpty) throw StateError('local ZIP ended early');
       await out.writeFrom(chunk);
       left -= chunk.length;
     }

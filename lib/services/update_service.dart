@@ -639,6 +639,7 @@ class UpdateService {
     bool viaLocalProxy = false,
     int httpPort = 2081,
     void Function(int received, int total)? onProgress,
+    void Function()? onApplying,
     Future<void> Function()? beforeRestart,
     Future<void> Function()? beforeInstaller,
   }) async {
@@ -660,10 +661,10 @@ class UpdateService {
         await file.delete();
       }
 
+      final cachedZip = await _portableZipCache(ext);
       final assembled =
-          Platform.isAndroid &&
-          ext == '.apk' &&
-          await _assembleFromInstalledApk(dio, info, file, onProgress);
+          (cachedZip != null || (Platform.isAndroid && ext == '.apk')) &&
+          await _assembleFromLocalZip(dio, info, file, onProgress, cachedZip);
       if (!assembled) {
         await _downloadWhole(dio, info, file, onProgress);
       }
@@ -677,7 +678,7 @@ class UpdateService {
         }
         if (!assembled) rethrow;
         AppLogger.instance.warn(
-          'Update assembled from the installed APK failed the checksum, '
+          'Update assembled from local data failed the checksum, '
           'downloading it whole: $e',
         );
         await _downloadWhole(dio, info, file, onProgress);
@@ -695,6 +696,8 @@ class UpdateService {
         }
         rethrow;
       }
+      onApplying?.call();
+      if (cachedZip != null) await _cachePortableZip(file, cachedZip);
     } finally {
       dio.close(force: true);
     }
@@ -807,20 +810,55 @@ class UpdateService {
     },
   );
 
-  static Future<bool> _assembleFromInstalledApk(
+  static Future<File?> _portableZipCache(String extension) async {
+    if (!Platform.isWindows || extension != '.zip') return null;
+    try {
+      if (await WindowsInstall.isInstalledCopy()) return null;
+      final cache = await getApplicationCacheDirectory();
+      return File(p.join(cache.path, 'portable-update', 'latest.zip'));
+    } catch (e) {
+      AppLogger.instance.warn('Portable update cache unavailable: $e');
+      return null;
+    }
+  }
+
+  static Future<void> _cachePortableZip(
+    File verifiedZip,
+    File cachedZip,
+  ) async {
+    try {
+      final cache = await cachedZip.parent.create(recursive: true);
+      await sweepLeftovers(dir: cache);
+      final staging = await cache.createTemp(_leftoverPrefix);
+      try {
+        final copy = await verifiedZip.copy(p.join(staging.path, 'latest.zip'));
+        await copy.rename(cachedZip.path);
+      } finally {
+        await staging.delete(recursive: true);
+      }
+    } catch (e) {
+      AppLogger.instance.warn('Could not save the portable update cache: $e');
+    }
+  }
+
+  static Future<bool> _assembleFromLocalZip(
     Dio dio,
     UpdateInfo info,
     File file,
     void Function(int received, int total)? onProgress,
+    File? cachedZip,
   ) async {
     try {
-      final installed = await VpnNativeBridge.installedApkPath();
-      if (installed == null || !await File(installed).exists()) return false;
+      final path = cachedZip?.path ?? await VpnNativeBridge.installedApkPath();
+      if (path == null) return false;
+      final base = File(path);
+      if (!await base.exists()) return false;
       final result = await ZipPieceDownload.assemble(
         dio: dio,
         url: info.downloadUrl,
-        base: File(installed),
+        base: base,
         target: file,
+        centralDirectoryFollowsData: cachedZip != null,
         onProgress: onProgress,
       );
       if (result == null) {
@@ -828,13 +866,13 @@ class UpdateService {
         return false;
       }
       AppLogger.instance.info(
-        'Update assembled from the installed APK: downloaded '
+        'Update assembled from local data: downloaded '
         '${result.downloaded} of ${result.total} bytes',
       );
       return true;
     } catch (e) {
       AppLogger.instance.warn(
-        'Could not assemble the update from the installed APK, '
+        'Could not assemble the update from local data, '
         'downloading it whole: $e',
       );
       if (await file.exists()) await file.delete();
