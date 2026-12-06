@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
@@ -1979,6 +1980,341 @@ void main() {
       );
       expect(find.byIcon(Icons.lock_rounded), findsOneWidget);
       expect(find.byIcon(Icons.more_vert_rounded), findsNothing);
+    });
+  });
+
+  group('вставка профиля по Ctrl+V на ПК', () {
+    void mockClipboard(WidgetTester tester, FutureOr<String?> Function() read) {
+      tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+        SystemChannels.platform,
+        (call) async {
+          if (call.method == 'Clipboard.getData') {
+            final text = await read();
+            return text == null ? null : <String, dynamic>{'text': text};
+          }
+          return null;
+        },
+      );
+      addTearDown(
+        () => tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+          SystemChannels.platform,
+          null,
+        ),
+      );
+    }
+
+    Future<void> pressPaste(
+      WidgetTester tester, {
+      LogicalKeyboardKey modifier = LogicalKeyboardKey.controlLeft,
+      LogicalKeyboardKey logicalV = LogicalKeyboardKey.keyV,
+    }) async {
+      await tester.sendKeyDownEvent(modifier);
+      await tester.sendKeyDownEvent(
+        logicalV,
+        physicalKey: PhysicalKeyboardKey.keyV,
+      );
+      await tester.sendKeyUpEvent(logicalV);
+      await tester.sendKeyUpEvent(modifier);
+    }
+
+    testWidgets('ссылка профиля добавляется, раскрывается и показывает тост', (
+      tester,
+    ) async {
+      final share = routingLinkOf(
+        name: 'Для игр',
+        finalOutbound: AppSettings.finalOutboundProxy,
+        routes: const [
+          TrafficRoute(
+            id: 'r1',
+            sites: 'epicgames.com',
+            target: RouteTarget.vpn,
+          ),
+        ],
+      );
+      mockClipboard(tester, () => share.link);
+      final container = await _pump(tester, routes: const [_direct]);
+
+      await pressPaste(tester);
+      await tester.pumpAndSettle();
+
+      final profiles = container.read(routingProfilesProvider).value!;
+      expect(profiles, hasLength(1));
+      expect(profiles.single.name, 'Для игр');
+      expect(
+        find.text('Профиль маршрутизации добавлен: Для игр'),
+        findsOneWidget,
+      );
+      // карточка сразу раскрыта: маршрут внутри неё виден без лишнего клика
+      expect(find.text('epicgames.com'), findsOneWidget);
+    });
+
+    testWidgets(
+      'работает на русской раскладке и с Cmd+V на macOS',
+      variant: TargetPlatformVariant.only(TargetPlatform.macOS),
+      (tester) async {
+        final share = routingLinkOf(
+          name: 'Йцукен',
+          finalOutbound: AppSettings.finalOutboundDirect,
+          routes: const [_site],
+        );
+        mockClipboard(tester, () => share.link);
+        final container = await _pump(tester);
+
+        const cyrillicM = LogicalKeyboardKey(0x043c);
+        await tester.sendKeyDownEvent(LogicalKeyboardKey.metaLeft);
+        HardwareKeyboard.instance.handleKeyEvent(
+          const KeyDownEvent(
+            physicalKey: PhysicalKeyboardKey.keyV,
+            logicalKey: cyrillicM,
+            timeStamp: Duration.zero,
+          ),
+        );
+        HardwareKeyboard.instance.handleKeyEvent(
+          const KeyUpEvent(
+            physicalKey: PhysicalKeyboardKey.keyV,
+            logicalKey: cyrillicM,
+            timeStamp: Duration.zero,
+          ),
+        );
+        await tester.sendKeyUpEvent(LogicalKeyboardKey.metaLeft);
+        await tester.pumpAndSettle();
+
+        expect(container.read(routingProfilesProvider).value, hasLength(1));
+        expect(
+          container.read(routingProfilesProvider).value!.single.name,
+          'Йцукен',
+        );
+      },
+    );
+
+    testWidgets(
+      'Ctrl+Shift+V, Ctrl+Alt+V, AltGr+V и Win+V вставку не запускают',
+      variant: TargetPlatformVariant.only(TargetPlatform.windows),
+      (tester) async {
+        final share = routingLinkOf(
+          name: 'Мимо',
+          finalOutbound: AppSettings.finalOutboundProxy,
+          routes: const [_site],
+        );
+        mockClipboard(tester, () => share.link);
+        final container = await _pump(tester);
+
+        for (final extra in [
+          LogicalKeyboardKey.shiftLeft,
+          LogicalKeyboardKey.altLeft,
+          LogicalKeyboardKey.metaLeft,
+        ]) {
+          await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+          await tester.sendKeyDownEvent(extra);
+          await tester.sendKeyDownEvent(
+            LogicalKeyboardKey.keyV,
+            physicalKey: PhysicalKeyboardKey.keyV,
+          );
+          await tester.sendKeyUpEvent(LogicalKeyboardKey.keyV);
+          await tester.sendKeyUpEvent(extra);
+          await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+        }
+        await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+        HardwareKeyboard.instance.handleKeyEvent(
+          const KeyDownEvent(
+            physicalKey: PhysicalKeyboardKey.altRight,
+            logicalKey: LogicalKeyboardKey.altGraph,
+            timeStamp: Duration.zero,
+          ),
+        );
+        await tester.sendKeyDownEvent(
+          LogicalKeyboardKey.keyV,
+          physicalKey: PhysicalKeyboardKey.keyV,
+        );
+        await tester.sendKeyUpEvent(LogicalKeyboardKey.keyV);
+        HardwareKeyboard.instance.handleKeyEvent(
+          const KeyUpEvent(
+            physicalKey: PhysicalKeyboardKey.altRight,
+            logicalKey: LogicalKeyboardKey.altGraph,
+            timeStamp: Duration.zero,
+          ),
+        );
+        await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+        await pressPaste(tester, modifier: LogicalKeyboardKey.metaLeft);
+        await tester.pumpAndSettle();
+
+        expect(container.read(routingProfilesProvider).value, isEmpty);
+      },
+    );
+
+    testWidgets('чужая ссылка или обычный текст профиль не добавляет', (
+      tester,
+    ) async {
+      mockClipboard(
+        tester,
+        () => 'vless://uuid@de.example.com:443?security=tls&type=tcp#DE',
+      );
+      final container = await _pump(tester);
+
+      await pressPaste(tester);
+      await tester.pumpAndSettle();
+
+      expect(container.read(routingProfilesProvider).value, isEmpty);
+      expect(
+        find.text('В буфере нет ссылки на профиль маршрутизации'),
+        findsOneWidget,
+      );
+    });
+
+    testWidgets('битая ссылка маршрутизации показывает русскую ошибку', (
+      tester,
+    ) async {
+      mockClipboard(tester, () => 'keqdroid://routing/add/не-base64');
+      final container = await _pump(tester);
+
+      await pressPaste(tester);
+      await tester.pumpAndSettle();
+
+      expect(container.read(routingProfilesProvider).value, isEmpty);
+      expect(
+        find.text('Ссылка на профиль маршрутизации повреждена'),
+        findsOneWidget,
+      );
+      expect(
+        find.text('В буфере нет ссылки на профиль маршрутизации'),
+        findsNothing,
+      );
+    });
+
+    testWidgets('под открытой шторкой или редактором Ctrl+V не срабатывает', (
+      tester,
+    ) async {
+      final share = routingLinkOf(
+        name: 'Мимо шторки',
+        finalOutbound: AppSettings.finalOutboundProxy,
+        routes: const [_site],
+      );
+      mockClipboard(tester, () => share.link);
+      final container = await _pump(tester);
+
+      await tester.tap(find.text('Новый профиль'));
+      await tester.pumpAndSettle();
+
+      await pressPaste(tester);
+      await tester.pumpAndSettle();
+
+      expect(container.read(routingProfilesProvider).value, isEmpty);
+
+      Navigator.of(tester.element(find.text('Создать'))).pop();
+      await tester.pumpAndSettle();
+
+      await pressPaste(tester);
+      await tester.pumpAndSettle();
+
+      expect(container.read(routingProfilesProvider).value, hasLength(1));
+    });
+
+    testWidgets(
+      'прокручивает к вставленному даже когда Основной уже ушёл за cacheExtent',
+      (tester) async {
+        final share = routingLinkOf(
+          name: 'В самом низу',
+          finalOutbound: AppSettings.finalOutboundProxy,
+          routes: const [
+            TrafficRoute(
+              id: 'r1',
+              sites: 'visible-after-scroll.example',
+              target: RouteTarget.vpn,
+            ),
+          ],
+        );
+        mockClipboard(tester, () => share.link);
+        await _pump(
+          tester,
+          routes: [
+            for (var i = 0; i < 12; i++)
+              TrafficRoute(
+                id: 'm-$i',
+                sites: 'site-$i.example',
+                target: RouteTarget.vpn,
+              ),
+          ],
+          profiles: [
+            for (var i = 0; i < 25; i++)
+              RoutingProfile(id: 'p-$i', name: 'Профиль $i'),
+          ],
+        );
+
+        final scrollable = tester.state<ScrollableState>(
+          find.byType(Scrollable).first,
+        );
+        scrollable.position.jumpTo(scrollable.position.maxScrollExtent);
+        await tester.pumpAndSettle();
+        expect(
+          find.byKey(const ValueKey('routing-profile-main')),
+          findsNothing,
+        );
+
+        await pressPaste(tester);
+        await tester.pumpAndSettle();
+
+        expect(find.text('В самом низу'), findsOneWidget);
+        expect(find.text('visible-after-scroll.example'), findsOneWidget);
+      },
+    );
+
+    testWidgets('на телефоне Ctrl+V на экране маршрутизации не перехватывается', (
+      tester,
+    ) async {
+      PlatformBootstrap.debugIsDesktopOverride = false;
+      addTearDown(() => PlatformBootstrap.debugIsDesktopOverride = null);
+      final share = routingLinkOf(
+        name: 'Телефон',
+        finalOutbound: AppSettings.finalOutboundProxy,
+        routes: const [_site],
+      );
+      mockClipboard(tester, () => share.link);
+      final container = await _pump(tester);
+
+      await pressPaste(tester);
+      await tester.pumpAndSettle();
+
+      expect(container.read(routingProfilesProvider).value, isEmpty);
+    });
+
+    testWidgets('уход с экрана во время чтения буфера не роняет Riverpod', (
+      tester,
+    ) async {
+      final gate = Completer<String>();
+      final share = routingLinkOf(
+        name: 'Поздний',
+        finalOutbound: AppSettings.finalOutboundProxy,
+        routes: const [_site],
+      );
+      mockClipboard(tester, () => gate.future);
+      await _pump(tester);
+
+      await pressPaste(tester);
+      await tester.pumpWidget(const SizedBox.shrink());
+      gate.complete(share.link);
+      await tester.pumpAndSettle();
+
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('двойное нажатие пока читается буфер не дублирует профиль', (
+      tester,
+    ) async {
+      final gate = Completer<String>();
+      final share = routingLinkOf(
+        name: 'Один раз',
+        finalOutbound: AppSettings.finalOutboundProxy,
+        routes: const [_site],
+      );
+      mockClipboard(tester, () => gate.future);
+      final container = await _pump(tester);
+
+      await pressPaste(tester);
+      await pressPaste(tester);
+      gate.complete(share.link);
+      await tester.pumpAndSettle();
+
+      expect(container.read(routingProfilesProvider).value, hasLength(1));
     });
   });
 }

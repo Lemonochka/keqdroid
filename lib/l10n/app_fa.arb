@@ -655,6 +655,8 @@
   "hotkeyClearTooltip": "پاک کردن میانبر",
   "hotkeyNoPingData": "هنوز نتیجهٔ پینگی نیست — اول یک بار پینگ بگیرید",
   "clipboardNoSubscriptionLink": "در کلیپ‌بورد لینک اشتراکی (http/https) نیست",
+  "clipboardNoRoutingLink": "در کلیپ‌بورد لینک پروفایل مسیریابی نیست",
+  "clipboardBrokenRoutingLink": "لینک پروفایل مسیریابی خراب است",
   "clipboardAdding": "در حال افزودن…",
   "splitTunnelingReconnectHint": "تغییرات بعد از اتصال دوبارهٔ VPN اعمال می‌شوند",
   "serversDeleteConfirm": "مطمئنید که «{name}» حذف شود؟",

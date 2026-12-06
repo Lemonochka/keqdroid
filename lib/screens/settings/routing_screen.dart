@@ -225,15 +225,92 @@ class _RoutingScreen extends ConsumerStatefulWidget {
 }
 
 class _RoutingScreenState extends ConsumerState<_RoutingScreen> {
+  final _scrollAnchorKey = GlobalKey();
   final _mainKey = GlobalKey();
   final _focusKey = GlobalKey();
-  late var _focusPending = widget.focusProfileId != null;
+  late String? _focusProfileId = widget.focusProfileId;
+  late var _focusPending = _focusProfileId != null;
+  ModalRoute<dynamic>? _route;
+  bool _pasting = false;
+
+  @override
+  void initState() {
+    super.initState();
+    if (PlatformBootstrap.isDesktop) {
+      HardwareKeyboard.instance.addHandler(_onGlobalKey);
+    }
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _route = ModalRoute.of(context);
+  }
+
+  @override
+  void didUpdateWidget(covariant _RoutingScreen oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.focusProfileId != oldWidget.focusProfileId &&
+        widget.focusProfileId != null) {
+      _focusProfileId = widget.focusProfileId;
+      _focusPending = true;
+    }
+  }
+
+  @override
+  void dispose() {
+    HardwareKeyboard.instance.removeHandler(_onGlobalKey);
+    super.dispose();
+  }
+
+  bool _onGlobalKey(KeyEvent event) {
+    if (event is! KeyDownEvent || !mounted) return false;
+    final hk = HardwareKeyboard.instance;
+    final primaryMod = defaultTargetPlatform == TargetPlatform.macOS
+        ? hk.isMetaPressed && !hk.isControlPressed
+        : hk.isControlPressed && !hk.isMetaPressed;
+    if (!primaryMod ||
+        hk.isAltPressed ||
+        hk.isShiftPressed ||
+        hk.isLogicalKeyPressed(LogicalKeyboardKey.altGraph) ||
+        event.physicalKey != PhysicalKeyboardKey.keyV ||
+        HotkeyService.captureMode ||
+        HotkeyService.isBound(event.physicalKey, hk)) {
+      return false;
+    }
+    final route = _route;
+    if (route != null && !route.isCurrent) return false;
+    // EditableText вешает FocusNode на внутренний Focus, а не на сам EditableText
+    final focusCtx = FocusManager.instance.primaryFocus?.context;
+    final editable = focusCtx == null
+        ? null
+        : focusCtx.widget is EditableText
+        ? focusCtx.widget as EditableText
+        : focusCtx.findAncestorWidgetOfExactType<EditableText>();
+    if (editable != null && !editable.readOnly) return false;
+    if (!_pasting) unawaited(_pasteFromClipboard());
+    return true;
+  }
+
+  Future<void> _pasteFromClipboard() async {
+    _pasting = true;
+    try {
+      final added = await pasteRoutingFromClipboard(context, ref);
+      if (!mounted || added.isEmpty) return;
+      setState(() {
+        _focusProfileId = added.last;
+        _focusPending = true;
+      });
+    } finally {
+      _pasting = false;
+    }
+  }
 
   // строки ленивые: под длинным «Основным» карточки ещё нет, до неё листаем экранами
   Future<void> _revealFocused() async {
-    final mainContext = _mainKey.currentContext;
-    if (mainContext == null) return;
-    final position = Scrollable.of(mainContext).position;
+    final anchor = _scrollAnchorKey.currentContext ?? _mainKey.currentContext;
+    if (anchor == null) return;
+    final position = Scrollable.of(anchor).position;
     for (var i = 0; i < 20 && _focusKey.currentContext == null; i++) {
       if (position.pixels >= position.maxScrollExtent) return;
       position.jumpTo(
@@ -275,7 +352,7 @@ class _RoutingScreenState extends ConsumerState<_RoutingScreen> {
     final profiles = profilesAsync.value ?? const <RoutingProfile>[];
     if (_focusPending &&
         loaded &&
-        profiles.any((p) => p.id == widget.focusProfileId)) {
+        profiles.any((p) => p.id == _focusProfileId)) {
       _focusPending = false;
       WidgetsBinding.instance.addPostFrameCallback(
         (_) => unawaited(_revealFocused()),
@@ -488,6 +565,7 @@ class _RoutingScreenState extends ConsumerState<_RoutingScreen> {
       ),
       actions: [
         IconButton(
+          key: _scrollAnchorKey,
           tooltip: l10n.routingCheatSheetTitle,
           icon: const Icon(Icons.help_outline_rounded),
           onPressed: () => _showRoutingCheatSheet(context, l10n),
@@ -566,7 +644,7 @@ class _RoutingScreenState extends ConsumerState<_RoutingScreen> {
             ),
           ),
           for (final p in profiles)
-            if (p.id == widget.focusProfileId)
+            if (p.id == _focusProfileId)
               KeyedSubtree(key: _focusKey, child: profileCard(p))
             else
               profileCard(p),

@@ -2085,6 +2085,12 @@ class AppLocalizationsZh extends AppLocalizations {
   String get clipboardNoSubscriptionLink => '剪贴板中没有订阅链接（http/https）';
 
   @override
+  String get clipboardNoRoutingLink => '剪贴板中没有路由方案链接';
+
+  @override
+  String get clipboardBrokenRoutingLink => '路由方案链接已损坏';
+
+  @override
   String get clipboardAdding => '正在添加…';
 
   @override

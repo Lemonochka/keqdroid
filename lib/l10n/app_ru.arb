@@ -1117,6 +1117,8 @@
   "hotkeyClearTooltip": "Сбросить сочетание",
   "hotkeyNoPingData": "Нет результатов пинга, сначала запустите проверку",
   "clipboardNoSubscriptionLink": "В буфере нет ссылки подписки (http/https)",
+  "clipboardNoRoutingLink": "В буфере нет ссылки на профиль маршрутизации",
+  "clipboardBrokenRoutingLink": "Ссылка на профиль маршрутизации повреждена",
   "clipboardAdding": "Добавляю…",
   "splitTunnelingReconnectHint": "Изменения применятся после переподключения VPN",
   "serversDeleteConfirm": "Удалить сервер «{name}»?",

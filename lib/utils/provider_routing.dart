@@ -40,6 +40,29 @@ final _linkInText = RegExp(
 
 bool isRoutingLink(String raw) => _link.hasMatch(raw.trim());
 
+List<String> routingLinksInText(String raw) => [
+  for (final m in _linkInText.allMatches(raw)) m.group(0)!,
+];
+
+List<String> routingCandidatesFromClipboard(String raw) {
+  final out = <String>[];
+  for (final rawLine in raw.split('\n')) {
+    final line = rawLine.trim();
+    if (line.isEmpty) continue;
+    if (isRoutingLink(line) && parseProviderRouting(line) != null) {
+      out.add(line);
+      continue;
+    }
+    final inLine = routingLinksInText(line);
+    if (inLine.isNotEmpty) {
+      out.addAll(inLine);
+    } else if (isRoutingLink(line)) {
+      out.add(line);
+    }
+  }
+  return out;
+}
+
 ProviderRouting? parseProviderRouting(String raw) {
   final value = raw.trim();
   if (value.isEmpty) return null;

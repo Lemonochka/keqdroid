@@ -2092,6 +2092,12 @@ class AppLocalizationsDe extends AppLocalizations {
   String get clipboardNoSubscriptionLink => 'Die Zwischenablage enthält keinen Abonnement-Link (http/https)';
 
   @override
+  String get clipboardNoRoutingLink => 'Die Zwischenablage enthält keinen Routing-Profil-Link';
+
+  @override
+  String get clipboardBrokenRoutingLink => 'Der Routing-Profil-Link ist beschädigt';
+
+  @override
   String get clipboardAdding => 'Wird hinzugefügt…';
 
   @override

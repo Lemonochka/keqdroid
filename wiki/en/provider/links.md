@@ -57,7 +57,7 @@ The format is the same as in Happ and Incy, so `happ://routing/add/…` and `inc
 
 Entries are written the same way as in routes, see [How to write sites and addresses](/en/routing#how-to-write-sites-and-addresses). `keyword:word` is supported too, while `ext:` entries and list links are skipped. The other Happ profile keys (DNS, geo databases, FakeDNS, `DomainStrategy`, `RouteOrder`) aren't carried over: in keqdroid these are global app settings, and route order works its own way.
 
-A profile from such a link is added as your own: you can edit it and attach it to subscriptions on the routing screen. A profile the provider sends with the subscription works differently, see [Routing in headers](/en/provider/headers#routing).
+A profile from such a link is added as your own: you can edit it and attach it to subscriptions on the routing screen. On a computer, you can paste it with Ctrl+V right on the routing screen. A profile the provider sends with the subscription works differently, see [Routing in headers](/en/provider/headers#routing).
 
 ### Share your profile
 

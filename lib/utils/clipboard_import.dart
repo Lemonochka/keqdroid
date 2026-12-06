@@ -6,6 +6,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../l10n/app_localizations.dart';
+import '../models/routing_profile.dart';
 import '../models/subscription.dart';
 import '../providers/providers.dart';
 import 'error_messages.dart';
@@ -43,6 +44,70 @@ Future<void> pasteSubscriptionFromClipboard(
   } finally {
     busy.finish(message);
   }
+}
+
+Future<List<String>> pasteRoutingFromClipboard(
+  BuildContext context,
+  WidgetRef ref,
+) async {
+  final data = await Clipboard.getData(Clipboard.kTextPlain);
+  final raw = data?.text?.trim() ?? '';
+  if (raw.isEmpty || !context.mounted) return const [];
+  final l10n = AppLocalizations.of(context)!;
+  final profilesNotifier = ref.read(routingProfilesProvider.notifier);
+  final expandedNotifier = ref.read(expandedRoutingProfilesProvider.notifier);
+  final links = routingCandidatesFromClipboard(raw);
+  if (links.isEmpty) {
+    _toast(context, l10n.clipboardNoRoutingLink);
+    return const [];
+  }
+  final created = <RoutingProfile>[];
+  var hasBroken = false;
+  for (final link in links) {
+    final parsed = parseProviderRouting(link);
+    if (parsed is ProviderRoutingOff) continue;
+    if (parsed is! ProviderRoutingRules) {
+      hasBroken = true;
+      continue;
+    }
+    created.add(
+      RoutingProfile.create(
+        name: parsed.name ?? l10n.routingProfileNew,
+        finalOutbound: parsed.finalOutbound,
+        routes: parsed.routes,
+      ),
+    );
+  }
+  if (created.isEmpty && !hasBroken) {
+    _toast(context, l10n.clipboardNoRoutingLink);
+    return const [];
+  }
+  final busy = _Busy(context);
+  final addedIds = [for (final p in created) p.id];
+  String? message;
+  try {
+    if (created.isNotEmpty) {
+      // отметку ставим до addAll: иначе на кадр сохранения карточка встанет свёрнутой
+      expandedNotifier.update(
+        (m) => {
+          ...m,
+          for (final id in addedIds) id: true,
+        },
+      );
+      await profilesNotifier.addAll(created);
+    }
+    final out = [
+      if (created.isNotEmpty)
+        l10n.routingProfileImported(created.map((p) => p.name).join(', ')),
+      if (hasBroken) l10n.clipboardBrokenRoutingLink,
+    ];
+    if (out.isNotEmpty) message = out.join('\n');
+  } catch (e) {
+    if (context.mounted) message = friendlyError(e, context);
+  } finally {
+    busy.finish(message);
+  }
+  return addedIds;
 }
 
 // false: в буфере не было текста
@@ -162,15 +227,25 @@ Future<String?> importRoutingLink(
   String link, {
   required String fallbackName,
 }) async {
+  final profile = await _importRoutingProfile(
+    ref.read(routingProfilesProvider.notifier),
+    link,
+    fallbackName: fallbackName,
+  );
+  return profile?.name;
+}
+
+Future<RoutingProfile?> _importRoutingProfile(
+  RoutingProfilesNotifier notifier,
+  String link, {
+  required String fallbackName,
+}) async {
   final parsed = parseProviderRouting(link);
   if (parsed is ProviderRoutingOff) return null;
   if (parsed is! ProviderRoutingRules) {
     throw const FormatException('Routing profile link is broken');
   }
-  final profile = await ref
-      .read(routingProfilesProvider.notifier)
-      .addFromRules(parsed, fallbackName);
-  return profile.name;
+  return notifier.addFromRules(parsed, fallbackName);
 }
 
 String? pastedLinksSummary(AppLocalizations l10n, PastedLinksResult result) {

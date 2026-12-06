@@ -2092,6 +2092,12 @@ class AppLocalizationsEn extends AppLocalizations {
   String get clipboardNoSubscriptionLink => 'Clipboard has no subscription link (http/https)';
 
   @override
+  String get clipboardNoRoutingLink => 'Clipboard has no routing profile link';
+
+  @override
+  String get clipboardBrokenRoutingLink => 'Routing profile link is broken';
+
+  @override
   String get clipboardAdding => 'Adding…';
 
   @override

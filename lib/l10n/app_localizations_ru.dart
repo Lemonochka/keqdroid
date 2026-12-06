@@ -2108,6 +2108,12 @@ class AppLocalizationsRu extends AppLocalizations {
   String get clipboardNoSubscriptionLink => 'В буфере нет ссылки подписки (http/https)';
 
   @override
+  String get clipboardNoRoutingLink => 'В буфере нет ссылки на профиль маршрутизации';
+
+  @override
+  String get clipboardBrokenRoutingLink => 'Ссылка на профиль маршрутизации повреждена';
+
+  @override
   String get clipboardAdding => 'Добавляю…';
 
   @override

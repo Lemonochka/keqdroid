@@ -85,7 +85,7 @@ The window remembers its size and position.
 
 Hotkeys are set in “Advanced” → “Hotkeys”. They can connect and disconnect, switch between TUN and Proxy, move to the server with the best ping, and show or hide the window. On Windows and macOS they work from any window, even when the app is hidden in the tray.
 
-Ctrl+V adds links from the clipboard on the “Servers” tab and a subscription on the “Subscriptions” tab.
+Ctrl+V adds links from the clipboard on the “Servers” tab, a subscription on the “Subscriptions” tab, and a routing profile on the “Routing” screen.
 
 ## Linux
 

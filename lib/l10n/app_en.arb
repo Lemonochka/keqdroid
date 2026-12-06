@@ -1199,6 +1199,8 @@
   "hotkeyClearTooltip": "Clear shortcut",
   "hotkeyNoPingData": "No ping results yet, run a ping test first",
   "clipboardNoSubscriptionLink": "Clipboard has no subscription link (http/https)",
+  "clipboardNoRoutingLink": "Clipboard has no routing profile link",
+  "clipboardBrokenRoutingLink": "Routing profile link is broken",
   "clipboardAdding": "Adding…",
   "splitTunnelingReconnectHint": "Changes apply after reconnecting the VPN",
   "serversDeleteConfirm": "Are you sure you want to delete \"{name}\"?",

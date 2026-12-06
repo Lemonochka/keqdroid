@@ -2085,6 +2085,12 @@ class AppLocalizationsFa extends AppLocalizations {
   String get clipboardNoSubscriptionLink => 'در کلیپ‌بورد لینک اشتراکی (http/https) نیست';
 
   @override
+  String get clipboardNoRoutingLink => 'در کلیپ‌بورد لینک پروفایل مسیریابی نیست';
+
+  @override
+  String get clipboardBrokenRoutingLink => 'لینک پروفایل مسیریابی خراب است';
+
+  @override
   String get clipboardAdding => 'در حال افزودن…';
 
   @override

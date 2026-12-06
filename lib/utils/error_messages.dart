@@ -16,6 +16,7 @@ enum UiErrorCode {
   deviceLimit,
   providerNoHosts,
   configInvalid,
+  routingLinkInvalid,
   authDenied,
   subUrlInvalid,
   subUrlInsecureHttp,
@@ -175,6 +176,16 @@ UiErrorMessage explainError(Object error) {
     );
   }
 
+  if (msg.contains('routing profile link is broken')) {
+    return const UiErrorMessage(
+      kind: UiErrorKind.config,
+      code: UiErrorCode.routingLinkInvalid,
+      title: 'Configuration Error',
+      message: 'Routing profile link is broken',
+      action: 'Check URL/config format and import a valid subscription link.',
+    );
+  }
+
   if (msg.contains('forbidden url') ||
       msg.contains('unsupported format') ||
       msg.contains('no supported proxy links') ||
@@ -259,7 +270,8 @@ UiErrorMessage explainErrorLocalized(Object error, AppLocalizations l10n) {
     UiErrorCode.hwidBind => l10n.errorHwidBindTitle,
     UiErrorCode.deviceLimit => l10n.errorDeviceLimitTitle,
     UiErrorCode.providerNoHosts => l10n.errorProviderNoHostsTitle,
-    UiErrorCode.configInvalid => l10n.errorConfigInvalidTitle,
+    UiErrorCode.configInvalid ||
+    UiErrorCode.routingLinkInvalid => l10n.errorConfigInvalidTitle,
     UiErrorCode.authDenied => l10n.errorAuthDeniedTitle,
     UiErrorCode.subUrlInvalid => l10n.errorSubUrlInvalidTitle,
     UiErrorCode.subUrlInsecureHttp => l10n.errorSubInsecureHttpTitle,
@@ -304,6 +316,10 @@ UiErrorMessage explainErrorLocalized(Object error, AppLocalizations l10n) {
     ),
     UiErrorCode.configInvalid => (
       l10n.errorConfigInvalidMessage,
+      l10n.errorConfigInvalidAction,
+    ),
+    UiErrorCode.routingLinkInvalid => (
+      l10n.clipboardBrokenRoutingLink,
       l10n.errorConfigInvalidAction,
     ),
     UiErrorCode.authDenied => (

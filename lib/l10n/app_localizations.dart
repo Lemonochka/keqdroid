@@ -3857,6 +3857,18 @@ abstract class AppLocalizations {
   /// **'Clipboard has no subscription link (http/https)'**
   String get clipboardNoSubscriptionLink;
 
+  /// No description provided for @clipboardNoRoutingLink.
+  ///
+  /// In en, this message translates to:
+  /// **'Clipboard has no routing profile link'**
+  String get clipboardNoRoutingLink;
+
+  /// No description provided for @clipboardBrokenRoutingLink.
+  ///
+  /// In en, this message translates to:
+  /// **'Routing profile link is broken'**
+  String get clipboardBrokenRoutingLink;
+
   /// No description provided for @clipboardAdding.
   ///
   /// In en, this message translates to:

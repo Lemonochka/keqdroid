@@ -51,6 +51,17 @@ class RoutingProfilesNotifier extends AsyncNotifier<List<RoutingProfile>> {
     ),
   );
 
+  Future<void> addAll(List<RoutingProfile> added) async {
+    if (added.isEmpty) return;
+    var next = [...await future, ...added];
+    for (final p in added) {
+      if (p.subscriptionIds.isNotEmpty) {
+        next = withSubscriptions(next, p.id, p.subscriptionIds);
+      }
+    }
+    await _save(next);
+  }
+
   // профиль из вставленной ссылки свой: правится сразу, подписки к нему пользователь привяжет сам
   Future<RoutingProfile> addFromRules(
     ProviderRoutingRules rules,

@@ -1115,6 +1115,8 @@
   "hotkeyClearTooltip": "Kürzel entfernen",
   "hotkeyNoPingData": "Noch keine Ping-Ergebnisse, starte zuerst einen Ping-Test",
   "clipboardNoSubscriptionLink": "Die Zwischenablage enthält keinen Abonnement-Link (http/https)",
+  "clipboardNoRoutingLink": "Die Zwischenablage enthält keinen Routing-Profil-Link",
+  "clipboardBrokenRoutingLink": "Der Routing-Profil-Link ist beschädigt",
   "clipboardAdding": "Wird hinzugefügt…",
   "splitTunnelingReconnectHint": "Änderungen gelten nach dem erneuten Verbinden des VPN",
   "serversDeleteConfirm": "Server „{name}“ wirklich löschen?",
