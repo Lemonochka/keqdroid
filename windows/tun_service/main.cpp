@@ -177,16 +177,15 @@ std::string Sha256Hex(const uint8_t* data, size_t size) {
 }
 
 struct FileStamp {
-  DWORD volume = 0;
-  DWORD index_high = 0;
-  DWORD index_low = 0;
+  ULONGLONG volume = 0;
+  BYTE file_id[16] = {};
   uint64_t size = 0;
   uint64_t write_time = 0;
 
   bool operator==(const FileStamp& o) const {
-    return volume == o.volume && index_high == o.index_high &&
-           index_low == o.index_low && size == o.size &&
-           write_time == o.write_time;
+    return volume == o.volume &&
+           std::memcmp(file_id, o.file_id, sizeof(file_id)) == 0 &&
+           size == o.size && write_time == o.write_time;
   }
 };
 
@@ -197,18 +196,40 @@ struct CachedPlacement {
   FileStamp dest;
 };
 
-std::mutex g_placed_mutex;
-std::vector<CachedPlacement> g_placed_files;
+// В куче без atexit-деструктора: отсоединённый поток ServeClient может дочитывать файл при остановке службы
+struct PlacementCacheState {
+  std::mutex mutex;
+  std::vector<CachedPlacement> files;
+};
+
+PlacementCacheState& PlacementCache() {
+  static PlacementCacheState* state = new PlacementCacheState();
+  return *state;
+}
+
+void RevertOrDie() {
+  if (!::RevertToSelf()) ::TerminateProcess(::GetCurrentProcess(), 1);
+}
 
 bool ReadHandleStamp(HANDLE f, uint64_t limit, FileStamp* out) {
+  if (::GetFileType(f) != FILE_TYPE_DISK) return false;
   BY_HANDLE_FILE_INFORMATION info = {};
   if (!::GetFileInformationByHandle(f, &info)) return false;
   const uint64_t size = (static_cast<uint64_t>(info.nFileSizeHigh) << 32) |
                         static_cast<uint64_t>(info.nFileSizeLow);
   if (size > limit) return false;
-  out->volume = info.dwVolumeSerialNumber;
-  out->index_high = info.nFileIndexHigh;
-  out->index_low = info.nFileIndexLow;
+  std::memset(out->file_id, 0, sizeof(out->file_id));
+  FILE_ID_INFO id_info = {};
+  if (::GetFileInformationByHandleEx(f, FileIdInfo, &id_info,
+                                     sizeof(id_info))) {
+    out->volume = id_info.VolumeSerialNumber;
+    std::memcpy(out->file_id, id_info.FileId.Identifier, sizeof(out->file_id));
+  } else {
+    out->volume = info.dwVolumeSerialNumber;
+    std::memcpy(out->file_id, &info.nFileIndexLow, sizeof(DWORD));
+    std::memcpy(out->file_id + sizeof(DWORD), &info.nFileIndexHigh,
+                sizeof(DWORD));
+  }
   out->size = size;
   out->write_time =
       (static_cast<uint64_t>(info.ftLastWriteTime.dwHighDateTime) << 32) |
@@ -245,8 +266,9 @@ bool ReadHandleBytes(HANDLE f, uint64_t size, std::vector<uint8_t>* out) {
 bool HasMatchingSourceCache(const std::wstring& dest_path,
                             const std::string& expected_sha256,
                             const FileStamp& source_stamp) {
-  std::lock_guard<std::mutex> lock(g_placed_mutex);
-  for (const auto& item : g_placed_files) {
+  auto& cache = PlacementCache();
+  std::lock_guard<std::mutex> lock(cache.mutex);
+  for (const auto& item : cache.files) {
     if (item.dest_path == dest_path &&
         item.expected_sha256 == expected_sha256 &&
         item.source == source_stamp) {
@@ -261,8 +283,9 @@ bool HasValidPlacementCache(const std::wstring& dest_path,
                             const FileStamp& source_stamp, uint64_t limit) {
   FileStamp dest_stamp;
   if (!ProbeReadableStamp(dest_path, limit, &dest_stamp)) return false;
-  std::lock_guard<std::mutex> lock(g_placed_mutex);
-  for (const auto& item : g_placed_files) {
+  auto& cache = PlacementCache();
+  std::lock_guard<std::mutex> lock(cache.mutex);
+  for (const auto& item : cache.files) {
     if (item.dest_path == dest_path &&
         item.expected_sha256 == expected_sha256 &&
         item.source == source_stamp && item.dest == dest_stamp) {
@@ -277,8 +300,9 @@ void RecordPlacementCache(const std::wstring& dest_path,
                           const FileStamp& source_stamp, uint64_t limit) {
   FileStamp dest_stamp;
   if (!ProbeReadableStamp(dest_path, limit, &dest_stamp)) return;
-  std::lock_guard<std::mutex> lock(g_placed_mutex);
-  for (auto& item : g_placed_files) {
+  auto& cache = PlacementCache();
+  std::lock_guard<std::mutex> lock(cache.mutex);
+  for (auto& item : cache.files) {
     if (item.dest_path == dest_path) {
       item.expected_sha256 = expected_sha256;
       item.source = source_stamp;
@@ -286,7 +310,7 @@ void RecordPlacementCache(const std::wstring& dest_path,
       return;
     }
   }
-  g_placed_files.push_back(
+  cache.files.push_back(
       {dest_path, expected_sha256, source_stamp, dest_stamp});
 }
 
@@ -319,7 +343,7 @@ ClientStagedFile StageClientFile(const std::wstring& src_path,
 }
 
 bool ReadWholeFile(const std::wstring& path, std::vector<uint8_t>* out,
-                   uint64_t limit) {
+                   uint64_t limit, FileStamp* stamp_out) {
   HANDLE f = ::CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ,
                            nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL,
                            nullptr);
@@ -327,6 +351,7 @@ bool ReadWholeFile(const std::wstring& path, std::vector<uint8_t>* out,
   FileStamp stamp;
   const bool ok =
       ReadHandleStamp(f, limit, &stamp) && ReadHandleBytes(f, stamp.size, out);
+  if (ok && stamp_out != nullptr) *stamp_out = stamp;
   ::CloseHandle(f);
   return ok;
 }
@@ -624,7 +649,7 @@ std::string StartCore(HANDLE pipe_handle, Pipe* pipe, const StartRequest& req,
       StageClientFile(src_geoip, geoip_dest, std::string(), kMaxGeoBytes);
   ClientStagedFile geosite =
       StageClientFile(src_geosite, geosite_dest, std::string(), kMaxGeoBytes);
-  ::RevertToSelf();
+  RevertOrDie();
   if (!core.exists) return "could not read the core next to the app";
   if (!wintun.exists) return "could not read wintun.dll next to the app";
 
@@ -637,8 +662,8 @@ std::string StartCore(HANDLE pipe_handle, Pipe* pipe, const StartRequest& req,
       return true;
     }
     if (!::ImpersonateNamedPipeClient(pipe_handle)) return false;
-    const bool ok = ReadWholeFile(src, &f->bytes, limit);
-    ::RevertToSelf();
+    const bool ok = ReadWholeFile(src, &f->bytes, limit, &f->stamp);
+    RevertOrDie();
     f->loaded_bytes = ok;
     return ok;
   };
@@ -672,14 +697,23 @@ std::string StartCore(HANDLE pipe_handle, Pipe* pipe, const StartRequest& req,
   }
 
   const bool need_bin_write = core.loaded_bytes || wintun.loaded_bytes;
-  if (!EnsurePrivateDir(run_dir) ||
-      (need_bin_write && !EnsurePrivateDir(bin)) || !EnsurePrivateDir(home)) {
+  if (!EnsurePrivateDir(run_dir)) {
+    return "could not prepare the service directory";
+  }
+  const bool bin_unlocked = need_bin_write && EnsurePrivateDir(bin);
+  if (need_bin_write && !bin_unlocked) {
+    return "could not prepare the service directory";
+  }
+  if (!EnsurePrivateDir(home)) {
+    if (bin_unlocked) LockDir(bin);
     return "could not prepare the service directory";
   }
   if (core.loaded_bytes && !PlaceFile(core_path, core.bytes)) {
+    if (bin_unlocked) LockDir(bin);
     return "could not place the core into the service directory";
   }
   if (wintun.loaded_bytes && !PlaceFile(wintun_path, wintun.bytes)) {
+    if (bin_unlocked) LockDir(bin);
     return "could not place the core into the service directory";
   }
   if (!LockDir(bin)) return "could not lock the core directory";

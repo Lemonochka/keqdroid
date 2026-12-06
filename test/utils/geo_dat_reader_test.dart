@@ -222,5 +222,24 @@ void main() {
         expect(domains.map((d) => d.value), contains('gosuslugi.ru'));
       },
     );
+
+    test('битая длина varint на границе int64 не кидает RangeError', () {
+      // tag=0x12 (field 2, wire 2), за ним varint 0x7fffffffffffffff
+      final malformed = Uint8List.fromList([
+        0x12,
+        0xff,
+        0xff,
+        0xff,
+        0xff,
+        0xff,
+        0xff,
+        0xff,
+        0xff,
+        0x7f,
+        0x01,
+      ]);
+      expect(GeoDatReader.parseDomains(malformed), isEmpty);
+      expect(GeoDatReader.parseCidrs(malformed), isEmpty);
+    });
   });
 }

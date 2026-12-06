@@ -183,7 +183,8 @@ mixin DesktopTrafficStats {
     var ok = false;
     var chars = 0;
     try {
-      final req = await statsHttp
+      final client = statsHttp;
+      final req = await client
           .get('127.0.0.1', port, '/debug/vars')
           .timeout(const Duration(seconds: 2));
       final resp = await req.close().timeout(const Duration(seconds: 2));
@@ -199,17 +200,20 @@ mixin DesktopTrafficStats {
       final totals = xrayInboundTotals(
         jsonDecode(body) as Map<String, dynamic>,
       );
-      _lastXrayTraffic = (
-        port: port,
-        totals: totals,
-        atMs: _xrayTrafficClock.elapsedMilliseconds,
-      );
+      if (statsPollingEnabled && identical(_statsHttpClient, client)) {
+        _lastXrayTraffic = (
+          port: port,
+          totals: totals,
+          atMs: _xrayTrafficClock.elapsedMilliseconds,
+        );
+      }
       ok = true;
       return totals;
     } catch (_) {
       resetStatsHttp();
       return null;
     } finally {
+      if (!statsPollingEnabled) resetStatsHttp();
       ConnectionsPollStats.instance.end(poll, ok: ok, bodyChars: chars);
     }
   }

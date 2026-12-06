@@ -177,4 +177,22 @@ void main() {
         .toList();
     expect(names, hasLength(2), reason: 'список и его описание: $names');
   });
+
+  test(
+    'кэш объединённых списков сбрасывается при мгновенном обновлении той же длины и чистке',
+    () async {
+      bodies['/fast.txt'] = 'aaaa.example\n';
+      final s = service();
+      final u = url('/fast.txt');
+      await s.refresh(u);
+      expect(await s.domainsForEntries(u), ['aaaa.example']);
+
+      bodies['/fast.txt'] = 'bbbb.example\n';
+      await s.refresh(u);
+      expect(await s.domainsForEntries(u), ['bbbb.example']);
+
+      await s.prune(const {});
+      expect(await s.domainsForEntries(u), isEmpty);
+    },
+  );
 }

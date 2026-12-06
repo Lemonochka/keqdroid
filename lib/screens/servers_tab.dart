@@ -1339,12 +1339,12 @@ class _ServersTabState extends ConsumerState<ServersTab>
 
   Future<void> _selectServer(ServerItem server) async {
     final seq = ++_selectSeq;
-    final vpnStatus = ref.read(vpnStateProvider).value?.status;
-    final tunnelActive =
-        vpnStatus == VpnStatus.connected || vpnStatus == VpnStatus.connecting;
     // до проверки на тот же сервер: нажатие на него возвращает ему главную группу шаблона
     await ref.read(subscriptionsProvider.notifier).releaseMainGroup(server);
     if (!mounted || seq != _selectSeq) return;
+    final vpnStatus = ref.read(vpnStateProvider).value?.status;
+    final tunnelActive =
+        vpnStatus == VpnStatus.connected || vpnStatus == VpnStatus.connecting;
     if (tunnelActive &&
         server.id == ref.read(serversProvider).activeServer?.id &&
         ref.read(storageProvider).isActiveServerPersisted(server.id)) {
@@ -1356,6 +1356,7 @@ class _ServersTabState extends ConsumerState<ServersTab>
         ref.read(subscriptionsProvider.notifier).handAutoSelectTo(null),
       );
     }
+
     Future<void> persistActive() async {
       try {
         await ref.read(serversProvider.notifier).setActive(server);
@@ -1383,7 +1384,7 @@ class _ServersTabState extends ConsumerState<ServersTab>
         ref.read(vpnStateProvider.notifier).reconnectToActiveServer(),
       ]);
     } catch (e) {
-      if (!mounted) return;
+      if (!mounted || seq != _selectSeq) return;
       _showSnack(_shortError(e, context));
     }
   }

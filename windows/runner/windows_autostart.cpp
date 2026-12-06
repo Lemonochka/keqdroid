@@ -6,9 +6,15 @@
 #include <shellapi.h>
 #include <taskschd.h>
 
+#include <mutex>
 #include <string>
 
 namespace {
+
+std::mutex& AutostartMutex() {
+  static std::mutex* mutex = new std::mutex();
+  return *mutex;
+}
 
 // имя видно в Планировщике заданий, поэтому человеческое
 constexpr wchar_t kTaskName[] = L"KeqDroid Autostart";
@@ -184,7 +190,9 @@ std::wstring TempXmlPath() {
   wchar_t dir[MAX_PATH] = {};
   const DWORD len = ::GetTempPathW(MAX_PATH, dir);
   if (len == 0 || len >= MAX_PATH) return std::wstring();
-  return std::wstring(dir, len) + L"keqdroid_autostart.xml";
+  return std::wstring(dir, len) + L"keqdroid_autostart_" +
+         std::to_wstring(::GetCurrentProcessId()) + L"_" +
+         std::to_wstring(::GetCurrentThreadId()) + L".xml";
 }
 
 // UTF-16 с BOM, иначе schtasks файл не читает
@@ -357,21 +365,25 @@ bool RunValueMatchesThisExe() {
 }  // namespace
 
 void KeqdroidRemoveAutostartOfThisExe() {
+  std::lock_guard<std::mutex> lock(AutostartMutex());
   if (TaskMatchesThisExe(ReadElevatedTask().exe)) DeleteElevatedTask();
   if (RunValueMatchesThisExe()) SetRunValue(false);
 }
 
 void KeqdroidAdoptElevatedAutostart() {
+  std::lock_guard<std::mutex> lock(AutostartMutex());
   const ElevatedTask task = ReadElevatedTask();
   if (task.exe.empty() || TaskMatchesThisExe(task.exe)) return;
   if (CreateElevatedTask()) SetRunValue(false);
 }
 
 bool KeqdroidIsAutostartElevated() {
+  std::lock_guard<std::mutex> lock(AutostartMutex());
   return TaskMatchesThisExe(ReadElevatedTask().exe);
 }
 
 bool KeqdroidIsAutostartEnabled() {
+  std::lock_guard<std::mutex> lock(AutostartMutex());
   HKEY key = nullptr;
   if (::RegOpenKeyExW(HKEY_CURRENT_USER, kRunKey, 0, KEY_QUERY_VALUE, &key) !=
       ERROR_SUCCESS) {
@@ -386,10 +398,12 @@ bool KeqdroidIsAutostartEnabled() {
 }
 
 bool KeqdroidIsAutostartBlocked() {
+  std::lock_guard<std::mutex> lock(AutostartMutex());
   return RunValueDisabledByUser();
 }
 
 void KeqdroidUnblockAutostart() {
+  std::lock_guard<std::mutex> lock(AutostartMutex());
   if (!RunValueDisabledByUser()) return;
   HKEY key = nullptr;
   if (::RegOpenKeyExW(HKEY_CURRENT_USER, kApprovedKey, 0, KEY_SET_VALUE,
@@ -429,6 +443,7 @@ bool KeqdroidAutostartInTray() {
 }
 
 bool KeqdroidApplyAutostart(bool enabled, bool elevated, bool allow_elevation) {
+  std::lock_guard<std::mutex> lock(AutostartMutex());
   const bool want_task = enabled && elevated;
   // выключая, сносим любую задачу, иначе после переезда папки осталась бы чужая; включая, пересоздаём при другом пути
   const ElevatedTask task = ReadElevatedTask();

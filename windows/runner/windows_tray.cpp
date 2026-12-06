@@ -101,6 +101,7 @@ void WindowsTrayStartHidden(int first_show_command) {
 void WindowsTrayCancelStartHidden() {
   g_window_hidden_in_tray = false;
   g_first_show_command = 0;
+  ResetBackgroundTimestamps();
   KeqdroidNotifyWindowVisibility(true);
 }
 

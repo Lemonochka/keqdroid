@@ -158,7 +158,7 @@ class AppLifecycleVisibleNotifier extends Notifier<bool>
     final WidgetsBinding binding;
     try {
       binding = WidgetsBinding.instance;
-    } on FlutterError {
+    } on Object {
       return true;
     }
     binding.addObserver(this);

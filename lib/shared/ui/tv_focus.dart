@@ -634,21 +634,18 @@ class TvTappable extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    if (!TvFocus.enabled) return child;
     final onTap = this.onTap;
-    return TvFocusHighlight(
-      radius: radius,
-      shape: shape,
-      child: FocusableActionDetector(
-        enabled: onTap != null,
-        actions: {
-          ActivateIntent: CallbackAction<ActivateIntent>(
-            onInvoke: (_) => onTap?.call(),
-          ),
-        },
-        child: child,
-      ),
+    final detector = FocusableActionDetector(
+      enabled: onTap != null,
+      actions: {
+        ActivateIntent: CallbackAction<ActivateIntent>(
+          onInvoke: (_) => onTap?.call(),
+        ),
+      },
+      child: child,
     );
+    if (!TvFocus.enabled) return detector;
+    return TvFocusHighlight(radius: radius, shape: shape, child: detector);
   }
 }
 

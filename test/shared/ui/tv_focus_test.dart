@@ -98,7 +98,7 @@ void main() {
     expect(tester.getRect(find.byKey(boxKey)).width, 100);
   });
 
-  testWidgets('TvTappable без телевизора не создаёт детектор фокуса пульта', (
+  testWidgets('TvTappable без телевизора обходится без TvFocusHighlight, но нажимается с клавиатуры', (
     tester,
   ) async {
     PlatformBootstrap.debugIsTelevisionOverride = false;
@@ -116,10 +116,15 @@ void main() {
     expect(
       find.descendant(
         of: find.byType(TvTappable),
-        matching: find.byType(FocusableActionDetector),
+        matching: find.byType(TvFocusHighlight),
       ),
       findsNothing,
     );
+    Focus.of(tester.element(find.byKey(boxKey))).requestFocus();
+    await tester.pump();
+    await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+    await tester.pump();
+    expect(taps, 1);
 
     PlatformBootstrap.debugIsTelevisionOverride = true;
     await tester.pumpWidget(
@@ -136,6 +141,6 @@ void main() {
     await tester.pump();
     await tester.sendKeyEvent(LogicalKeyboardKey.select);
     await tester.pump();
-    expect(taps, 1);
+    expect(taps, 2);
   });
 }

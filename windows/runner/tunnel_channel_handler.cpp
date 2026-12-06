@@ -103,24 +103,24 @@ std::wstring Utf8ToWide(const std::string& utf8) {
   return wide;
 }
 
-void NotifyProxySettingsChanged() {
+void NotifyWinInetProxyChanged() {
   InternetSetOptionW(nullptr, INTERNET_OPTION_SETTINGS_CHANGED, nullptr, 0);
   InternetSetOptionW(nullptr, INTERNET_OPTION_REFRESH, nullptr, 0);
   InternetSetOptionW(nullptr, INTERNET_OPTION_PROXY_SETTINGS_CHANGED, nullptr, 0);
-  if (g_shutting_down.load()) return;
+}
 
-  // после этой рассылки Chromium и WinINet перечитывают настройки
-  constexpr UINT kFlags = SMTO_ABORTIFHUNG | SMTO_NOTIMEOUTIFNOTHUNG;
+// Вне ProxyMutex: чужое занятое окно в HWND_BROADCAST иначе держит мьютекс и мешает уборке прокси на выходе
+void BroadcastProxySettingsChanged(UINT timeout_ms) {
+  if (g_shutting_down.load() && timeout_ms > 250) return;
   DWORD_PTR broadcast_result = 0;
   SendMessageTimeoutW(
       HWND_BROADCAST, WM_SETTINGCHANGE, 0,
       reinterpret_cast<LPARAM>(const_cast<wchar_t*>(L"InternetSettings")),
-      kFlags, 1000, &broadcast_result);
-  if (g_shutting_down.load()) return;
+      SMTO_ABORTIFHUNG, timeout_ms, &broadcast_result);
   SendMessageTimeoutW(
       HWND_BROADCAST, WM_SETTINGCHANGE, 0,
       reinterpret_cast<LPARAM>(const_cast<wchar_t*>(L"ProxyEnable")),
-      kFlags, 1000, &broadcast_result);
+      SMTO_ABORTIFHUNG, timeout_ms, &broadcast_result);
 }
 
 DWORD GetLastProxyError() {
@@ -696,70 +696,76 @@ ProxyApplyResult ApplySystemProxy(bool enabled,
                                   const std::wstring& browser_proxy,
                                   const std::wstring& winhttp_proxy,
                                   bool run_probes = false) {
-  std::lock_guard<std::mutex> lock(ProxyMutex());
   ProxyApplyResult result;
-  if (enabled && g_shutting_down.load()) {
-    return result;
-  }
-  DWORD wininet_error = 0;
-
-  ProxyDebugLog(
-      "======== ApplySystemProxy BEGIN enabled=%d ui=\"%s\" browser=\"%s\" "
-      "winhttp=\"%s\" log_file=%s ========",
-      enabled ? 1 : 0, WideToUtf8(settings_ui_proxy).c_str(),
-      WideToUtf8(browser_proxy).c_str(), WideToUtf8(winhttp_proxy).c_str(),
-      ProxyDebugGetLogFilePathUtf8().c_str());
-  LogProxyPolicySnapshot();
-  LogRegistryProxySnapshot("before");
-  LogConnectionSettingsSnapshot("before");
-
-  if (enabled) {
-    result.registry = SetRegistryBrowserProxy(settings_ui_proxy);
-    if (!result.registry) {
-      result.registry = SetRegistryInternetProxy(true, settings_ui_proxy);
+  {
+    std::lock_guard<std::mutex> lock(ProxyMutex());
+    if (enabled && g_shutting_down.load()) {
+      return result;
     }
-  } else {
-    result.registry = SetRegistryInternetProxy(false, L"");
+    DWORD wininet_error = 0;
+
+    ProxyDebugLog(
+        "======== ApplySystemProxy BEGIN enabled=%d ui=\"%s\" browser=\"%s\" "
+        "winhttp=\"%s\" log_file=%s ========",
+        enabled ? 1 : 0, WideToUtf8(settings_ui_proxy).c_str(),
+        WideToUtf8(browser_proxy).c_str(), WideToUtf8(winhttp_proxy).c_str(),
+        ProxyDebugGetLogFilePathUtf8().c_str());
+    LogProxyPolicySnapshot();
+    LogRegistryProxySnapshot("before");
+    LogConnectionSettingsSnapshot("before");
+
+    if (enabled) {
+      result.registry = SetRegistryBrowserProxy(settings_ui_proxy);
+      if (!result.registry) {
+        result.registry = SetRegistryInternetProxy(true, settings_ui_proxy);
+      }
+    } else {
+      result.registry = SetRegistryInternetProxy(false, L"");
+    }
+
+    result.connection_blob =
+        WriteConnectionSettingsBlob(enabled, settings_ui_proxy, kProxyBypass);
+
+    result.per_connection = SetPerConnectionProxy(
+        enabled, settings_ui_proxy, kPerConnBypass, &wininet_error);
+    if (enabled && !result.per_connection) {
+      ProxyDebugLog("ApplySystemProxy per_conn retry with registry bypass list");
+      result.per_connection = SetPerConnectionProxy(
+          enabled, settings_ui_proxy, kProxyBypass, &wininet_error);
+    }
+    result.wininet_error = wininet_error;
+
+    SetWinHttpProxy(enabled, settings_ui_proxy);
+
+    if (enabled) {
+      ImportWinHttpFromIe();
+    }
+
+    NotifyWinInetProxyChanged();
+
+    LogRegistryProxySnapshot("after");
+    LogConnectionSettingsSnapshot("after");
   }
 
-  result.connection_blob =
-      WriteConnectionSettingsBlob(enabled, settings_ui_proxy, kProxyBypass);
+  BroadcastProxySettingsChanged(1000);
 
-  result.per_connection = SetPerConnectionProxy(
-      enabled, settings_ui_proxy, kPerConnBypass, &wininet_error);
-  if (enabled && !result.per_connection) {
-    ProxyDebugLog("ApplySystemProxy per_conn retry with registry bypass list");
-    result.per_connection =
-        SetPerConnectionProxy(enabled, settings_ui_proxy, kProxyBypass, &wininet_error);
-  }
-  result.wininet_error = wininet_error;
-
-  SetWinHttpProxy(enabled, settings_ui_proxy);
-
-  if (enabled) {
-    ImportWinHttpFromIe();
-  }
-
-  NotifyProxySettingsChanged();
-
-  LogRegistryProxySnapshot("after");
-  LogConnectionSettingsSnapshot("after");
-
-  if (enabled && run_probes) {
+  if (enabled && run_probes && !g_shutting_down.load()) {
     result.wininet_probe_http_status = ProbeHttpViaWinInetPreconfig();
     result.winhttp_probe_http_status = ProbeHttpViaWinHttpSystemProxy();
     result.success = result.registry && result.connection_blob;
   } else if (enabled) {
     result.success = result.registry && result.connection_blob;
   } else {
-    result.success = result.registry || result.connection_blob || result.per_connection;
+    result.success =
+        result.registry || result.connection_blob || result.per_connection;
   }
 
   ProxyDebugLog(
       "======== ApplySystemProxy END success=%d registry=%d blob=%d per_conn=%d "
       "wininet_err=0x%08lX wininet_probe=%d winhttp_probe=%d ========",
-      result.success ? 1 : 0, result.registry ? 1 : 0, result.connection_blob ? 1 : 0,
-      result.per_connection ? 1 : 0, static_cast<unsigned long>(result.wininet_error),
+      result.success ? 1 : 0, result.registry ? 1 : 0,
+      result.connection_blob ? 1 : 0, result.per_connection ? 1 : 0,
+      static_cast<unsigned long>(result.wininet_error),
       result.wininet_probe_http_status, result.winhttp_probe_http_status);
 
   return result;
@@ -1113,15 +1119,8 @@ void KeqdroidClearStaleSystemProxy() {
 // Без WM_SETTINGCHANGE: сеанс кончается, а две рассылки по закрывающимся окнам съели бы до десяти секунд на выход.
 // Без самой уборки после перезагрузки системный трафик шёл в мёртвый порт до открытия приложения
 void KeqdroidClearSystemProxyOnSessionEnd() {
-  // Рабочий поток с ProxyMutex может ждать нашего ответа на HWND_BROADCAST: прокачиваем посланные сообщения.
-  std::unique_lock<std::mutex> lock(ProxyMutex(), std::try_to_lock);
-  for (int i = 0; !lock.owns_lock() && i < 100; ++i) {
-    MSG msg = {};
-    ::PeekMessageW(&msg, nullptr, 0, 0, PM_NOREMOVE);
-    if (lock.try_lock()) break;
-    ::Sleep(15);
-  }
-  if (!lock.owns_lock()) return;
+  g_shutting_down.store(true);
+  std::lock_guard<std::mutex> lock(ProxyMutex());
   std::wstring server;
   if (!OurSystemProxyActive(&server)) {
     return;
@@ -1137,7 +1136,10 @@ void KeqdroidClearSystemProxyOnSessionEnd() {
 
 void KeqdroidShutdownTunnelChannel() {
   g_shutting_down.store(true);
-  g_vpn_channel.reset();
+  if (g_vpn_channel) {
+    g_vpn_channel->SetMethodCallHandler(nullptr);
+    g_vpn_channel.reset();
+  }
   HWND marshal_hwnd = nullptr;
   std::queue<std::function<void()>> dropped_tasks;
   std::unordered_map<uint64_t, PendingMethodResult> dropped_results;
@@ -1155,39 +1157,26 @@ void KeqdroidShutdownTunnelChannel() {
     ::DestroyWindow(marshal_hwnd);
   }
 
-  // Рабочий поток с ProxyMutex может ждать нашего ответа на HWND_BROADCAST: прокачиваем посланные сообщения.
-  std::unique_lock<std::mutex> lock(ProxyMutex(), std::try_to_lock);
-  for (int i = 0; !lock.owns_lock() && i < 100; ++i) {
-    MSG msg = {};
-    ::PeekMessageW(&msg, nullptr, 0, 0, PM_NOREMOVE);
-    if (lock.try_lock()) break;
-    ::Sleep(15);
+  bool cleared = false;
+  {
+    std::lock_guard<std::mutex> lock(ProxyMutex());
+    std::wstring server;
+    if (OurSystemProxyActive(&server)) {
+      ProxyDebugLog("Window destroy: clearing loopback system proxy \"%s\"",
+                    WideToUtf8(server).c_str());
+      SetRegistryInternetProxy(false, L"");
+      WriteConnectionSettingsBlob(false, L"", kProxyBypass);
+      DWORD ignored = 0;
+      SetPerConnectionProxy(false, L"", kPerConnBypass, &ignored);
+      SetWinHttpProxy(false, L"");
+      NotifyWinInetProxyChanged();
+      cleared = true;
+    }
   }
-  if (!lock.owns_lock()) return;
-  std::wstring server;
-  if (!OurSystemProxyActive(&server)) {
-    return;
+  if (cleared) {
+    // WM_SETTINGCHANGE со строкой в lParam требует синхронного маршалинга: SendNotifyMessageW даёт ошибку 1159
+    BroadcastProxySettingsChanged(250);
   }
-  ProxyDebugLog("Window destroy: clearing loopback system proxy \"%s\"",
-                WideToUtf8(server).c_str());
-  SetRegistryInternetProxy(false, L"");
-  WriteConnectionSettingsBlob(false, L"", kProxyBypass);
-  DWORD ignored = 0;
-  SetPerConnectionProxy(false, L"", kPerConnBypass, &ignored);
-  SetWinHttpProxy(false, L"");
-  InternetSetOptionW(nullptr, INTERNET_OPTION_SETTINGS_CHANGED, nullptr, 0);
-  InternetSetOptionW(nullptr, INTERNET_OPTION_REFRESH, nullptr, 0);
-  InternetSetOptionW(nullptr, INTERNET_OPTION_PROXY_SETTINGS_CHANGED, nullptr, 0);
-  // WM_SETTINGCHANGE со строкой в lParam требует синхронного маршалинга: SendNotifyMessageW даёт ошибку 1159
-  DWORD_PTR broadcast_result = 0;
-  SendMessageTimeoutW(
-      HWND_BROADCAST, WM_SETTINGCHANGE, 0,
-      reinterpret_cast<LPARAM>(const_cast<wchar_t*>(L"InternetSettings")),
-      SMTO_ABORTIFHUNG, 250, &broadcast_result);
-  SendMessageTimeoutW(
-      HWND_BROADCAST, WM_SETTINGCHANGE, 0,
-      reinterpret_cast<LPARAM>(const_cast<wchar_t*>(L"ProxyEnable")),
-      SMTO_ABORTIFHUNG, 250, &broadcast_result);
 }
 
 namespace {
@@ -1525,10 +1514,13 @@ void RegisterKeqdroidTunnelChannel(flutter::FlutterEngine* engine) {
           if (reply_id == 0) return;
           std::thread([enabled, elevated, allow_elevation, approve, reply_id]() {
             if (g_shutting_down.load()) return;
+            const HRESULT com = ::CoInitializeEx(
+                nullptr, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
             // UAC только по переключателю в настройках, на старте задачу планировщика не трогаем
             const bool ok =
                 KeqdroidApplyAutostart(enabled, elevated, allow_elevation);
             if (enabled && approve) KeqdroidUnblockAutostart();
+            if (SUCCEEDED(com)) ::CoUninitialize();
             PostToPlatformThread([reply_id, ok]() {
               auto pending = TakeMethodResult(reply_id);
               if (pending) pending->Success(flutter::EncodableValue(ok));

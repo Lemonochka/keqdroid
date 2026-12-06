@@ -6,7 +6,7 @@ import 'dart:isolate';
 import 'package:flutter/foundation.dart' show visibleForTesting;
 
 // по dart:isolate (Isolate.run) передаём только статическую функцию и данные без захвата this/Ref;
-// не больше двух изолятов разом, иначе общая куча IsolateGroup раздувается пиком всех параллельных задач
+// не больше двух фоновых изолятов и одного интерактивного разом, чтобы не раздувать кучу IsolateGroup
 abstract final class OffUiIsolate {
   static const int maxConcurrent = 2;
   static const int maxInteractiveConcurrent = 3;

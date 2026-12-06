@@ -51,10 +51,11 @@ void main() {
       windowsTrustsCertificate(base64.decode(_githubLeaf), 'example.com'),
       isFalse,
     );
-    // Повторная проба с тем же листом в течение короткого окна берёт отказ из кэша без нового вызова CryptoAPI.
+    expect(debugWindowsCertVerifyCalls, 1);
     expect(
       windowsTrustsCertificate(base64.decode(_githubLeaf), 'example.com'),
       isFalse,
     );
+    expect(debugWindowsCertVerifyCalls, 1);
   }, skip: skip);
 }

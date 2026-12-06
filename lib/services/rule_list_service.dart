@@ -110,6 +110,7 @@ class RuleListService {
   final Duration downloadTimeout;
   final Map<String, Future<RuleListStatus>> _inFlight = {};
   final Map<String, ({String stamp, List<String> domains})> _mergedCache = {};
+  int _cacheEpoch = 0;
   static const _maxCachedMergedEntries = 8;
   static const _maxCachedDomainsPerEntry = 50000;
 
@@ -297,6 +298,8 @@ class RuleListService {
           File(p.join(dir.path, '$id.txt')),
           domains.join('\n'),
         );
+        _cacheEpoch++;
+        _mergedCache.clear();
         final next = RuleListStatus(
           url: url,
           domains: domains.length,
@@ -367,12 +370,7 @@ class RuleListService {
     return _readCachedMerged(paths, debugName: 'readRouteRuleLists');
   }
 
-  Future<List<String>> _readCachedMerged(
-    List<String> paths, {
-    required String debugName,
-  }) async {
-    if (paths.isEmpty) return const [];
-    final key = paths.join('|');
+  static String _stampPaths(List<String> paths) {
     final stampBuf = StringBuffer();
     for (final path in paths) {
       try {
@@ -380,37 +378,51 @@ class RuleListService {
         if (stat.type == FileSystemEntityType.notFound) {
           stampBuf.write('missing;');
         } else {
-          stampBuf.write(
-            '${stat.size}:${stat.modified.microsecondsSinceEpoch};',
-          );
+          stampBuf.write('${stat.size}:${stat.modified.millisecondsSinceEpoch};');
         }
       } catch (_) {
         stampBuf.write('err;');
       }
     }
-    final stamp = stampBuf.toString();
+    return stampBuf.toString();
+  }
+
+  Future<List<String>> _readCachedMerged(
+    List<String> paths, {
+    required String debugName,
+  }) async {
+    if (paths.isEmpty) return const [];
+    final key = paths.join('|');
+    final stamp = _stampPaths(paths);
     final hit = _mergedCache[key];
     if (hit != null && hit.stamp == stamp) return hit.domains;
 
-    final merged = await OffUiIsolate.run(
-      _readMerged,
-      paths,
-      debugName: debugName,
-      userInteractive: true,
+    final epochBefore = _cacheEpoch;
+    final merged = List<String>.unmodifiable(
+      await OffUiIsolate.run(
+        _readMerged,
+        paths,
+        debugName: debugName,
+        userInteractive: true,
+      ),
     );
-    if (merged.length <= _maxCachedDomainsPerEntry) {
+    if (_cacheEpoch == epochBefore &&
+        merged.length <= _maxCachedDomainsPerEntry &&
+        _stampPaths(paths) == stamp) {
       if (!_mergedCache.containsKey(key) &&
           _mergedCache.length >= _maxCachedMergedEntries) {
         _mergedCache.remove(_mergedCache.keys.first);
       }
       _mergedCache[key] = (stamp: stamp, domains: merged);
-    } else {
+    } else if (merged.length > _maxCachedDomainsPerEntry) {
       _mergedCache.remove(key);
     }
     return merged;
   }
 
   Future<void> prune(Set<String> keepUrls) async {
+    _cacheEpoch++;
+    _mergedCache.clear();
     final keep = {for (final url in keepUrls) fileId(url)};
     try {
       await for (final entity in (await _dir()).list()) {

@@ -193,8 +193,8 @@ class GeoDatReader {
           final len = readVarint(bytes, pos);
           if (len == null) return;
           pos += len.size;
+          if (len.value < 0 || len.value > bytes.length - pos) return;
           final end = pos + len.value;
-          if (len.value < 0 || end > bytes.length) return;
           yield _ProtoField(
             number: number,
             bytes: Uint8List.sublistView(bytes, pos, end),

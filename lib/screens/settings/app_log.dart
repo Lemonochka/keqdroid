@@ -387,45 +387,53 @@ class _AppLogSourceScreenState extends State<_AppLogSourceScreen> {
                       style: TextStyle(color: AppTheme.textLight(context)),
                     ),
                   )
-                : Align(
-                    alignment: Alignment.topCenter,
-                    child: Container(
-                      margin: const EdgeInsets.all(12),
-                      decoration: BoxDecoration(
-                        color: AppTheme.inset(context),
-                        borderRadius: BorderRadius.circular(
-                          ExpressiveShape.large,
-                        ),
-                        border: Border.all(color: AppTheme.divider(context)),
-                      ),
-                      clipBehavior: Clip.antiAlias,
-                      child: ListView.builder(
-                        // короткий журнал жмётся к верху рамкой по тексту, а длинный заполняет окно с виртуализацией
-                        shrinkWrap: shown.length <= 60,
-                        reverse: true,
-                        padding: const EdgeInsets.symmetric(vertical: 8),
-                        itemCount: shown.length,
-                        itemBuilder: (context, index) {
-                          final entry = shown[shown.length - 1 - index];
-                          return InkWell(
-                            onLongPress: () => _copy(l10n, entry.text),
-                            child: Padding(
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: 12,
-                                vertical: 3,
-                              ),
-                              child: Text(
-                                entry.text,
-                                textDirection: TextDirection.ltr,
-                                style: style?.copyWith(
-                                  color: _levelColor(entry.level),
-                                ),
-                              ),
+                : LayoutBuilder(
+                    builder: (context, constraints) {
+                      final minFillEntries =
+                          (constraints.maxHeight / 20).ceil() + 10;
+                      return Align(
+                        alignment: Alignment.topCenter,
+                        child: Container(
+                          margin: const EdgeInsets.all(12),
+                          decoration: BoxDecoration(
+                            color: AppTheme.inset(context),
+                            borderRadius: BorderRadius.circular(
+                              ExpressiveShape.large,
                             ),
-                          );
-                        },
-                      ),
-                    ),
+                            border: Border.all(
+                              color: AppTheme.divider(context),
+                            ),
+                          ),
+                          clipBehavior: Clip.antiAlias,
+                          child: ListView.builder(
+                            // короткий журнал жмётся к верху рамкой по тексту, а заполнивший окно идёт с виртуализацией
+                            shrinkWrap: shown.length <= minFillEntries,
+                            reverse: true,
+                            padding: const EdgeInsets.symmetric(vertical: 8),
+                            itemCount: shown.length,
+                            itemBuilder: (context, index) {
+                              final entry = shown[shown.length - 1 - index];
+                              return InkWell(
+                                onLongPress: () => _copy(l10n, entry.text),
+                                child: Padding(
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 12,
+                                    vertical: 3,
+                                  ),
+                                  child: Text(
+                                    entry.text,
+                                    textDirection: TextDirection.ltr,
+                                    style: style?.copyWith(
+                                      color: _levelColor(entry.level),
+                                    ),
+                                  ),
+                                ),
+                              );
+                            },
+                          ),
+                        ),
+                      );
+                    },
                   ),
           ),
         ],

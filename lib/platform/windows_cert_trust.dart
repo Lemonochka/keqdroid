@@ -19,35 +19,42 @@ class WindowsSystemTrust extends HttpOverrides {
 }
 
 const _verdictTtl = Duration(hours: 6);
-const _untrustedTtl = Duration(seconds: 15);
+const _untrustedTtl = Duration(seconds: 3);
 const _maxCachedVerdicts = 256;
 const _urlRetrievalTimeoutMs = 2500;
 final _verdicts = <String, ({bool trusted, DateTime until})>{};
+int _verifyCallsForTest = 0;
 
 @visibleForTesting
 bool Function(Uint8List der, String host)? debugVerifyWindowsCert;
 
 @visibleForTesting
-void resetWindowsCertTrustCacheForTest() => _verdicts.clear();
+int get debugWindowsCertVerifyCalls => _verifyCallsForTest;
+
+@visibleForTesting
+void resetWindowsCertTrustCacheForTest() {
+  _verdicts.clear();
+  _verifyCallsForTest = 0;
+}
 
 bool windowsTrustsCertificate(Uint8List der, String host) {
   final override = debugVerifyWindowsCert;
   if (override != null) return override(der, host);
   final key = '$host ${sha256.convert(der)}';
-  final now = DateTime.now();
   final cached = _verdicts[key];
   if (cached != null) {
-    if (now.isBefore(cached.until)) return cached.trusted;
+    if (DateTime.now().isBefore(cached.until)) return cached.trusted;
     _verdicts.remove(key);
   }
+  _verifyCallsForTest++;
   final trusted = _verify(der, host);
-  // отказ держим недолго: пачка параллельных проб не зовёт CryptoAPI 16 раз, а через 15 с сеть успеет подняться для AIA
+  // отказ держим 3 с: пачка параллельных проб не зовёт CryptoAPI 16 раз, а повтор человека уже переспросит сеть
   if (_verdicts.length >= _maxCachedVerdicts) {
     _verdicts.remove(_verdicts.keys.first);
   }
   _verdicts[key] = (
     trusted: trusted,
-    until: now.add(trusted ? _verdictTtl : _untrustedTtl),
+    until: DateTime.now().add(trusted ? _verdictTtl : _untrustedTtl),
   );
   AppLogger.instance.info(
     trusted
