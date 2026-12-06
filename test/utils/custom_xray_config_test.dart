@@ -784,6 +784,74 @@ void main() {
         expect(_rules(fallbackPing).last['outboundTag'], 'proxy-2');
       },
     );
+
+    test(
+      'блокировка IPv6 и правило только на UDP выше балансировщика не обрывают поиск выходов пинга',
+      () {
+        const jsonWithIpv6Block = '''
+{
+  "routing": {
+    "balancers": [
+      {
+        "tag": "Auto_Balancer",
+        "selector": ["proxy"],
+        "strategy": {"type": "leastLoad"},
+        "fallbackTag": "direct"
+      }
+    ],
+    "rules": [
+      {"type": "field", "domain": ["domain:magnit.help"], "outboundTag": "proxy"},
+      {"type": "field", "ip": ["::/0"], "outboundTag": "block"},
+      {"type": "field", "network": "udp", "outboundTag": "block"},
+      {"type": "field", "domain": ["domain:ya.ru"], "outboundTag": "direct"},
+      {"type": "field", "network": "tcp,udp", "balancerTag": "Auto_Balancer"}
+    ]
+  },
+  "outbounds": [
+    {"tag": "proxy", "protocol": "vless", "settings": {"vnext": [{"address": "198.51.100.1", "port": 443, "users": [{"id": "00000000-0000-4000-8000-000000000001", "encryption": "none"}]}]}},
+    {"tag": "proxy-2", "protocol": "vless", "settings": {"vnext": [{"address": "198.51.100.2", "port": 443, "users": [{"id": "00000000-0000-4000-8000-000000000001", "encryption": "none"}]}]}},
+    {"tag": "proxy-3", "protocol": "vless", "settings": {"vnext": [{"address": "198.51.100.3", "port": 20040, "users": [{"id": "00000000-0000-4000-8000-000000000001", "encryption": "none"}]}]}},
+    {"tag": "direct", "protocol": "freedom"},
+    {"tag": "block", "protocol": "blackhole"}
+  ]
+}
+''';
+        final parsed = CustomXrayConfig.tryParse(jsonWithIpv6Block)!;
+        expect(parsed.pingExitTags(), ['proxy', 'proxy-2', 'proxy-3']);
+
+        // selector и ip как строки (StringList в infra/conf/common.go) и правило только на IPv6 в другой прокси
+        final stringFieldsJson = jsonEncode({
+          'routing': {
+            'balancers': [
+              {'tag': 'Auto_Balancer', 'selector': 'proxy'},
+            ],
+            'rules': [
+              {
+                'type': 'field',
+                'ip': ['::/0'],
+                'outboundTag': 'proxy-v6',
+              },
+              {
+                'type': 'field',
+                'ip': '0.0.0.0/0',
+                'balancerTag': 'Auto_Balancer',
+              },
+            ],
+          },
+          'outbounds': [
+            {'tag': 'proxy', 'protocol': 'vless'},
+            {'tag': 'proxy-2', 'protocol': 'vless'},
+            {'tag': 'proxy-v6', 'protocol': 'vless'},
+            {'tag': 'direct', 'protocol': 'freedom'},
+          ],
+        });
+        expect(CustomXrayConfig.tryParse(stringFieldsJson)!.pingExitTags(), [
+          'proxy',
+          'proxy-2',
+          'proxy-v6',
+        ]);
+      },
+    );
   });
 
   group('чужой конфиг не получает доступа к устройству', () {

@@ -511,6 +511,85 @@ rules:
       ]);
     },
   );
+
+  test(
+    'пачечный пинг перебирает запасные узлы балансировщика даже при блокировке ::/0 выше него',
+    () async {
+      final calls = <List<String>>[];
+      final backend = _BalancerProbeBackend(
+        aliveOutboundPrefixes: const {'proxy-3'},
+        onMultiCall: calls.add,
+      );
+      PingService.debugMultiPingSupported = true;
+      PingService.debugEngine = VpnEngine.withBackend(backend);
+      addTearDown(() {
+        PingService.debugMultiPingSupported = null;
+        PingService.debugEngine = null;
+      });
+
+      const autoWithIpv6Block = '''
+{
+  "routing": {
+    "balancers": [
+      {
+        "tag": "Auto_Balancer",
+        "selector": ["proxy"],
+        "strategy": {"type": "leastLoad"},
+        "fallbackTag": "direct"
+      }
+    ],
+    "rules": [
+      {"type": "field", "ip": ["::/0"], "outboundTag": "block"},
+      {"type": "field", "network": "tcp,udp", "balancerTag": "Auto_Balancer"}
+    ]
+  },
+  "outbounds": [
+    {"tag": "proxy", "protocol": "vless", "settings": {"vnext": [{"address": "198.51.100.1", "port": 443, "users": [{"id": "bfd62637-6d18-49ea-b726-82274f5dda83"}]}]}},
+    {"tag": "proxy-2", "protocol": "vless", "settings": {"vnext": [{"address": "198.51.100.2", "port": 443, "users": [{"id": "bfd62637-6d18-49ea-b726-82274f5dda83"}]}]}},
+    {"tag": "proxy-3", "protocol": "vless", "settings": {"vnext": [{"address": "198.51.100.3", "port": 20040, "users": [{"id": "bfd62637-6d18-49ea-b726-82274f5dda83"}]}]}},
+    {"tag": "direct", "protocol": "freedom"},
+    {"tag": "block", "protocol": "blackhole"}
+  ]
+}
+''';
+      const plainLink =
+          'vless://bfd62637-6d18-49ea-b726-82274f5dda83@198.51.100.99:443?security=tls&sni=example.com#plain';
+
+      final emitted = <PingResult>[];
+      final results = await PingService.pingUrlBatch(
+        [
+          ServerItem(
+            id: 'auto',
+            config: autoWithIpv6Block,
+            type: ServerItemType.subscription,
+            subscriptionId: 's',
+          ),
+          ServerItem(
+            id: 'plain',
+            config: plainLink,
+            type: ServerItemType.subscription,
+            subscriptionId: 's',
+          ),
+        ],
+        const AppSettings(),
+        resolvedIps: const {'auto': '198.51.100.1', 'plain': '198.51.100.99'},
+        onResult: emitted.add,
+      );
+
+      expect(
+        results.firstWhere((r) => r.serverId == 'auto').success,
+        isTrue,
+      );
+      expect(
+        emitted.where((r) => r.serverId == 'auto').map((r) => r.success),
+        [true],
+      );
+      expect(calls, [
+        ['auto', 'plain'],
+        ['auto#1', 'auto#2'],
+      ]);
+    },
+  );
 }
 
 class _BalancerProbeBackend extends FakeTunnelBackend {

@@ -81,6 +81,7 @@ void main() {
           'outboundTag': 'direct',
         },
         {'port': '53', 'outboundTag': 'direct'},
+        {'network': 'udp', 'outboundTag': 'block'},
         {
           'inboundTag': ['dns-in'],
           'outboundTag': 'dns-out',
@@ -280,6 +281,57 @@ void main() {
         expect(tagged(rules, 'user-direct-domains')['outboundTag'], 'direct');
         expect(tagged(rules, 'direct-private')['outboundTag'], 'direct');
       });
+
+      test(
+        'блокировка IPv6 и правило только на UDP выше балансировщика не сбивают providerExit',
+        () {
+          final input = jsonEncode({
+            'remarks': 'Auto',
+            'outbounds': [
+              vless('auto', '198.51.100.71'),
+              vless('auto-2', '198.51.100.72'),
+              {'tag': 'direct', 'protocol': 'freedom'},
+              {'tag': 'block', 'protocol': 'blackhole'},
+            ],
+            'routing': {
+              'balancers': [
+                {
+                  'tag': 'auto-lb',
+                  'selector': ['auto'],
+                },
+              ],
+              'rules': [
+                {
+                  'type': 'field',
+                  'ip': ['::/0'],
+                  'outboundTag': 'block',
+                },
+                {
+                  'type': 'field',
+                  'network': 'udp',
+                  'outboundTag': 'block',
+                },
+                {'type': 'field', 'network': 'tcp,udp', 'balancerTag': 'auto-lb'},
+              ],
+            },
+          });
+          expect(CustomXrayConfig.tryParse(input)!.providerExit, {
+            'balancerTag': 'auto-lb',
+          });
+          final out =
+              jsonDecode(ConfigGeneratorV2.generateConfig(input, own)) as Map;
+          final rules = ((out['routing'] as Map)['rules'] as List)
+              .cast<Map<String, dynamic>>();
+          for (final tag in ['final', 'user-proxy-domains', 'exit-ip-probe']) {
+            expect(tagged(rules, tag)['balancerTag'], 'auto-lb', reason: tag);
+            expect(
+              tagged(rules, tag).containsKey('outboundTag'),
+              isFalse,
+              reason: tag,
+            );
+          }
+        },
+      );
 
       test('другой его сервер', () {
         final rules = rulesOf(const {

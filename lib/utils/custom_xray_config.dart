@@ -359,7 +359,9 @@ class CustomXrayConfig {
     final routing = json['routing'];
     if (routing is Map) {
       final routingMap = _asStringMap(routing);
-      final catchAll = _rulesOf(routingMap)?.where(_isCatchAll).firstOrNull;
+      final catchAll = _rulesOf(
+        routingMap,
+      )?.where(_isDefaultExitRule).firstOrNull;
       if (catchAll != null) {
         final balancerTag = catchAll['balancerTag']?.toString().trim() ?? '';
         if (balancerTag.isNotEmpty) {
@@ -401,12 +403,7 @@ class CustomXrayConfig {
     }
     if (balancer == null) return const [];
 
-    final rawSelector = balancer['selector'];
-    final selectors = <String>[
-      if (rawSelector is List)
-        for (final item in rawSelector)
-          if (item != null && item.toString().isNotEmpty) item.toString(),
-    ];
+    final selectors = _stringList(balancer['selector']);
     final matched = <String>[
       for (final tag in nonLocalTags)
         if (selectors.any(tag.startsWith)) tag,
@@ -877,7 +874,7 @@ class CustomXrayConfig {
     if (routing is! Map) return null;
     final catchAll = _rulesOf(
       _asStringMap(routing),
-    )?.where(_isCatchAll).firstOrNull;
+    )?.where(_isDefaultExitRule).firstOrNull;
     if (catchAll == null) return null;
     final balancer = catchAll['balancerTag']?.toString().trim() ?? '';
     if (balancer.isNotEmpty) return {'balancerTag': balancer};
@@ -918,30 +915,69 @@ class CustomXrayConfig {
       local.contains(rule['outboundTag']?.toString()) &&
       (rule['domain'] != null || rule['ip'] != null);
 
-  static const _notConditions = {
+  static const _ruleMetaKeys = {
     'type',
     'ruleTag',
     'outboundTag',
     'balancerTag',
-    'network',
   };
 
-  // порт 0-65535 тоже catch-all: так его пишут провайдеры, у которых в конце всё напрямую;
-  // ip 0.0.0.0/0 тоже, им кончался шаблон панели (16.11.2026) и перебивал маршрут пользователя напрямую
-  static bool _isCatchAll(Map<String, dynamic> rule) {
-    final conditions = rule.keys
-        .where((k) => !_notConditions.contains(k))
-        .toSet();
-    if (conditions.isEmpty) return true;
-    if (conditions.length != 1) return false;
-    if (conditions.single == 'ip') {
-      final ip = rule['ip'];
-      return ip is List &&
-          ip.any((e) => _anyAddress.contains(e.toString().trim()));
+  // порт 0-65535 и ip 0.0.0.0/0, ::/0 тоже catch-all (шаблон панели 16.11.2026);
+  // правило только на ::/0 или udp не ловит IPv4 TCP и не перебивает выход ниже
+  static bool _isCatchAll(Map<String, dynamic> rule) =>
+      _matchesCatchAll(rule, ipv6OnlyCounts: true);
+
+  static bool _isDefaultExitRule(Map<String, dynamic> rule) =>
+      _matchesCatchAll(rule, ipv6OnlyCounts: false);
+
+  static bool _matchesCatchAll(
+    Map<String, dynamic> rule, {
+    required bool ipv6OnlyCounts,
+  }) {
+    for (final entry in rule.entries) {
+      if (entry.value == null || _ruleMetaKeys.contains(entry.key)) continue;
+      if (entry.key == 'network' || entry.key == 'port' || entry.key == 'ip') {
+        continue;
+      }
+      return false;
     }
-    if (conditions.single != 'port') return false;
-    final port = rule['port']?.toString().replaceAll(' ', '');
-    return port == '0-65535' || port == '1-65535';
+    final rawNetwork = rule['network'];
+    if (rawNetwork != null) {
+      final nets = {for (final n in _stringList(rawNetwork)) n.toLowerCase()};
+      if (!nets.contains('tcp')) return false;
+    }
+    final rawPort = rule['port'];
+    if (rawPort != null) {
+      final port = rawPort.toString().replaceAll(' ', '');
+      if (port != '0-65535' && port != '1-65535') return false;
+    }
+    final rawIp = rule['ip'];
+    if (rawIp != null) {
+      final ips = _stringList(rawIp);
+      if (ipv6OnlyCounts) {
+        if (!ips.any(_anyAddress.contains)) return false;
+      } else if (!ips.contains('0.0.0.0/0')) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  static List<String> _stringList(Object? raw) {
+    if (raw is List) {
+      return [
+        for (final item in raw)
+          if (item != null && item.toString().trim().isNotEmpty)
+            item.toString().trim(),
+      ];
+    }
+    if (raw is String) {
+      return [
+        for (final part in raw.split(','))
+          if (part.trim().isNotEmpty) part.trim(),
+      ];
+    }
+    return const [];
   }
 
   static const _anyAddress = {'0.0.0.0/0', '::/0'};
