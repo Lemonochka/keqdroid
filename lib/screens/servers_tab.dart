@@ -1356,26 +1356,35 @@ class _ServersTabState extends ConsumerState<ServersTab>
         ref.read(subscriptionsProvider.notifier).handAutoSelectTo(null),
       );
     }
-    try {
-      await ref.read(serversProvider.notifier).setActive(server);
-    } catch (e, st) {
-      AppLogger.instance.warn(
-        'Active server not persisted',
-        error: e,
-        stackTrace: st,
-      );
-      if (mounted && seq == _selectSeq && !tunnelActive) {
-        _showSnack(_shortError(e, context));
+    Future<void> persistActive() async {
+      try {
+        await ref.read(serversProvider.notifier).setActive(server);
+      } catch (e, st) {
+        AppLogger.instance.warn(
+          'Active server not persisted',
+          error: e,
+          stackTrace: st,
+        );
+        if (mounted && seq == _selectSeq && !tunnelActive) {
+          _showSnack(_shortError(e, context));
+        }
       }
     }
-    if (!mounted || seq != _selectSeq) return;
-    if (tunnelActive) {
-      try {
-        await ref.read(vpnStateProvider.notifier).reconnectToActiveServer();
-      } catch (e) {
-        if (!mounted) return;
-        _showSnack(_shortError(e, context));
-      }
+
+    // setActive меняет выбранный сервер в памяти синхронно, не ждём сброса файла настроек до переключения туннеля
+    final persist = persistActive();
+    if (!tunnelActive) {
+      await persist;
+      return;
+    }
+    try {
+      await Future.wait([
+        persist,
+        ref.read(vpnStateProvider.notifier).reconnectToActiveServer(),
+      ]);
+    } catch (e) {
+      if (!mounted) return;
+      _showSnack(_shortError(e, context));
     }
   }
 

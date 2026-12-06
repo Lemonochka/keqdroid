@@ -238,7 +238,8 @@ class PrefsRecovery {
         return;
       }
       _deleteQuietlySync(tmp);
-      if (b.kind != _ProbeKind.locked) {
+      if (b.kind != _ProbeKind.locked &&
+          (b.kind != _ProbeKind.usable || !listEquals(p.bytes, b.bytes))) {
         await _refreshBackupAsync(p.bytes!, backup);
       }
       return;
@@ -299,7 +300,8 @@ class PrefsRecovery {
         return;
       }
       _deleteQuietlySync(tmp);
-      if (b.kind != _ProbeKind.locked) {
+      if (b.kind != _ProbeKind.locked &&
+          (b.kind != _ProbeKind.usable || !listEquals(p.bytes, b.bytes))) {
         _refreshBackupSync(p.bytes!, backup);
       }
       return;

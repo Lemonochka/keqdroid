@@ -4,6 +4,7 @@ import 'dart:io';
 import 'package:ffi/ffi.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:keqdroid/services/prefs_recovery.dart';
+import 'package:keqdroid/utils/off_ui_isolate.dart';
 
 final int Function(Pointer<Utf16>, int, int, Pointer<Void>, int, int, int)?
 _win32CreateFileW = Platform.isWindows
@@ -252,4 +253,48 @@ void main() {
     expect(backup().readAsStringSync(), richBackupJson);
     expect(corrupt().existsSync(), isFalse);
   });
+
+  test(
+    'совпадающий по байтам бэкап не перезаписывается впустую на каждом старте',
+    () async {
+      prefs().writeAsStringSync(richBackupJson);
+      backup().writeAsStringSync(richBackupJson);
+      final stamp = DateTime.utc(2025, 1, 2, 3, 4, 5);
+      backup().setLastModifiedSync(stamp);
+
+      await PrefsRecovery.repairInAsync(dir);
+      expect(backup().lastModifiedSync().toUtc(), stamp);
+
+      PrefsRecovery.repairIn(dir);
+      expect(backup().lastModifiedSync().toUtc(), stamp);
+    },
+  );
+
+  test(
+    'интерактивная задача OffUiIsolate обходит очередь фоновых изолятов',
+    () async {
+      OffUiIsolate.forceRealIsolateForTest = true;
+      addTearDown(() => OffUiIsolate.forceRealIsolateForTest = false);
+
+      final bg1 = OffUiIsolate.run(_sleepMs, 220);
+      final bg2 = OffUiIsolate.run(_sleepMs, 220);
+      await Future<void>.delayed(const Duration(milliseconds: 25));
+      final order = <String>[];
+      final bg3 = OffUiIsolate.run(_sleepMs, 80).then((_) => order.add('bg3'));
+      final interactive = OffUiIsolate.run(
+        _sleepMs,
+        5,
+        userInteractive: true,
+      ).then((_) => order.add('ui'));
+
+      await Future.wait([bg1, bg2, bg3, interactive]);
+      expect(order.first, 'ui');
+      expect(OffUiIsolate.activeCountForTest, 0);
+    },
+  );
+}
+
+int _sleepMs(int ms) {
+  sleep(Duration(milliseconds: ms));
+  return ms;
 }

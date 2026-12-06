@@ -1263,5 +1263,61 @@ void main() {
         expect(rig.active, 'own2');
       },
     );
+
+    test(
+      'скрытие окна ПК в трей гасит секундный опрос Авто, но оставляет фоновую проверку жизни',
+      () async {
+        final rig = await _rig();
+        expect(
+          rig.timers.any(
+            (t) => t.isActive && t.period == const Duration(seconds: 1),
+          ),
+          isTrue,
+        );
+
+        await rig.capture(() async {
+          rig.container.read(desktopWindowVisibleProvider.notifier).set(false);
+        });
+        expect(
+          rig.timers.any(
+            (t) => t.isActive && t.period == const Duration(seconds: 1),
+          ),
+          isFalse,
+        );
+        expect(
+          rig.timers.any(
+            (t) => t.isActive && t.period == const Duration(minutes: 1),
+          ),
+          isFalse,
+        );
+        expect(
+          rig.timers.any(
+            (t) => t.isActive && t.period == const Duration(seconds: 30),
+          ),
+          isTrue,
+        );
+
+        final readsBefore = rig.backend.counterReads;
+        await rig.vpn.debugAutoSelectListen();
+        expect(rig.backend.counterReads, readsBefore);
+
+        // В трее плановая проверка через 5 минут всё равно уводит с упавшего own1 на живой own2.
+        rig.backend.latency['own2'] = 40;
+        _wait(const Duration(minutes: 6));
+        await rig.vpn.debugAutoSelectProbe();
+        await _drain();
+        expect(rig.active, 'own2');
+
+        await rig.capture(() async {
+          rig.container.read(desktopWindowVisibleProvider.notifier).set(true);
+        });
+        expect(
+          rig.timers.any(
+            (t) => t.isActive && t.period == const Duration(seconds: 1),
+          ),
+          isTrue,
+        );
+      },
+    );
   });
 }

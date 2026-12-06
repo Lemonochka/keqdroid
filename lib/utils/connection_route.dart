@@ -318,39 +318,69 @@ class PreloadedGeoLookup implements GeoLookup {
     String dir, {
     required Set<String> siteCodes,
     required Set<String> ipCodes,
-  }) async {
-    Future<Map<String, T>> read<T>(
-      File file,
-      Set<String> codes,
-      T Function(Uint8List body) parse,
-    ) async {
-      final out = <String, T>{};
-      if (codes.isEmpty) return out;
+  }) => OffUiIsolate.run(
+    _loadGeoLookupSync,
+    (dir: dir, siteCodes: siteCodes, ipCodes: ipCodes),
+    debugName: 'loadPreloadedGeoLookup',
+  );
+
+  static PreloadedGeoLookup loadSync(
+    String dir, {
+    required Set<String> siteCodes,
+    required Set<String> ipCodes,
+  }) => _loadGeoLookupSync((dir: dir, siteCodes: siteCodes, ipCodes: ipCodes));
+}
+
+PreloadedGeoLookup _loadGeoLookupSync(
+  ({String dir, Set<String> siteCodes, Set<String> ipCodes}) args,
+) {
+  Map<String, T> read<T>(
+    File file,
+    Set<String> codes,
+    T Function(Uint8List body) parse,
+  ) {
+    final out = <String, T>{};
+    if (codes.isEmpty || !file.existsSync()) return out;
+    RandomAccessFile? raf;
+    try {
+      raf = file.openSync();
+      final length = raf.lengthSync();
       final records = {
-        for (final r in await GeoDatReader.records(file)) r.code: r,
+        for (final r in GeoDatReader.recordsFromOpenSync(raf)) r.code: r,
       };
       for (final code in codes) {
         final record = records[code];
-        if (record == null) continue;
-        final body = await GeoDatReader.bodyAt(file, record);
-        if (body != null) out[code] = parse(body);
+        if (record == null ||
+            record.bodyLength < 0 ||
+            record.bodyStart + record.bodyLength > length) {
+          continue;
+        }
+        raf.setPositionSync(record.bodyStart);
+        final body = raf.readSync(record.bodyLength);
+        if (body.length == record.bodyLength) out[code] = parse(body);
       }
+    } catch (_) {
       return out;
+    } finally {
+      try {
+        raf?.closeSync();
+      } catch (_) {}
     }
-
-    return PreloadedGeoLookup(
-      sites: await read(
-        File(GeoAssetIndex.geositePath(dir)),
-        siteCodes,
-        GeoDatReader.parseDomains,
-      ),
-      ips: await read(
-        File(GeoAssetIndex.geoipPath(dir)),
-        ipCodes,
-        GeoDatReader.parseCidrs,
-      ),
-    );
+    return out;
   }
+
+  return PreloadedGeoLookup(
+    sites: read(
+      File(GeoAssetIndex.geositePath(args.dir)),
+      args.siteCodes,
+      GeoDatReader.parseDomains,
+    ),
+    ips: read(
+      File(GeoAssetIndex.geoipPath(args.dir)),
+      args.ipCodes,
+      GeoDatReader.parseCidrs,
+    ),
+  );
 }
 
 ({Set<String> sites, Set<String> ips}) geoCodesIn(Iterable<String> tokens) {
@@ -432,9 +462,10 @@ Future<ConnectionInsight> inspectConnection({
         appMatch: appMatch,
       ),
       debugName: 'inspectConnection',
+      userInteractive: true,
     );
 
-Future<ConnectionInsight> _inspectConnectionSync(
+ConnectionInsight _inspectConnectionSync(
   ({
     ConnectionEntry entry,
     List<TrafficRoute> routes,
@@ -443,7 +474,7 @@ Future<ConnectionInsight> _inspectConnectionSync(
     Map<String, bool?> appMatch,
   })
   input,
-) async {
+) {
   final codes = geoCodesIn([
     for (final preset in RoutingPresets.all) ...preset.values,
     for (final route in input.routes)
@@ -451,7 +482,7 @@ Future<ConnectionInsight> _inspectConnectionSync(
   ]);
   final GeoLookup geo = input.geoDir == null
       ? const _NoGeo()
-      : await PreloadedGeoLookup.load(
+      : PreloadedGeoLookup.loadSync(
           input.geoDir!,
           siteCodes: codes.sites,
           ipCodes: codes.ips,

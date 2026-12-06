@@ -606,18 +606,19 @@ class StorageService {
     String username = '',
     String password = '',
   }) => _serial(() async {
-    if (port == null) {
-      await _prefs.remove(_kActiveHttpPort);
-    } else {
-      await _prefs.setInt(_kActiveHttpPort, port);
-    }
-    if (port == null || username.isEmpty || password.isEmpty) {
-      await _prefs.remove(_kActiveHttpUser);
-      await _prefs.remove(_kActiveHttpPass);
-    } else {
-      await _prefs.setString(_kActiveHttpUser, username);
-      await _prefs.setString(_kActiveHttpPass, password);
-    }
+    final clearCreds = port == null || username.isEmpty || password.isEmpty;
+    // все три ключа ставим в один синхронный такт, чтобы WindowsPrefsStore сбросил файл один раз
+    await Future.wait([
+      port == null
+          ? _prefs.remove(_kActiveHttpPort)
+          : _prefs.setInt(_kActiveHttpPort, port),
+      clearCreds
+          ? _prefs.remove(_kActiveHttpUser)
+          : _prefs.setString(_kActiveHttpUser, username),
+      clearCreds
+          ? _prefs.remove(_kActiveHttpPass)
+          : _prefs.setString(_kActiveHttpPass, password),
+    ]);
   });
 
   String? getHwid() => _prefs.getString(_kHwid);

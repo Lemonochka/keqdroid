@@ -171,6 +171,7 @@ Future<PreparedXrayDesktopSession> prepareXrayDesktopSessionAsync(
     _prepareXrayDesktopSync,
     args,
     debugName: 'prepareXrayDesktopSession',
+    userInteractive: true,
   );
 }
 
@@ -199,6 +200,7 @@ Future<({String config, int threshold})> prepareMihomoDesktopSessionAsync(
     _prepareMihomoDesktopSync,
     args,
     debugName: 'prepareMihomoDesktopSession',
+    userInteractive: true,
   );
 }
 

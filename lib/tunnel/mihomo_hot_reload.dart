@@ -1,10 +1,23 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:typed_data';
 
 import '../core/app_logger.dart';
 import '../core/exceptions.dart';
 import '../utils/core_config_guard.dart';
+import '../utils/off_ui_isolate.dart';
+
+const _offUiReloadThresholdChars = 16 * 1024;
+
+Uint8List? _encodeGuardedMihomoPayload(String config) {
+  try {
+    final safe = CoreConfigGuard.assertSafeMihomoForElevated(config);
+    return Uint8List.fromList(utf8.encode(jsonEncode({'payload': safe})));
+  } on VpnStartException {
+    return null;
+  }
+}
 
 // PUT /configs?force=true (hub/route/configs.go): payload разбирается как файл, ApplyConfig не пересоздаёт TUN
 // при том же tun и вход при том же адресе
@@ -13,10 +26,15 @@ Future<bool> putMihomoConfig({
   required String secret,
   required String config,
 }) async {
-  final String safeConfig;
-  try {
-    safeConfig = CoreConfigGuard.assertSafeMihomoForElevated(config);
-  } on VpnStartException {
+  final payloadBytes = config.length >= _offUiReloadThresholdChars
+      ? await OffUiIsolate.run(
+          _encodeGuardedMihomoPayload,
+          config,
+          debugName: 'encodeMihomoReloadPayload',
+          userInteractive: true,
+        )
+      : _encodeGuardedMihomoPayload(config);
+  if (payloadBytes == null) {
     AppLogger.instance.warn('mihomo reload refused: unsafe config');
     return false;
   }
@@ -35,7 +53,7 @@ Future<bool> putMihomoConfig({
       if (secret.isNotEmpty) {
         put.headers.set(HttpHeaders.authorizationHeader, 'Bearer $secret');
       }
-      put.add(utf8.encode(jsonEncode({'payload': safeConfig})));
+      put.add(payloadBytes);
       // разбор правил и провайдеров на большом конфиге занимает секунды
       final response = await put.close().timeout(const Duration(seconds: 15));
       final body = await response

@@ -29,6 +29,8 @@ class DohLookup {
   ];
 
   static const _timeout = Duration(milliseconds: 1200);
+  static const _proxyFastBudget = Duration(milliseconds: 800);
+  static const _proxyStagger = Duration(milliseconds: 200);
   static const _proxyGuardTimeout = Duration(seconds: 4);
   static const _deadCooldown = Duration(seconds: 20);
   static const _maxResolvedTtlSeconds = 60;
@@ -157,6 +159,7 @@ class DohLookup {
         localHttpProxyPort: localHttpProxyPort,
         useSharedCooldown: plan.isDefaultPublic && localHttpProxyPort == null,
         allowIpv6: allowIpv6,
+        fastProxyFallback: localHttpProxyPort != null && allowDirectFallback,
         onAllTransportFailed: localHttpProxyPort != null
             ? () => proxyTransportFailed = true
             : null,
@@ -500,6 +503,7 @@ class DohLookup {
     required int? localHttpProxyPort,
     required bool useSharedCooldown,
     bool allowIpv6 = false,
+    bool fastProxyFallback = false,
     void Function()? onAllTransportFailed,
   }) async {
     final transportOverride = debugDohTransport;
@@ -586,6 +590,7 @@ class DohLookup {
       wire,
       endpoints: endpoints,
       localHttpProxyPort: localHttpProxyPort,
+      staggerProxy: fastProxyFallback,
       onAllTransportFailed: handleTransportFailed,
     );
     if (reply == null) return null;
@@ -609,6 +614,7 @@ class DohLookup {
       wire6,
       endpoints: endpoints,
       localHttpProxyPort: localHttpProxyPort,
+      staggerProxy: fastProxyFallback,
       onAllTransportFailed: handleTransportFailed,
     );
     if (reply6 == null) return null;
@@ -719,9 +725,23 @@ class DohLookup {
     required List<String> endpoints,
     required int? localHttpProxyPort,
     bool allowNxdomain = false,
+    bool staggerProxy = false,
     Duration timeout = _timeout,
     void Function()? onAllTransportFailed,
   }) async {
+    if (staggerProxy &&
+        localHttpProxyPort != null &&
+        debugWireTransport == null &&
+        endpoints.isNotEmpty) {
+      return _postWireStaggered(
+        wire,
+        endpoints: endpoints,
+        localHttpProxyPort: localHttpProxyPort,
+        allowNxdomain: allowNxdomain,
+        budget: _proxyFastBudget,
+        onAllTransportFailed: onAllTransportFailed,
+      );
+    }
     var transportFailed = 0;
     for (final endpoint in endpoints) {
       final res = await _postSingleEndpoint(
@@ -750,6 +770,93 @@ class DohLookup {
       onAllTransportFailed?.call();
     }
     return null;
+  }
+
+  // При смене упавшего сервера последовательный перебор двух DoH по 1,2 с держал переключение 2,4 с;
+  // второй резолвер запускается с небольшим сдвигом в общем бюджете 800 мс.
+  static Future<
+    ({
+      Uint8List bytes,
+      List<String>? ageValues,
+      List<String>? cacheControlValues,
+    })?
+  >
+  _postWireStaggered(
+    Uint8List wire, {
+    required List<String> endpoints,
+    required int localHttpProxyPort,
+    required bool allowNxdomain,
+    required Duration budget,
+    void Function()? onAllTransportFailed,
+  }) async {
+    final sw = Stopwatch()..start();
+    final winner = Completer<
+      ({
+        Uint8List bytes,
+        List<String>? ageValues,
+        List<String>? cacheControlValues,
+      })?
+    >();
+    final timers = <Timer>[];
+
+    Future<({bool launched, bool transportFailed})> worker(int index) async {
+      if (index > 0) {
+        final gate = Completer<void>();
+        final timer = Timer(_proxyStagger * index, () {
+          if (!gate.isCompleted) gate.complete();
+        });
+        timers.add(timer);
+        await Future.any([gate.future, winner.future]);
+        timer.cancel();
+      }
+      if (winner.isCompleted) {
+        return (launched: false, transportFailed: false);
+      }
+      final left = budget - sw.elapsed;
+      if (left <= Duration.zero) {
+        return (launched: true, transportFailed: true);
+      }
+      final res = await _postSingleEndpoint(
+        endpoints[index],
+        wire,
+        localHttpProxyPort: localHttpProxyPort,
+        allowAuthRetry: true,
+        timeout: left,
+      );
+      final respBytes = res.bytes;
+      if (!winner.isCompleted &&
+          !res.transportFailed &&
+          respBytes != null &&
+          _isUsableDnsResponse(respBytes, allowNxdomain: allowNxdomain) &&
+          _responseMatchesQuery(wire, respBytes)) {
+        winner.complete((
+          bytes: respBytes,
+          ageValues: res.ageValues,
+          cacheControlValues: res.cacheControlValues,
+        ));
+      }
+      return (launched: true, transportFailed: res.transportFailed);
+    }
+
+    final allDone = Future.wait([
+      for (var i = 0; i < endpoints.length; i++) worker(i),
+    ]).then((results) {
+      if (!winner.isCompleted) {
+        final ran = results.where((r) => r.launched).toList();
+        if (ran.isNotEmpty && ran.every((r) => r.transportFailed)) {
+          onAllTransportFailed?.call();
+        }
+        winner.complete(null);
+      }
+    });
+    unawaited(allDone);
+    try {
+      return await winner.future;
+    } finally {
+      for (final t in timers) {
+        t.cancel();
+      }
+    }
   }
 
   static Future<

@@ -39,6 +39,9 @@ mixin DesktopTrafficStats {
   HttpClient? _statsHttpClient;
   ClashTrafficFeed? _activeClashFeed;
   final _liveClashFeeds = <ClashTrafficFeed>{};
+  final Stopwatch _xrayTrafficClock = Stopwatch()..start();
+  ({int port, ({int down, int up}) totals, int atMs})? _lastXrayTraffic;
+  ({int port, Future<({int down, int up})?> future})? _xrayTrafficInFlight;
 
   @protected
   HttpClient get statsHttp =>
@@ -145,6 +148,8 @@ mixin DesktopTrafficStats {
     final feeds = _liveClashFeeds.toList();
     _statsHttpClient = null;
     _activeClashFeed = null;
+    _lastXrayTraffic = null;
+    _xrayTrafficInFlight = null;
     _liveClashFeeds.clear();
     for (final feed in feeds) {
       feed.close();
@@ -152,7 +157,28 @@ mixin DesktopTrafficStats {
     client?.close(force: true);
   }
 
-  Future<({int down, int up})?> queryXrayTraffic(int port) async {
+  Future<({int down, int up})?> queryXrayTraffic(int port) {
+    final cached = _lastXrayTraffic;
+    if (cached != null &&
+        cached.port == port &&
+        _xrayTrafficClock.elapsedMilliseconds - cached.atMs < 500) {
+      return Future.value(cached.totals);
+    }
+    final inFlight = _xrayTrafficInFlight;
+    if (inFlight != null && inFlight.port == port) {
+      return inFlight.future;
+    }
+    late final Future<({int down, int up})?> future;
+    future = _fetchXrayTraffic(port).whenComplete(() {
+      if (identical(_xrayTrafficInFlight?.future, future)) {
+        _xrayTrafficInFlight = null;
+      }
+    });
+    _xrayTrafficInFlight = (port: port, future: future);
+    return future;
+  }
+
+  Future<({int down, int up})?> _fetchXrayTraffic(int port) async {
     final poll = ConnectionsPollStats.instance.begin();
     var ok = false;
     var chars = 0;
@@ -172,6 +198,11 @@ mixin DesktopTrafficStats {
       chars = body.length;
       final totals = xrayInboundTotals(
         jsonDecode(body) as Map<String, dynamic>,
+      );
+      _lastXrayTraffic = (
+        port: port,
+        totals: totals,
+        atMs: _xrayTrafficClock.elapsedMilliseconds,
       );
       ok = true;
       return totals;

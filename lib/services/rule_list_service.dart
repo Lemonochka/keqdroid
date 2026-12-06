@@ -109,6 +109,9 @@ class RuleListService {
   final int maxBytes;
   final Duration downloadTimeout;
   final Map<String, Future<RuleListStatus>> _inFlight = {};
+  final Map<String, ({String stamp, List<String> domains})> _mergedCache = {};
+  static const _maxCachedMergedEntries = 8;
+  static const _maxCachedDomainsPerEntry = 50000;
 
   static const defaultMaxBytes = 30 * 1024 * 1024;
   static const defaultDownloadTimeout = Duration(seconds: 60);
@@ -343,23 +346,17 @@ class RuleListService {
     List<String> paths(List<String> urls) => [
       for (final url in urls) p.join(dir, '${fileId(url)}.txt'),
     ];
-    final directPaths = paths(direct);
-    final proxyPaths = paths(proxy);
-    final blockedPaths = paths(blocked);
-    return OffUiIsolate.run(
-      _readMergedDomains,
-      (direct: directPaths, proxy: proxyPaths, blocked: blockedPaths),
-      debugName: 'readRuleLists',
+    final results = await Future.wait([
+      _readCachedMerged(paths(direct), debugName: 'readDirectRuleLists'),
+      _readCachedMerged(paths(proxy), debugName: 'readProxyRuleLists'),
+      _readCachedMerged(paths(blocked), debugName: 'readBlockedRuleLists'),
+    ]);
+    return RuleListDomains(
+      direct: results[0],
+      proxy: results[1],
+      blocked: results[2],
     );
   }
-
-  static RuleListDomains _readMergedDomains(
-    ({List<String> direct, List<String> proxy, List<String> blocked}) paths,
-  ) => RuleListDomains(
-    direct: _readMerged(paths.direct),
-    proxy: _readMerged(paths.proxy),
-    blocked: _readMerged(paths.blocked),
-  );
 
   // для маршрутов на другие серверы, у которых своих полей нет
   Future<List<String>> domainsForEntries(String entries) async {
@@ -367,11 +364,50 @@ class RuleListService {
     if (urls.isEmpty) return const [];
     final dir = (await _dir()).path;
     final paths = [for (final url in urls) p.join(dir, '${fileId(url)}.txt')];
-    return OffUiIsolate.run(
+    return _readCachedMerged(paths, debugName: 'readRouteRuleLists');
+  }
+
+  Future<List<String>> _readCachedMerged(
+    List<String> paths, {
+    required String debugName,
+  }) async {
+    if (paths.isEmpty) return const [];
+    final key = paths.join('|');
+    final stampBuf = StringBuffer();
+    for (final path in paths) {
+      try {
+        final stat = File(path).statSync();
+        if (stat.type == FileSystemEntityType.notFound) {
+          stampBuf.write('missing;');
+        } else {
+          stampBuf.write(
+            '${stat.size}:${stat.modified.microsecondsSinceEpoch};',
+          );
+        }
+      } catch (_) {
+        stampBuf.write('err;');
+      }
+    }
+    final stamp = stampBuf.toString();
+    final hit = _mergedCache[key];
+    if (hit != null && hit.stamp == stamp) return hit.domains;
+
+    final merged = await OffUiIsolate.run(
       _readMerged,
       paths,
-      debugName: 'readRouteRuleLists',
+      debugName: debugName,
+      userInteractive: true,
     );
+    if (merged.length <= _maxCachedDomainsPerEntry) {
+      if (!_mergedCache.containsKey(key) &&
+          _mergedCache.length >= _maxCachedMergedEntries) {
+        _mergedCache.remove(_mergedCache.keys.first);
+      }
+      _mergedCache[key] = (stamp: stamp, domains: merged);
+    } else {
+      _mergedCache.remove(key);
+    }
+    return merged;
   }
 
   Future<void> prune(Set<String> keepUrls) async {

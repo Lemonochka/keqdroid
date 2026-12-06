@@ -312,11 +312,36 @@ class VpnStateNotifier extends AsyncNotifier<VpnState> {
       (_, next) => _onAutoSelectSubscriptions(next),
       fireImmediately: true,
     );
+    ProviderSubscription<bool>? desktopTraySub;
+    ProviderSubscription<bool>? desktopLifecycleSub;
+    if (!Platform.isAndroid) {
+      void syncDesktopForeground() {
+        final next =
+            ref.read(desktopWindowVisibleProvider) &&
+            ref.read(appLifecycleVisibleProvider);
+        if (_autoSelectInForeground == next) return;
+        _autoSelectInForeground = next;
+        _syncAutoSelect();
+        if (next) unawaited(_autoSelect.probe());
+      }
+
+      desktopTraySub = ref.container.listen<bool>(
+        desktopWindowVisibleProvider,
+        (_, _) => syncDesktopForeground(),
+      );
+      desktopLifecycleSub = ref.container.listen<bool>(
+        appLifecycleVisibleProvider,
+        (_, _) => syncDesktopForeground(),
+      );
+      syncDesktopForeground();
+    }
     if (_syncsCredentials) {
       localProxyCredentialsSync = syncSocksCredentialsFromService;
     }
     ref.onDispose(() {
       autoSelectSubscriptions.close();
+      desktopTraySub?.close();
+      desktopLifecycleSub?.close();
       if (localProxyCredentialsSync == syncSocksCredentialsFromService) {
         localProxyCredentialsSync = null;
       }
@@ -1184,7 +1209,7 @@ class VpnStateNotifier extends AsyncNotifier<VpnState> {
             )
           : null,
       resolveTargets: resolveTargets,
-    ), debugName: 'generateSessionConfig');
+    ), debugName: 'generateSessionConfig', userInteractive: true);
     if (expectedIntent != null && _intent != expectedIntent) return null;
     final listedSettings = generated.listedSettings;
     final mihomoConfig = generated.mihomoConfig;

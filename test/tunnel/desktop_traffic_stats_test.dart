@@ -127,4 +127,41 @@ void main() {
       stats.stopStatsLoop();
     },
   );
+
+  test(
+    'соседние опросы /debug/vars от телеметрии и Авто делят один HTTP-запрос',
+    () async {
+      var httpRequests = 0;
+      final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      addTearDown(() => server.close(force: true));
+      server.listen((req) async {
+        httpRequests++;
+        expect(req.uri.path, '/debug/vars');
+        req.response
+          ..statusCode = 200
+          ..headers.contentType = ContentType.json
+          ..write(
+            jsonEncode({
+              'stats': {
+                'inbound': {
+                  'socks': {'downlink': 4096, 'uplink': 1024},
+                },
+              },
+            }),
+          );
+        await req.response.close();
+      });
+
+      final stats = _Stats();
+      final concurrent = await Future.wait([
+        stats.queryXrayTraffic(server.port),
+        stats.queryXrayTraffic(server.port),
+      ]);
+      final immediateFollowUp = await stats.queryXrayTraffic(server.port);
+      expect(concurrent, [(down: 4096, up: 1024), (down: 4096, up: 1024)]);
+      expect(immediateFollowUp, (down: 4096, up: 1024));
+      expect(httpRequests, 1);
+      stats.stopStatsLoop();
+    },
+  );
 }

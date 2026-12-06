@@ -3,6 +3,7 @@ import 'dart:math' as math;
 import 'dart:typed_data';
 
 import '../core/app_logger.dart';
+import 'off_ui_isolate.dart';
 
 class GeoDatReader {
   GeoDatReader._();
@@ -12,42 +13,60 @@ class GeoDatReader {
   static const _maxCodeLength = 64;
 
   static Future<List<GeoDatRecord>> records(File file) async {
-    final out = <GeoDatRecord>[];
-    RandomAccessFile? raf;
     try {
-      if (!await file.exists()) return out;
-      raf = await file.open();
-      final length = await raf.length();
-      var pos = 0;
-      while (pos < length) {
-        final window = math.min(_headerWindow, length - pos);
-        await raf.setPosition(pos);
-        final header = await raf.read(window);
-        if (header.length < 2) break;
-        if (header[0] != _entryTag) break;
-
-        final entryLen = readVarint(header, 1);
-        if (entryLen == null || entryLen.value <= 0) break;
-        final bodyStart = pos + 1 + entryLen.size;
-        final nextPos = bodyStart + entryLen.value;
-        if (nextPos <= pos) break; // защита от зацикливания на битом файле
-
-        final code = _readCountryCode(header, 1 + entryLen.size);
-        if (code != null) {
-          out.add(
-            GeoDatRecord(
-              code: code,
-              bodyStart: bodyStart,
-              bodyLength: entryLen.value,
-            ),
-          );
-        }
-        pos = nextPos;
-      }
+      return await OffUiIsolate.run(
+        _recordsAtPathSync,
+        file.path,
+        debugName: 'readGeoDatIndex',
+      );
     } catch (e) {
       AppLogger.instance.warn('Geo file index not read', error: e);
+      return const [];
+    }
+  }
+
+  static List<GeoDatRecord> _recordsAtPathSync(String path) {
+    final file = File(path);
+    if (!file.existsSync()) return const [];
+    final raf = file.openSync();
+    try {
+      return recordsFromOpenSync(raf);
     } finally {
-      await raf?.close();
+      raf.closeSync();
+    }
+  }
+
+  static List<GeoDatRecord> recordsFromOpenSync(RandomAccessFile raf) {
+    final out = <GeoDatRecord>[];
+    final length = raf.lengthSync();
+    final header = Uint8List(_headerWindow);
+    var pos = 0;
+    while (pos < length) {
+      final window = math.min(_headerWindow, length - pos);
+      raf.setPositionSync(pos);
+      final read = raf.readIntoSync(header, 0, window);
+      if (read < 2 || header[0] != _entryTag) break;
+      final view = read == header.length
+          ? header
+          : Uint8List.sublistView(header, 0, read);
+
+      final entryLen = readVarint(view, 1);
+      if (entryLen == null || entryLen.value <= 0) break;
+      final bodyStart = pos + 1 + entryLen.size;
+      final nextPos = bodyStart + entryLen.value;
+      if (nextPos <= pos) break; // защита от зацикливания на битом файле
+
+      final code = _readCountryCode(view, 1 + entryLen.size);
+      if (code != null) {
+        out.add(
+          GeoDatRecord(
+            code: code,
+            bodyStart: bodyStart,
+            bodyLength: entryLen.value,
+          ),
+        );
+      }
+      pos = nextPos;
     }
     return out;
   }
