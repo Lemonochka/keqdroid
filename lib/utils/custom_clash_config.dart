@@ -9,9 +9,11 @@ import 'proxy_link.dart';
 
 // храним JSON: YAML 1.2 его надмножество, и mihomo разбирает тем же парсером; инбаунды автора не берём никогда
 class CustomClashConfig {
-  CustomClashConfig._(this.map);
+  CustomClashConfig._(this.map, {String? primaryOverride})
+    : _primaryOverride = primaryOverride;
 
   final Map<String, dynamic> map;
+  final String? _primaryOverride;
 
   static const _requiredKey = 'proxies';
 
@@ -216,9 +218,12 @@ class CustomClashConfig {
 
   // без обрезки: в списках и группах узел зовут по точному имени, обрезанное годится только правилу
   String? get _primaryName {
+    if (_primaryOverride != null) return _primaryOverride;
     final groups = map['proxy-groups'];
+    final hops = _hopGroups;
+    final matched = _matchTargetName(groups, hops);
+    if (matched != null) return matched;
     if (groups is List) {
-      final hops = _hopGroups;
       for (final group in groups) {
         if (group is! Map) continue;
         final name = group['name']?.toString() ?? '';
@@ -228,6 +233,43 @@ class CustomClashConfig {
     final first = proxies.isEmpty ? null : proxies.first;
     final name = first?['name']?.toString() ?? '';
     return name.trim().isEmpty ? null : name;
+  }
+
+  String? _matchTargetName(Object? groups, Set<String> hops) {
+    for (final rule in _rulesOf(map)) {
+      final comma = rule.indexOf(',');
+      if (comma < 0) continue;
+      if (rule.substring(0, comma).trim().toUpperCase() != 'MATCH') continue;
+      final rest = rule.substring(comma + 1).trim();
+      if (rest.isEmpty) break;
+      final firstPart = rest.split(',').first.trim();
+      for (final candidate in [rest, if (firstPart != rest) firstPart]) {
+        if (candidate.isEmpty ||
+            _builtinTargets.contains(candidate.toUpperCase())) {
+          continue;
+        }
+        if (groups is List) {
+          for (final group in groups) {
+            if (group is! Map) continue;
+            final name = group['name']?.toString() ?? '';
+            if (name.trim().isNotEmpty &&
+                !hops.contains(name) &&
+                (name == candidate || name.trim() == candidate)) {
+              return name;
+            }
+          }
+        }
+        for (final proxy in proxies) {
+          final name = proxy['name']?.toString() ?? '';
+          if (name.trim().isNotEmpty &&
+              (name == candidate || name.trim() == candidate)) {
+            return name;
+          }
+        }
+      }
+      break;
+    }
+    return null;
   }
 
   // группа, до которой доходят только по dialer-proxy, звено цепочки: правило на неё вело бы мимо самого узла
@@ -749,13 +791,16 @@ class CustomClashConfig {
   CustomClashConfig withoutProviderRules() {
     final raw = map['rules'];
     if (raw is! List) return this;
-    return CustomClashConfig._({
-      ...map,
-      'rules': [
-        for (final rule in raw)
-          if (!_isProviderSiteRule(rule.toString())) rule,
-      ],
-    });
+    return CustomClashConfig._(
+      {
+        ...map,
+        'rules': [
+          for (final rule in raw)
+            if (!_isProviderSiteRule(rule.toString())) rule,
+        ],
+      },
+      primaryOverride: _primaryName,
+    );
   }
 
   // на коде, которого нет в geosite.dat, mihomo отказывает всему конфигу (list ru-direct not found);
@@ -809,7 +854,10 @@ class CustomClashConfig {
     if (dns is Map && !index.isEmpty) {
       out['dns'] = _cleanDnsGeo(dns, index, dropped, clean);
     }
-    return (config: CustomClashConfig._(out), dropped: dropped);
+    return (
+      config: CustomClashConfig._(out, primaryOverride: _primaryOverride),
+      dropped: dropped,
+    );
   }
 
   static Map<String, dynamic> _cleanDnsGeo(

@@ -176,7 +176,7 @@ proxy-groups:
   - name: Manual
     type: select
     default-selected: HK
-    proxies: [US, HK]
+    proxies: [AutoHK, ScopedAsia, US, HK]
 rules:
   - MATCH,Manual
 ''';

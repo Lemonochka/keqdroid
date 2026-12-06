@@ -274,6 +274,87 @@ void main() {
       },
     );
 
+    test(
+      'цель правил берётся из MATCH, даже если первой стоит вспомогательная группа',
+      () {
+        const auxFirstYaml = '''
+proxies:
+  - name: "NL"
+    type: trojan
+    server: nl.example
+    port: 443
+    password: password
+  - name: "DE"
+    type: trojan
+    server: de.example
+    port: 443
+    password: password
+proxy-groups:
+  - name: "🇷🇺 Russia"
+    type: select
+    proxies: ["DIRECT", "NL"]
+  - name: "🛑 Ads"
+    type: select
+    proxies: ["REJECT"]
+  - name: "🌍 Proxy"
+    type: select
+    proxies: ["NL", "DE"]
+rules:
+  - DOMAIN-SUFFIX,ru,🇷🇺 Russia
+  - MATCH,🌍 Proxy
+''';
+        final parsed = CustomClashConfig.tryParse(auxFirstYaml)!;
+        expect(parsed.primaryTarget, '🌍 Proxy');
+        expect(parsed.withoutProviderRules().primaryTarget, '🌍 Proxy');
+
+        final session = jsonDecode(
+          MihomoConfigGen.generate(
+            auxFirstYaml,
+            const AppSettings(ignoreProviderRules: true),
+            socksPort: 2080,
+          ),
+        ) as Map<String, dynamic>;
+        expect((session['rules'] as List).last, 'MATCH,🌍 Proxy');
+
+        final ping = jsonDecode(
+          MihomoConfigGen.generatePingConfig(
+            auxFirstYaml,
+            const AppSettings(),
+            socksPort: 28161,
+            httpInbound: true,
+          ),
+        ) as Map<String, dynamic>;
+        expect(ping['rules'], ['MATCH,proxy']);
+        expect(
+          ((ping['proxy-groups'] as List).single as Map)['proxies'],
+          ['proxy-1', 'proxy-2'],
+        );
+
+        final commaYaml = jsonEncode({
+          'proxies': [
+            {'name': 'NL', 'type': 'trojan', 'server': 'nl.example', 'port': 443, 'password': 'pw'},
+          ],
+          'proxy-groups': [
+            {'name': '🇷🇺 Russia', 'type': 'select', 'proxies': ['DIRECT']},
+            {'name': 'YT no ads, no torrent', 'type': 'select', 'proxies': ['NL']},
+          ],
+          'rules': ['MATCH,YT no ads, no torrent'],
+        });
+        expect(CustomClashConfig.tryParse(commaYaml)!.primaryTarget, 'YT no ads, no torrent');
+
+        final matchDirect = jsonEncode({
+          'proxies': [
+            {'name': 'NL', 'type': 'trojan', 'server': 'nl.example', 'port': 443, 'password': 'pw'},
+          ],
+          'proxy-groups': [
+            {'name': '🌍 Proxy', 'type': 'select', 'proxies': ['NL']},
+          ],
+          'rules': ['MATCH,DIRECT'],
+        });
+        expect(CustomClashConfig.tryParse(matchDirect)!.primaryTarget, '🌍 Proxy');
+      },
+    );
+
     test('узлы на якорях получают общий блок, свои поля сильнее', () {
       final clash = CustomClashConfig.tryParse(_anchors)!;
       expect(clash.proxies, hasLength(2));

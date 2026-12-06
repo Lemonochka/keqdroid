@@ -148,6 +148,37 @@ rules:
         [for (final g in template.groups) g.name],
       );
     });
+
+    test('главная группа с запятой в имени находится по MATCH', () {
+      const commaTemplate = '''
+proxies:
+  - name: "DE"
+    type: vless
+    server: 198.51.100.1
+    port: 443
+    uuid: 11111111-2222-3333-4444-555555555555
+  - name: "NL"
+    type: vless
+    server: 198.51.100.2
+    port: 443
+    uuid: 11111111-2222-3333-4444-555555555555
+proxy-groups:
+  - name: "🇷🇺 Russia"
+    type: select
+    proxies: ["DIRECT", "DE"]
+  - name: "Main, Europe"
+    type: select
+    proxies: ["DE", "NL"]
+rules:
+  - MATCH,Main, Europe
+''';
+      final template = ClashTemplate.fromBody(commaTemplate)!;
+      expect(template.mainGroup, 'Main, Europe');
+      expect(
+        [for (final g in template.groups) g.name],
+        ['🇷🇺 Russia'],
+      );
+    });
   });
 
   group('узел сервера', () {

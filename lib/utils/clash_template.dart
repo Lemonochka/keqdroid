@@ -168,7 +168,7 @@ class ClashTemplate {
       return null;
     }
 
-    final matched = _matchTarget(config.map['rules']);
+    final matched = _matchTarget(config.map['rules'], byName.keys.toSet());
     final main = matched != null && byName.containsKey(matched)
         ? matched
         : byName.keys.first;
@@ -234,13 +234,16 @@ class ClashTemplate {
       !(value is List && value.isEmpty) &&
       !const {'', '0', 'false'}.contains(value.toString().toLowerCase());
 
-  static String? _matchTarget(Object? rules) {
+  static String? _matchTarget(Object? rules, Set<String> groupNames) {
     if (rules is! List) return null;
     for (final rule in rules) {
-      final parts = rule.toString().split(',');
-      if (parts.length >= 2 && parts.first.trim().toUpperCase() == 'MATCH') {
-        return parts[1].trim();
-      }
+      final text = rule.toString();
+      final comma = text.indexOf(',');
+      if (comma < 0) continue;
+      if (text.substring(0, comma).trim().toUpperCase() != 'MATCH') continue;
+      final rest = text.substring(comma + 1).trim();
+      if (groupNames.contains(rest)) return rest;
+      return rest.split(',').first.trim();
     }
     return null;
   }
