@@ -1365,10 +1365,11 @@ class ConfigGeneratorV2 {
         ...placedDns.direct,
       ],
       liftedDomains: placedDns.lifted,
-      bootstrapDomains: [
-        if (custom.address.trim().isNotEmpty && !_isIpLiteral(custom.address))
-          'full:${custom.address.trim()}',
-      ],
+      bootstrapDomains: <String>{
+        for (final addr in [custom.address, ...allServerAddresses])
+          if (addr.trim().isNotEmpty && !_isIpLiteral(addr))
+            'full:${addr.trim()}',
+      }.toList(),
       proxiedDoh: settings.finalOutbound == AppSettings.finalOutboundProxy,
     );
     final customSessionHosts =

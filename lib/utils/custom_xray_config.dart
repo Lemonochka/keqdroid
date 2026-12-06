@@ -356,6 +356,12 @@ class CustomXrayConfig {
       }
     }
 
+    final outboundsByTag = <String, Map<String, dynamic>>{
+      for (final o in outbounds)
+        if ((o['tag']?.toString().trim() ?? '').isNotEmpty)
+          o['tag'].toString().trim(): o,
+    };
+
     final routing = json['routing'];
     if (routing is Map) {
       final routingMap = _asStringMap(routing);
@@ -369,9 +375,11 @@ class CustomXrayConfig {
             routingMap,
             balancerTag,
             nonLocalTags,
+            outboundsByTag: outboundsByTag,
+            maxCandidates: maxCandidates,
           );
           if (resolved.isNotEmpty) {
-            return resolved.take(maxCandidates).toList();
+            return resolved;
           }
         }
         final outboundTag = catchAll['outboundTag']?.toString().trim() ?? '';
@@ -388,8 +396,10 @@ class CustomXrayConfig {
   static List<String> _resolveBalancerTags(
     Map<String, dynamic> routing,
     String balancerTag,
-    List<String> nonLocalTags,
-  ) {
+    List<String> nonLocalTags, {
+    Map<String, Map<String, dynamic>> outboundsByTag = const {},
+    int? maxCandidates,
+  }) {
     final balancers = routing['balancers'];
     if (balancers is! List) return const [];
     Map<String, dynamic>? balancer;
@@ -408,11 +418,12 @@ class CustomXrayConfig {
       for (final tag in nonLocalTags)
         if (selectors.any(tag.startsWith)) tag,
     ];
+    Map<String, double>? weights;
     if (matched.length > 1) {
-      final weights = _balancerWeights(balancer, matched);
+      weights = _balancerWeights(balancer, matched);
       final indexed = matched.indexed.toList()
         ..sort((a, b) {
-          final byWeight = weights[a.$2]!.compareTo(weights[b.$2]!);
+          final byWeight = weights![a.$2]!.compareTo(weights[b.$2]!);
           return byWeight != 0 ? byWeight : a.$1.compareTo(b.$1);
         });
       matched
@@ -420,12 +431,143 @@ class CustomXrayConfig {
         ..addAll(indexed.map((e) => e.$2));
     }
     final fallback = balancer['fallbackTag']?.toString().trim() ?? '';
-    if (fallback.isNotEmpty &&
+    final hasExtraFallback =
+        fallback.isNotEmpty &&
         nonLocalTags.contains(fallback) &&
-        !matched.contains(fallback)) {
+        !matched.contains(fallback);
+    if (hasExtraFallback) {
       matched.add(fallback);
     }
-    return matched;
+    if (maxCandidates == null || matched.length <= maxCandidates) {
+      return matched;
+    }
+    return _diversifyBalancerExits(
+      matched,
+      weights: weights,
+      hasExtraFallback: hasExtraFallback,
+      outboundsByTag: outboundsByTag,
+      maxCandidates: maxCandidates,
+    );
+  }
+
+  static List<String> _diversifyBalancerExits(
+    List<String> ordered, {
+    required Map<String, double>? weights,
+    required bool hasExtraFallback,
+    required Map<String, Map<String, dynamic>> outboundsByTag,
+    required int maxCandidates,
+  }) {
+    if (maxCandidates <= 0 || ordered.isEmpty) return const [];
+    final mainLimit = hasExtraFallback ? ordered.length - 1 : ordered.length;
+    final groups = <List<String>>[];
+    for (var i = 0; i < mainLimit; i++) {
+      final tag = ordered[i];
+      final w = weights?[tag] ?? 1.0;
+      if (groups.isEmpty ||
+          (weights != null && (weights[groups.last.first] ?? 1.0) != w)) {
+        groups.add([tag]);
+      } else {
+        groups.last.add(tag);
+      }
+    }
+    if (hasExtraFallback) groups.add([ordered.last]);
+
+    bool hasBypass(String tag) {
+      final o = outboundsByTag[tag];
+      if (o == null) return false;
+      if (_dialerProxyOf(o) != null) return true;
+      final stream = o['streamSettings'];
+      return stream is Map && stream['finalmask'] != null;
+    }
+
+    String signature(String tag) {
+      final o = outboundsByTag[tag];
+      if (o == null) return tag;
+      final ep = _endpointOf(o);
+      if (ep == null || ep.address.isEmpty) return tag;
+      final proto = o['protocol']?.toString().toLowerCase() ?? '';
+      final stream = o['streamSettings'];
+      final net = stream is Map ? (stream['network']?.toString() ?? '') : '';
+      final sec = stream is Map ? (stream['security']?.toString() ?? '') : '';
+      final dialer = _dialerProxyOf(o) ?? '';
+      final hasMask = stream is Map && stream['finalmask'] != null;
+      return '$proto|${ep.address}:${ep.port}|$net|$sec|$dialer|$hasMask';
+    }
+
+    final picked = <String>[];
+    final seenSignatures = <String>{};
+    final seenAddresses = <String>{};
+    final seenHostPorts = <String>{};
+    var pickedHasBypass = false;
+
+    void take(String tag) {
+      picked.add(tag);
+      seenSignatures.add(signature(tag));
+      final ep = outboundsByTag[tag] != null
+          ? _endpointOf(outboundsByTag[tag]!)
+          : null;
+      if (ep != null && ep.address.isNotEmpty) {
+        seenAddresses.add(ep.address);
+        seenHostPorts.add('${ep.address}:${ep.port}');
+      }
+      if (hasBypass(tag)) pickedHasBypass = true;
+    }
+
+    for (var g = 0; g < groups.length && picked.length < maxCandidates; g++) {
+      final group = groups[g];
+      final unique = <String>[];
+      final dupes = <String>[];
+      for (final tag in group) {
+        final sig = signature(tag);
+        if (seenSignatures.add(sig)) {
+          unique.add(tag);
+        } else {
+          dupes.add(tag);
+        }
+      }
+
+      // первый выход в группе минимального веса должен сохранять первое место в выдаче
+      final remaining = [...unique];
+      if (g == 0 && remaining.isNotEmpty) {
+        take(remaining.removeAt(0));
+      }
+
+      while (remaining.isNotEmpty && picked.length < maxCandidates) {
+        if (picked.length == maxCandidates - 1 && !pickedHasBypass) {
+          final bypassIdx = remaining.indexWhere(hasBypass);
+          if (bypassIdx >= 0) {
+            take(remaining.removeAt(bypassIdx));
+            break;
+          }
+        }
+        var nextIdx = remaining.indexWhere((tag) {
+          final ep = outboundsByTag[tag] != null
+              ? _endpointOf(outboundsByTag[tag]!)
+              : null;
+          return ep != null &&
+              ep.address.isNotEmpty &&
+              !seenAddresses.contains(ep.address);
+        });
+        if (nextIdx < 0) {
+          nextIdx = remaining.indexWhere((tag) {
+            final ep = outboundsByTag[tag] != null
+                ? _endpointOf(outboundsByTag[tag]!)
+                : null;
+            return ep != null &&
+                ep.address.isNotEmpty &&
+                !seenHostPorts.contains('${ep.address}:${ep.port}');
+          });
+        }
+        if (nextIdx < 0) nextIdx = 0;
+        take(remaining.removeAt(nextIdx));
+      }
+
+      for (final tag in dupes) {
+        if (picked.length >= maxCandidates) break;
+        take(tag);
+      }
+    }
+    return picked;
   }
 
   static final _weightNumber = RegExp(r'\d+(\.\d+)?');
@@ -913,7 +1055,9 @@ class CustomXrayConfig {
     Set<String> local,
   ) =>
       local.contains(rule['outboundTag']?.toString()) &&
-      (rule['domain'] != null || rule['ip'] != null);
+      (rule['domain'] != null ||
+          rule['domains'] != null ||
+          rule['ip'] != null);
 
   static const _ruleMetaKeys = {
     'type',
@@ -1091,6 +1235,20 @@ class CustomXrayConfig {
         o['tag'] as String,
   };
 
+  final dnsServerTags = <String>{};
+  final rawDns = config['dns'];
+  if (rawDns is Map) {
+    final servers = rawDns['servers'];
+    if (servers is List) {
+      for (final s in servers) {
+        if (s is Map) {
+          final tag = s['tag']?.toString().trim() ?? '';
+          if (tag.isNotEmpty) dnsServerTags.add(tag);
+        }
+      }
+    }
+  }
+
   var dead = 0;
   final tags = <String>[];
   for (final rule in rules) {
@@ -1103,6 +1261,7 @@ class CustomXrayConfig {
     }.where((t) => t.trim().isNotEmpty).toList();
     if (ruleTags.isEmpty) continue;
     if (ruleTags.any(keptTags.contains)) continue;
+    if (ruleTags.every(dnsServerTags.contains)) continue;
     if (dnsOutbounds.contains(rule['outboundTag']?.toString())) continue;
     dead++;
     tags.addAll(ruleTags);

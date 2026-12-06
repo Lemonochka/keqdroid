@@ -852,6 +852,344 @@ void main() {
         ]);
       },
     );
+
+    test(
+      'bootstrap DNS боевой сессии знает все доменные узлы готового JSON без дублей и не меняет authorDns',
+      () {
+        final multiHostJson = jsonEncode({
+          'dns': {
+            'servers': ['1.1.1.1'],
+          },
+          'routing': {
+            'balancers': [
+              {
+                'tag': 'Auto_Balancer',
+                'selector': ['proxy'],
+              },
+            ],
+            'rules': [
+              {
+                'type': 'field',
+                'network': 'tcp,udp',
+                'balancerTag': 'Auto_Balancer',
+              },
+            ],
+          },
+          'outbounds': [
+            {
+              'tag': 'proxy',
+              'protocol': 'vless',
+              'settings': {
+                'vnext': [
+                  {
+                    'address': 'a.example.net',
+                    'port': 443,
+                    'users': [
+                      {
+                        'id': '00000000-0000-4000-8000-000000000001',
+                        'encryption': 'none',
+                      },
+                    ],
+                  },
+                ],
+              },
+              'streamSettings': {'network': 'tcp', 'security': 'tls'},
+            },
+            {
+              'tag': 'proxy-2',
+              'protocol': 'vless',
+              'settings': {
+                'vnext': [
+                  {
+                    'address': 'b.example.net',
+                    'port': 443,
+                    'users': [
+                      {
+                        'id': '00000000-0000-4000-8000-000000000001',
+                        'encryption': 'none',
+                      },
+                    ],
+                  },
+                ],
+              },
+              'streamSettings': {'network': 'tcp', 'security': 'tls'},
+            },
+            {
+              'tag': 'proxy-3',
+              'protocol': 'vless',
+              'settings': {
+                'vnext': [
+                  {
+                    'address': 'c.example.net',
+                    'port': 443,
+                    'users': [
+                      {
+                        'id': '00000000-0000-4000-8000-000000000001',
+                        'encryption': 'none',
+                      },
+                    ],
+                  },
+                ],
+              },
+              'streamSettings': {'network': 'tcp', 'security': 'tls'},
+            },
+            {
+              'tag': 'proxy-4',
+              'protocol': 'vless',
+              'settings': {
+                'vnext': [
+                  {
+                    'address': 'a.example.net',
+                    'port': 8443,
+                    'users': [
+                      {
+                        'id': '00000000-0000-4000-8000-000000000001',
+                        'encryption': 'none',
+                      },
+                    ],
+                  },
+                ],
+              },
+              'streamSettings': {'network': 'tcp', 'security': 'tls'},
+            },
+          ],
+        });
+
+        final withOwnDns = _decode(
+          ConfigGeneratorV2.generateConfig(
+            multiHostJson,
+            settings.copyWith(ignoreProviderDns: true),
+            resolvedServerIp: '203.0.113.10',
+          ),
+        );
+        final ownBootstrap = ((withOwnDns['dns'] as Map)['servers'] as List)
+            .whereType<Map<Object?, Object?>>()
+            .where(
+              (s) =>
+                  s['skipFallback'] == true &&
+                  (s['domains'] as List?)?.contains('full:a.example.net') ==
+                      true,
+            )
+            .toList();
+        expect(ownBootstrap, isNotEmpty);
+        for (final s in ownBootstrap) {
+          expect(s['domains'], [
+            'full:a.example.net',
+            'full:b.example.net',
+            'full:c.example.net',
+          ]);
+        }
+
+        final noDnsJson = jsonEncode(
+          Map<String, dynamic>.from(jsonDecode(multiHostJson) as Map)
+            ..remove('dns'),
+        );
+        final withoutAuthorDns = _decode(
+          ConfigGeneratorV2.generateConfig(
+            noDnsJson,
+            settings,
+            resolvedServerIp: '203.0.113.10',
+          ),
+        );
+        final fallbackBootstrap =
+            ((withoutAuthorDns['dns'] as Map)['servers'] as List)
+                .whereType<Map<Object?, Object?>>()
+                .where((s) => s['skipFallback'] == true)
+                .toList();
+        expect(
+          fallbackBootstrap.any(
+            (s) =>
+                (s['domains'] as List?)?.length == 3 &&
+                (s['domains'] as List).contains('full:c.example.net'),
+          ),
+          isTrue,
+        );
+
+        final keepingAuthorDns = _decode(
+          ConfigGeneratorV2.generateConfig(
+            multiHostJson,
+            settings,
+            resolvedServerIp: '203.0.113.10',
+          ),
+        );
+        final authorServers = (keepingAuthorDns['dns'] as Map)['servers'] as List;
+        expect(authorServers.first, 'tcp://1.1.1.1:53');
+        expect(
+          authorServers.whereType<Map<Object?, Object?>>().where(
+            (s) => s['domains'] != null,
+          ),
+          isEmpty,
+        );
+      },
+    );
+
+    test(
+      'большой балансировщик отбирает разные хосты и узел с finalmask без нарушения весов costs',
+      () {
+        Map<String, dynamic> node(
+          String tag,
+          String address,
+          int port, {
+          Map<String, dynamic>? finalmask,
+        }) => {
+          'tag': tag,
+          'protocol': 'vless',
+          'settings': {
+            'vnext': [
+              {
+                'address': address,
+                'port': port,
+                'users': [
+                  {
+                    'id': '00000000-0000-4000-8000-000000000001',
+                    'encryption': 'none',
+                  },
+                ],
+              },
+            ],
+          },
+          'streamSettings': {
+            'network': 'tcp',
+            'security': 'reality',
+            'finalmask': ?finalmask,
+          },
+        };
+
+        const mask = {
+          'tcp': [
+            {
+              'type': 'fragment',
+              'settings': {
+                'lengths': ['10-20'],
+                'packets': 'tlshello',
+              },
+            },
+          ],
+        };
+
+        final bigBalancerJson = jsonEncode({
+          'routing': {
+            'balancers': [
+              {
+                'tag': 'Auto_Balancer',
+                'selector': ['proxy'],
+                'strategy': {'type': 'leastLoad'},
+                'fallbackTag': 'direct',
+              },
+            ],
+            'rules': [
+              {
+                'type': 'field',
+                'network': 'tcp,udp',
+                'balancerTag': 'Auto_Balancer',
+              },
+            ],
+          },
+          'outbounds': [
+            node('proxy', 'h1.example', 443),
+            node('proxy-2', 'h2.example', 443),
+            node('proxy-3', 'h2.example', 443),
+            node('proxy-4', 'h3.example', 20001),
+            node('proxy-5', 'h3.example', 20002),
+            node('proxy-6', 'h3.example', 20003),
+            node('proxy-7', 'h3.example', 20004),
+            node('proxy-8', 'h4.example', 20001),
+            node('proxy-9', 'h5.example', 443),
+            node('proxy-10', 'h3.example', 20083, finalmask: mask),
+            {'tag': 'direct', 'protocol': 'freedom'},
+          ],
+        });
+
+        final tags = CustomXrayConfig.tryParse(bigBalancerJson)!.pingExitTags();
+        expect(tags, hasLength(6));
+        expect(tags.first, 'proxy');
+        expect(tags, isNot(contains('proxy-3')));
+        expect(tags, containsAll(['proxy-8', 'proxy-9', 'proxy-10']));
+
+        final penalizedJson = jsonEncode({
+          'routing': {
+            'balancers': [
+              {
+                'tag': 'Auto_Balancer',
+                'selector': ['proxy'],
+                'strategy': {
+                  'type': 'leastLoad',
+                  'settings': {
+                    'costs': [
+                      {'match': 'h4-heavy', 'value': 1000, 'regexp': false},
+                    ],
+                  },
+                },
+              },
+            ],
+            'rules': [
+              {
+                'type': 'field',
+                'network': 'tcp,udp',
+                'balancerTag': 'Auto_Balancer',
+              },
+            ],
+          },
+          'outbounds': [
+            node('proxy-h4-heavy', 'h4.example', 443),
+            node('proxy-1', 'h1.example', 443),
+            node('proxy-2', 'h2.example', 443),
+            node('proxy-3', 'h2.example', 8443),
+            node('proxy-4', 'h3.example', 443),
+            node('proxy-5', 'h3.example', 8443),
+            node('proxy-6', 'h5.example', 443),
+            node('proxy-7', 'h6.example', 443),
+          ],
+        });
+        final penalizedTags = CustomXrayConfig.tryParse(
+          penalizedJson,
+        )!.pingExitTags();
+        expect(penalizedTags, hasLength(6));
+        expect(penalizedTags, isNot(contains('proxy-h4-heavy')));
+      },
+    );
+
+    test(
+      'previewDeadInboundRules не считает мёртвым правило по тегу DNS-сервера',
+      () {
+        final withDnsTag = CustomXrayConfig.tryParse(
+          jsonEncode({
+            'dns': {
+              'servers': [
+                {
+                  'tag': 'yandex-dns',
+                  'address': 'https://common.dot.dns.yandex.net/dns-query',
+                },
+              ],
+            },
+            'routing': {
+              'rules': [
+                {
+                  'type': 'field',
+                  'inboundTag': ['yandex-dns'],
+                  'outboundTag': 'direct',
+                },
+                {
+                  'type': 'field',
+                  'inboundTag': ['socks'],
+                  'outboundTag': 'proxy',
+                },
+              ],
+            },
+            'outbounds': [
+              {'tag': 'proxy', 'protocol': 'vless'},
+              {'tag': 'direct', 'protocol': 'freedom'},
+            ],
+          }),
+        )!;
+        final dead = previewDeadInboundRules(
+          withDnsTag.json,
+          ConfigGeneratorV2.appInboundTags,
+        );
+        expect(dead.rules, 1);
+        expect(dead.tags, ['socks']);
+      },
+    );
   });
 
   group('чужой конфиг не получает доступа к устройству', () {

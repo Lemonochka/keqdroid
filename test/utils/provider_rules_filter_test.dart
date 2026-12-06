@@ -55,8 +55,21 @@ void main() {
             'ip': ['::/0'],
             'outboundTag': 'block',
           },
+          {
+            'domains': ['geosite:category-ru'],
+            'outboundTag': 'direct',
+          },
         ]),
         isEmpty,
+      );
+      expect(
+        config([
+          {
+            'domains': ['geosite:category-ru'],
+            'outboundTag': 'direct',
+          },
+        ]).hasProviderRules,
+        isTrue,
       );
     });
 
