@@ -224,6 +224,114 @@ void main() {
       ]);
       expect(rules.finalOutbound, AppSettings.finalOutboundDirect);
     });
+
+    test('правило с полностью отсеянными записями пропускается, а не становится catch-all', () {
+      final routing = {
+        'rules': [
+          {
+            'type': 'field',
+            'domain': ['ext:ru-bundle.dat:ru', 'https://example.com/list.txt'],
+            'outboundTag': 'direct',
+          },
+          {
+            'type': 'field',
+            'domain': ['youtube.com'],
+            'outboundTag': 'proxy',
+          },
+        ],
+      };
+      final rules = _rules(
+        parseProviderRouting(base64.encode(utf8.encode(jsonEncode(routing)))),
+      );
+      expect(rules.finalOutbound, AppSettings.finalOutboundProxy);
+      expect(rules.routes.map((r) => (r.target, r.sites)), [
+        (RouteTarget.vpn, 'youtube.com'),
+      ]);
+    });
+
+    test('правило только на ::/0 пропускается, а 0.0.0.0/0 задаёт остальное', () {
+      final onlyIpv6Block = {
+        'rules': [
+          {
+            'type': 'field',
+            'ip': ['::/0'],
+            'outboundTag': 'block',
+          },
+          {
+            'type': 'field',
+            'domain': ['youtube.com'],
+            'outboundTag': 'proxy',
+          },
+        ],
+      };
+      final parsedV6 = _rules(
+        parseProviderRouting(
+          base64.encode(utf8.encode(jsonEncode(onlyIpv6Block))),
+        ),
+      );
+      expect(parsedV6.finalOutbound, AppSettings.finalOutboundProxy);
+      expect(parsedV6.routes.map((r) => (r.target, r.sites)), [
+        (RouteTarget.vpn, 'youtube.com'),
+      ]);
+
+      final catchAllIp = {
+        'rules': [
+          {
+            'type': 'field',
+            'ip': ['::/0'],
+            'outboundTag': 'block',
+          },
+          {
+            'type': 'field',
+            'ip': ['0.0.0.0/0', '::/0'],
+            'outboundTag': 'direct',
+          },
+          {
+            'type': 'field',
+            'domain': ['after.example'],
+            'outboundTag': 'proxy',
+          },
+        ],
+      };
+      final parsedCatchAll = _rules(
+        parseProviderRouting(
+          base64.encode(utf8.encode(jsonEncode(catchAllIp))),
+        ),
+      );
+      expect(parsedCatchAll.finalOutbound, AppSettings.finalOutboundDirect);
+      expect(parsedCatchAll.routes, isEmpty);
+    });
+
+    test('принимает domains, строковые значения и регистр outboundTag', () {
+      final routing = {
+        'rules': [
+          {
+            'type': 'field',
+            'domains': 'a.example, b.example',
+            'ip': '1.1.1.1',
+            'outboundTag': 'DIRECT',
+          },
+          {
+            'type': 'field',
+            'domain': ['c.example'],
+            'outboundTag': 'BLOCK',
+          },
+          {
+            'type': 'field',
+            'domain': ['d.example'],
+            'outboundTag': 'PROXY',
+          },
+        ],
+      };
+      final rules = _rules(
+        parseProviderRouting(base64.encode(utf8.encode(jsonEncode(routing)))),
+      );
+      expect(rules.routes.map((r) => (r.target, r.sites)), [
+        (RouteTarget.direct, 'a.example\nb.example\n1.1.1.1'),
+        (RouteTarget.block, 'c.example'),
+        (RouteTarget.vpn, 'd.example'),
+      ]);
+    });
   });
 
   group('где профиль приходит', () {

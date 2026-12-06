@@ -147,6 +147,7 @@ ProviderRouting? _fromObject(Map<String, dynamic> json) {
 const _xrayRuleKeys = {
   'type',
   'domain',
+  'domains',
   'ip',
   'outboundTag',
   'network',
@@ -157,6 +158,22 @@ const _xrayRuleKeys = {
   'ruleTag',
 };
 
+List<String> _xrayStringList(Object? raw) {
+  if (raw is List) {
+    return [
+      for (final e in raw)
+        if (e is String && e.trim().isNotEmpty) e.trim(),
+    ];
+  }
+  if (raw is String) {
+    return [
+      for (final part in raw.split(','))
+        if (part.trim().isNotEmpty) part.trim(),
+    ];
+  }
+  return const [];
+}
+
 ProviderRouting _fromXrayRouting(Map<String, dynamic> json) {
   final routes = <TrafficRoute>[];
   var finalOutbound = AppSettings.finalOutboundProxy;
@@ -166,7 +183,8 @@ ProviderRouting _fromXrayRouting(Map<String, dynamic> json) {
     if (rule is! Map<String, dynamic>) continue;
     if (rule['enabled'] == false) continue;
     if (!rule.keys.every(_xrayRuleKeys.contains)) continue;
-    final target = switch (rule['outboundTag']) {
+    final tag = '${rule['outboundTag'] ?? ''}'.trim().toLowerCase();
+    final target = switch (tag) {
       'direct' => RouteTarget.direct,
       'proxy' => RouteTarget.vpn,
       'block' => RouteTarget.block,
@@ -175,12 +193,20 @@ ProviderRouting _fromXrayRouting(Map<String, dynamic> json) {
     if (target == null) continue;
     final network = '${rule['network'] ?? 'tcp,udp'}'.toLowerCase();
     if (!network.contains('tcp') || !network.contains('udp')) continue;
-    final entries = [
-      for (final key in const ['domain', 'ip'])
-        for (final e in (rule[key] is List ? rule[key] as List : const []))
-          if (e is String) ?_entry(e),
+    final rawDomains = [
+      ..._xrayStringList(rule['domain']),
+      ..._xrayStringList(rule['domains']),
     ];
-    if (entries.isEmpty) {
+    final rawIps = _xrayStringList(rule['ip']);
+    final isIpCatchAll =
+        rawDomains.isEmpty && rawIps.contains('0.0.0.0/0');
+    if (rawDomains.isEmpty &&
+        rawIps.isNotEmpty &&
+        rawIps.every((e) => e == '::/0')) {
+      continue;
+    }
+    final hadRawConditions = rawDomains.isNotEmpty || rawIps.isNotEmpty;
+    if (!hadRawConditions || isIpCatchAll) {
       // правило на весь трафик: всё, что ниже, xray уже не увидит
       finalOutbound = switch (target) {
         RouteTarget.direct => AppSettings.finalOutboundDirect,
@@ -189,6 +215,11 @@ ProviderRouting _fromXrayRouting(Map<String, dynamic> json) {
       };
       break;
     }
+    final entries = [
+      for (final e in [...rawDomains, ...rawIps])
+        if (e != '0.0.0.0/0' && e != '::/0') ?_entry(e),
+    ];
+    if (entries.isEmpty) continue;
     routes.add(
       TrafficRoute(
         id: 'provider-$i',
