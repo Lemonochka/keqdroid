@@ -122,7 +122,12 @@ ProviderRouting? _fromObject(Map<String, dynamic> json) {
   ];
   TrafficRoute? route(String id, RouteTarget target, String sites, String ip) {
     final entries = [
-      for (final e in [...list(sites), ...list(ip)]) ?_entry(e),
+      for (final e in list(sites)) ?_entry(e),
+      for (final e in list(ip))
+        if (e.trim() != '0.0.0.0/0' &&
+            e.trim() != '::/0' &&
+            e.trim() != '::0/0')
+          ?_entry(e),
     ];
     if (entries.isEmpty) return null;
     return TrafficRoute(id: id, sites: entries.join('\n'), target: target);
@@ -151,6 +156,8 @@ const _xrayRuleKeys = {
   'ip',
   'outboundTag',
   'network',
+  'port',
+  'domainMatcher',
   'enabled',
   'id',
   '__name__',
@@ -174,15 +181,20 @@ List<String> _xrayStringList(Object? raw) {
   return const [];
 }
 
-ProviderRouting _fromXrayRouting(Map<String, dynamic> json) {
+ProviderRouting? _fromXrayRouting(Map<String, dynamic> json) {
   final routes = <TrafficRoute>[];
   var finalOutbound = AppSettings.finalOutboundProxy;
+  var matchedCatchAll = false;
   final rules = json['rules'] as List;
   for (var i = 0; i < rules.length; i++) {
     final rule = rules[i];
     if (rule is! Map<String, dynamic>) continue;
     if (rule['enabled'] == false) continue;
-    if (!rule.keys.every(_xrayRuleKeys.contains)) continue;
+    if (!rule.entries.every(
+      (e) => e.value == null || _xrayRuleKeys.contains(e.key),
+    )) {
+      continue;
+    }
     final tag = '${rule['outboundTag'] ?? ''}'.trim().toLowerCase();
     final target = switch (tag) {
       'direct' => RouteTarget.direct,
@@ -191,23 +203,44 @@ ProviderRouting _fromXrayRouting(Map<String, dynamic> json) {
       _ => null,
     };
     if (target == null) continue;
-    final network = '${rule['network'] ?? 'tcp,udp'}'.toLowerCase();
-    if (!network.contains('tcp') || !network.contains('udp')) continue;
+    final rawPort = rule['port'];
+    if (rawPort != null) {
+      final port = rawPort.toString().replaceAll(' ', '');
+      if (port.isNotEmpty && port != '0-65535' && port != '1-65535') continue;
+    }
+    final rawNetwork = rule['network'];
+    if (rawNetwork != null) {
+      final nets = {for (final n in _xrayStringList(rawNetwork)) n.toLowerCase()};
+      if (nets.isNotEmpty && (!nets.contains('tcp') || !nets.contains('udp'))) {
+        continue;
+      }
+    }
+    final hasDomainKey = rule['domain'] != null || rule['domains'] != null;
+    final hasIpKey = rule['ip'] != null;
     final rawDomains = [
       ..._xrayStringList(rule['domain']),
       ..._xrayStringList(rule['domains']),
     ];
     final rawIps = _xrayStringList(rule['ip']);
-    final isIpCatchAll =
-        rawDomains.isEmpty && rawIps.contains('0.0.0.0/0');
-    if (rawDomains.isEmpty &&
-        rawIps.isNotEmpty &&
-        rawIps.every((e) => e == '::/0')) {
+    if ((hasDomainKey && rawDomains.isEmpty) || (hasIpKey && rawIps.isEmpty)) {
       continue;
     }
-    final hadRawConditions = rawDomains.isNotEmpty || rawIps.isNotEmpty;
-    if (!hadRawConditions || isIpCatchAll) {
+    if (!hasDomainKey &&
+        rawIps.isNotEmpty &&
+        rawIps.every((e) => e == '::/0' || e == '::0/0')) {
+      continue;
+    }
+    final rawIpSet = rawIps.toSet();
+    final isIpCatchAll =
+        !hasDomainKey &&
+        (rawIpSet.contains('0.0.0.0/0') ||
+            (rawIpSet.contains('0.0.0.0/1') &&
+                rawIpSet.contains('128.0.0.0/1')));
+    final hasCatchAllField =
+        rule['network'] != null || rule['port'] != null;
+    if ((!hasDomainKey && !hasIpKey && hasCatchAllField) || isIpCatchAll) {
       // правило на весь трафик: всё, что ниже, xray уже не увидит
+      matchedCatchAll = true;
       finalOutbound = switch (target) {
         RouteTarget.direct => AppSettings.finalOutboundDirect,
         RouteTarget.block => AppSettings.finalOutboundBlock,
@@ -215,10 +248,18 @@ ProviderRouting _fromXrayRouting(Map<String, dynamic> json) {
       };
       break;
     }
-    final entries = [
-      for (final e in [...rawDomains, ...rawIps])
-        if (e != '0.0.0.0/0' && e != '::/0') ?_entry(e),
+    if (!hasDomainKey && !hasIpKey) continue;
+    final cleanedDomains = [for (final e in rawDomains) ?_entry(e)];
+    final cleanedIps = [
+      for (final e in rawIps)
+        if (e != '0.0.0.0/0' && e != '::/0' && e != '::0/0') ?_entry(e),
     ];
+    // в xray домен и ip в одном правиле связаны через И, терять часть нельзя
+    if ((hasDomainKey && cleanedDomains.isEmpty) ||
+        (hasIpKey && cleanedIps.isEmpty)) {
+      continue;
+    }
+    final entries = [...cleanedDomains, ...cleanedIps];
     if (entries.isEmpty) continue;
     routes.add(
       TrafficRoute(
@@ -228,6 +269,7 @@ ProviderRouting _fromXrayRouting(Map<String, dynamic> json) {
       ),
     );
   }
+  if (routes.isEmpty && !matchedCatchAll) return null;
   return ProviderRoutingRules(
     name: _name(json['name']),
     finalOutbound: finalOutbound,
@@ -239,7 +281,7 @@ ProviderRouting _fromXrayRouting(Map<String, dynamic> json) {
 // списки качались бы через туннель по воле провайдера
 String? _entry(String raw) {
   final v = raw.trim();
-  if (v.isEmpty) return null;
+  if (v.isEmpty || v.startsWith('!')) return null;
   final lower = v.toLowerCase();
   if (lower.startsWith('keyword:')) {
     final word = v.substring('keyword:'.length).trim();
@@ -248,6 +290,7 @@ String? _entry(String raw) {
   if (lower.startsWith('ext:') ||
       lower.startsWith('ext-domain:') ||
       lower.startsWith('ext-ip:') ||
+      lower.startsWith('ext-site:') ||
       lower.startsWith('dotless:') ||
       lower.startsWith('http://') ||
       lower.startsWith('https://')) {
@@ -262,7 +305,10 @@ String? _name(Object? raw) {
 }
 
 bool _isFalse(Object? raw) =>
-    raw == false || (raw is String && raw.trim().toLowerCase() == 'false');
+    raw == false ||
+    raw == 0 ||
+    (raw is String &&
+        (raw.trim().toLowerCase() == 'false' || raw.trim() == '0'));
 
 Map<String, dynamic>? _decodeObject(String payload) {
   var text = payload.trim();

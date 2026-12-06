@@ -556,5 +556,72 @@ rules:
         expect((config['rules'] as List).last, 'MATCH,Основной');
       },
     );
+
+    test(
+      'сплит-группа Остальное в MATCH не перехватывает mainGroup и не сбивает правило прямой отдачи',
+      () {
+        const splitTemplate = '''
+proxies:
+  - {name: FI, type: vless, server: 198.51.100.1, port: 443, uuid: 00000000-0000-4000-8000-000000000001}
+  - {name: DE, type: vless, server: 198.51.100.2, port: 443, uuid: 00000000-0000-4000-8000-000000000002}
+proxy-groups:
+  - name: "🚀 Proxy"
+    type: select
+    proxies: [FI, DE]
+  - name: "YouTube"
+    type: select
+    proxies: ["🚀 Proxy", FI, DE]
+  - name: "Остальное, РФ"
+    type: select
+    proxies: [DIRECT, "🚀 Proxy"]
+rules:
+  - DOMAIN-SUFFIX,youtube.com,YouTube
+  - MATCH,Остальное, РФ
+''';
+        final template = ClashTemplate.fromBody(splitTemplate)!;
+        expect(template.mainGroup, '🚀 Proxy');
+        expect(template.isRuleTarget('Остальное, РФ'), isTrue);
+        final session = jsonDecode(
+          template.sessionConfig(node: 'DE'),
+        ) as Map<String, dynamic>;
+        expect(_group(session, '🚀 Proxy')['proxies'].first, 'DE');
+        expect(_group(session, 'Остальное, РФ')['proxies'], [
+          'DIRECT',
+          '🚀 Proxy',
+        ]);
+      },
+    );
+
+    test(
+      'MATCH на конкретный узел при выборе другого узла перенаправляется на mainGroup',
+      () {
+        const nodeMatchTemplate = '''
+proxies:
+  - {name: FI, type: vless, server: 198.51.100.1, port: 443, uuid: 00000000-0000-4000-8000-000000000001}
+  - {name: DE, type: vless, server: 198.51.100.2, port: 443, uuid: 00000000-0000-4000-8000-000000000002}
+proxy-groups:
+  - name: "Основной"
+    type: select
+    proxies: [DE, FI]
+  - name: "Streaming"
+    type: select
+    proxies: [FI, DE]
+rules:
+  - DOMAIN-SUFFIX,example.org,Streaming
+  - MATCH,DE
+''';
+        final template = ClashTemplate.fromBody(nodeMatchTemplate)!;
+        final sessionJson = template.sessionConfig(node: 'FI');
+        expect(CustomClashConfig.tryParse(sessionJson)!.primaryTarget, 'Основной');
+        final generated = jsonDecode(
+          MihomoConfigGen.generate(
+            sessionJson,
+            const AppSettings(),
+            socksPort: 2080,
+          ),
+        ) as Map<String, dynamic>;
+        expect((generated['rules'] as List).last, 'MATCH,Основной');
+      },
+    );
   });
 }

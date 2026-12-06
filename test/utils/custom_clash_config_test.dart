@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:keqdroid/models/app_settings.dart';
@@ -352,6 +353,55 @@ rules:
           'rules': ['MATCH,DIRECT'],
         });
         expect(CustomClashConfig.tryParse(matchDirect)!.primaryTarget, '🌍 Proxy');
+
+        // сплит-группа «Остальной трафик» со стартовым DIRECT не становится primaryTarget
+        final splitFinal = jsonEncode({
+          'proxies': [
+            {'name': 'NL', 'type': 'trojan', 'server': 'nl.example', 'port': 443, 'password': 'pw'},
+          ],
+          'proxy-groups': [
+            {'name': '🌍 VPN', 'type': 'select', 'proxies': ['NL']},
+            {'name': '🌐 Остальной трафик', 'type': 'select', 'proxies': ['DIRECT', '🌍 VPN']},
+          ],
+          'rules': ['GEOSITE,youtube,🌍 VPN', 'MATCH,🌐 Остальной трафик'],
+        });
+        expect(CustomClashConfig.tryParse(splitFinal)!.primaryTarget, '🌍 VPN');
+        final splitIgnored = jsonDecode(
+          MihomoConfigGen.generate(
+            splitFinal,
+            const AppSettings(ignoreProviderRules: true),
+            socksPort: 2080,
+          ),
+        ) as Map<String, dynamic>;
+        expect((splitIgnored['rules'] as List).last, 'MATCH,🌍 VPN');
+
+        // именованный direct-адаптер из conf.ru.md в proxies не становится primaryTarget
+        final namedDirect = jsonEncode({
+          'proxies': [
+            {'name': 'Прямое соединение', 'type': 'direct'},
+            {'name': 'NL', 'type': 'trojan', 'server': 'nl.example', 'port': 443, 'password': 'pw'},
+          ],
+          'proxy-groups': [
+            {'name': '🌍 VPN', 'type': 'select', 'proxies': ['NL']},
+          ],
+          'rules': ['MATCH,Прямое соединение'],
+        });
+        expect(CustomClashConfig.tryParse(namedDirect)!.primaryTarget, '🌍 VPN');
+
+        // группа с запятой и пробелами на краю не теряется в _hopGroups
+        final commaHop = CustomClashConfig.tryParse(
+          jsonEncode({
+            'proxies': [
+              {'name': 'DE', 'type': 'trojan', 'server': 'de.example', 'port': 443, 'password': 'pw', 'dialer-proxy': ' Auto, Fast '},
+              {'name': 'NL', 'type': 'trojan', 'server': 'nl.example', 'port': 443, 'password': 'pw'},
+            ],
+            'proxy-groups': [
+              {'name': ' Auto, Fast ', 'type': 'url-test', 'proxies': ['NL']},
+            ],
+            'rules': ['MATCH,Auto, Fast'],
+          }),
+        )!;
+        expect(commaHop.primaryTarget, 'Auto, Fast');
       },
     );
 
@@ -866,7 +916,7 @@ rules:
 
     test(
       'собирается одиночным конфигом и уводит заглушку 127.0.0.1 в empty-fallback',
-      () {
+      () async {
         final raw = MihomoConfigGen.generatePingConfig(
           includeAllYaml,
           const AppSettings(),
@@ -883,6 +933,38 @@ rules:
         final auto = groups.firstWhere((g) => g['name'] == '♻️ Auto');
         expect(auto.containsKey('proxies'), isFalse);
         expect(auto['empty-fallback'], '⛔ нет серверов');
+
+        final mihomoBin = Platform.isWindows
+            ? File('assets/bin/windows/mihomo.exe')
+            : (Platform.isLinux ? File('assets/bin/linux/mihomo') : null);
+        if (mihomoBin != null && mihomoBin.existsSync()) {
+          final splitYaml = '''
+proxies:
+  - {name: "NL", type: trojan, server: nl.example, port: 443, password: pw}
+proxy-groups:
+  - {name: "🌍 VPN", type: select, proxies: ["NL"]}
+  - {name: "🌐 Остальное", type: select, proxies: ["DIRECT", "🌍 VPN"]}
+rules:
+  - DOMAIN-SUFFIX,example.org,🌍 VPN
+  - MATCH,🌐 Остальное
+''';
+          final generated = MihomoConfigGen.generate(
+            splitYaml,
+            const AppSettings(ignoreProviderRules: true),
+            socksPort: 2080,
+          );
+          final dir = await Directory.systemTemp.createTemp('keq_clash_check_');
+          try {
+            final f = File('${dir.path}/m.yaml')..writeAsStringSync(generated);
+            final res = await Process.run(
+              mihomoBin.path,
+              ['-d', dir.path, '-f', f.path, '-t'],
+            );
+            expect(res.exitCode, 0, reason: '${res.stdout}\n${res.stderr}');
+          } finally {
+            await dir.delete(recursive: true);
+          }
+        }
       },
     );
   });

@@ -168,10 +168,65 @@ class ClashTemplate {
       return null;
     }
 
-    final matched = _matchTarget(config.map['rules'], byName.keys.toSet());
-    final main = matched != null && byName.containsKey(matched)
-        ? matched
-        : byName.keys.first;
+    bool isValidMainGroup(String name, [Set<String>? seen]) {
+      final g = byName[name];
+      if (g == null) return false;
+      final visited = seen ?? <String>{};
+      if (!visited.add(name)) return false;
+      bool isNonProxyMember(String m) {
+        final trimmed = m.trim();
+        if (trimmed.isEmpty) return true;
+        if (_builtins.contains(trimmed.toUpperCase())) return true;
+        final t = (typeByName[m] ?? typeByName[trimmed] ?? '').toLowerCase();
+        if (const {
+          'direct',
+          'reject',
+          'reject-drop',
+          'rejectdrop',
+          'dns',
+          'compatible',
+          'pass',
+          'passrule',
+          'rematch',
+        }.contains(t)) {
+          return true;
+        }
+        if (byName.containsKey(m)) return !isValidMainGroup(m, {...visited});
+        return false;
+      }
+
+      final members = _members(g, allProxies, typeByName);
+      final gType = g['type']?.toString().trim().toLowerCase() ?? '';
+      if (gType == 'select') {
+        final def = g['default-selected']?.toString();
+        final initial =
+            def != null && def.isNotEmpty && members.contains(def)
+            ? def
+            : members.firstOrNull;
+        if (initial != null && isNonProxyMember(initial)) return false;
+      }
+      final gFromProviders =
+          _isSet(g['use']) ||
+          _isSet(g['include-all']) ||
+          _isSet(g['include-all-providers']);
+      if (!gFromProviders &&
+          (members.isEmpty || members.every(isNonProxyMember))) {
+        return false;
+      }
+      return true;
+    }
+
+    final matched = _matchTarget(config.map['rules'], byName.keys);
+    String main;
+    if (matched != null &&
+        byName.containsKey(matched) &&
+        isValidMainGroup(matched)) {
+      main = matched;
+    } else {
+      main =
+          byName.keys.where((k) => isValidMainGroup(k)).firstOrNull ??
+          byName.keys.first;
+    }
 
     final groups = <ClashTemplateGroup>[];
     for (final MapEntry(key: name, value: g) in byName.entries) {
@@ -234,7 +289,7 @@ class ClashTemplate {
       !(value is List && value.isEmpty) &&
       !const {'', '0', 'false'}.contains(value.toString().toLowerCase());
 
-  static String? _matchTarget(Object? rules, Set<String> groupNames) {
+  static String? _matchTarget(Object? rules, Iterable<String> groupNames) {
     if (rules is! List) return null;
     for (final rule in rules) {
       final text = rule.toString();
@@ -242,8 +297,17 @@ class ClashTemplate {
       if (comma < 0) continue;
       if (text.substring(0, comma).trim().toUpperCase() != 'MATCH') continue;
       final rest = text.substring(comma + 1).trim();
-      if (groupNames.contains(rest)) return rest;
-      return rest.split(',').first.trim();
+      if (rest.isEmpty) continue;
+      final firstPart = rest.split(',').first.trim();
+      final upper = firstPart.toUpperCase();
+      if (upper == 'PASS' || upper == 'PASS-RULE') continue;
+      for (final g in groupNames) {
+        if (g == rest || g.trim() == rest) return g;
+      }
+      for (final g in groupNames) {
+        if (g == firstPart || g.trim() == firstPart) return g;
+      }
+      return firstPart;
     }
     return null;
   }
@@ -336,6 +400,13 @@ class ClashTemplate {
 
   bool isRuleTarget(String group) {
     final subRules = config.map['sub-rules'];
+    final rawGroups = config.map['proxy-groups'];
+    final knownGroups = <String>{
+      if (rawGroups is List)
+        for (final g in rawGroups)
+          if (g is Map && (g['name']?.toString() ?? '').isNotEmpty)
+            g['name'].toString(),
+    };
     final lists = [
       config.map['rules'],
       if (subRules is Map) ...subRules.values,
@@ -343,30 +414,51 @@ class ClashTemplate {
     for (final list in lists) {
       if (list is! List) continue;
       for (final rule in list) {
-        if (_ruleTarget(rule.toString()) == group) return true;
+        final target = _ruleTarget(rule.toString(), knownGroups);
+        if (target == group || target?.trim() == group.trim()) return true;
       }
     }
     return false;
   }
 
   // AND,((NETWORK,UDP),(DST-PORT,443)),REJECT: запятые внутри скобок цель не делят
-  static String? _ruleTarget(String rule) {
-    final parts = <String>[];
-    var depth = 0;
-    var start = 0;
-    for (var i = 0; i < rule.length; i++) {
-      final c = rule[i];
-      if (c == '(') depth++;
-      if (c == ')') depth--;
-      if (c == ',' && depth == 0) {
-        parts.add(rule.substring(start, i).trim());
-        start = i + 1;
+  static String? _ruleTarget(String rule, [Set<String> knownGroups = const {}]) {
+    String resolveTail(String tail) {
+      final trimmed = tail.trim();
+      for (final g in knownGroups) {
+        if (g == trimmed || g.trim() == trimmed) return g;
       }
+      final first = trimmed.split(',').first.trim();
+      for (final g in knownGroups) {
+        if (g == first || g.trim() == first) return g;
+      }
+      return first;
     }
-    parts.add(rule.substring(start).trim());
-    if (parts.length < 2) return null;
-    if (parts.first.toUpperCase() == 'MATCH') return parts[1];
-    return parts.length >= 3 ? parts[2] : null;
+
+    final trimmed = rule.trim();
+    final firstComma = trimmed.indexOf(',');
+    if (firstComma < 0) return null;
+    final type = trimmed.substring(0, firstComma).trim().toUpperCase();
+    var rest = trimmed.substring(firstComma + 1).trimLeft();
+    if (type == 'MATCH') return resolveTail(rest);
+    if (rest.startsWith('(')) {
+      var depth = 0;
+      var end = -1;
+      for (var i = 0; i < rest.length; i++) {
+        if (rest[i] == '(') depth++;
+        if (rest[i] == ')' && --depth == 0) {
+          end = i;
+          break;
+        }
+      }
+      if (end < 0) return null;
+      rest = rest.substring(end + 1).trimLeft();
+      if (!rest.startsWith(',')) return null;
+      return resolveTail(rest.substring(1));
+    }
+    final nextComma = rest.indexOf(',');
+    if (nextComma < 0) return null;
+    return resolveTail(rest.substring(nextComma + 1));
   }
 
   // в какой группе её выбирают, если правила на неё не ведут
@@ -476,6 +568,46 @@ class ClashTemplate {
       ..remove(main)
       ..insert(0, main);
     out['proxy-groups'] = groups;
+
+    final nodeNames = {
+      for (final p in proxies)
+        if (p is Map &&
+            CustomClashConfig.serverOf(
+              p.cast<String, dynamic>(),
+            ).address.isNotEmpty)
+          p['name']?.toString() ?? '',
+    }..remove('');
+    final groupNames = {
+      for (final g in groups)
+        if ((g['name']?.toString() ?? '').isNotEmpty) g['name'].toString(),
+    };
+    if (out['rules'] is List) {
+      out['rules'] = [
+        for (final rawRule in out['rules'] as List)
+          () {
+            final text = rawRule.toString();
+            final comma = text.indexOf(',');
+            if (comma < 0 ||
+                text.substring(0, comma).trim().toUpperCase() != 'MATCH') {
+              return rawRule;
+            }
+            final target = text.substring(comma + 1).trim();
+            final first = target.split(',').first.trim();
+            final pointsToGroup =
+                groupNames.contains(target) ||
+                groupNames.contains(first) ||
+                groupNames.any((g) => g.trim() == target || g.trim() == first);
+            final pointsToNode =
+                nodeNames.contains(target) ||
+                nodeNames.contains(first) ||
+                nodeNames.any((n) => n.trim() == target || n.trim() == first);
+            if (!pointsToGroup && pointsToNode) {
+              return 'MATCH,$mainGroup';
+            }
+            return rawRule;
+          }(),
+      ];
+    }
 
     final profile = out['profile'];
     out['profile'] = {

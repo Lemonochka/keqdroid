@@ -127,20 +127,26 @@ void main() {
       expect(rules.routes, hasLength(3));
     });
 
-    test('keyword становится regexp, ext и ссылки на списки выпадают', () {
+    test('keyword становится regexp, ext, ext-site, отрицания и ссылки на списки выпадают', () {
       final rules = _rules(
         parseProviderRouting(
           _link('happ', {
             'DirectSites': [
               'keyword:sber',
               'ext:custom.dat:ru',
+              'ext-site:custom.dat:ru',
+              '!geoip:ru',
               'https://example.com/list.txt',
               'full:gosuslugi.ru',
             ],
+            'BlockIp': ['::/0', '203.0.113.5/32'],
           }),
         ),
       );
-      expect(rules.routes.single.sites, 'regexp:sber\nfull:gosuslugi.ru');
+      expect(rules.routes.map((r) => (r.target, r.sites)), [
+        (RouteTarget.block, '203.0.113.5/32'),
+        (RouteTarget.direct, 'regexp:sber\nfull:gosuslugi.ru'),
+      ]);
     });
 
     test('off выключает, мусор не профиль', () {
@@ -332,6 +338,69 @@ void main() {
         (RouteTarget.vpn, 'd.example'),
       ]);
     });
+
+    test(
+      'AND-правило с вычищенным доменом или ::/0 пропускается и не расширяется',
+      () {
+        final routing = {
+          'rules': [
+            {
+              'type': 'field',
+              'domain': ['geosite:youtube'],
+              'ip': ['::/0'],
+              'outboundTag': 'block',
+            },
+            {
+              'type': 'field',
+              'domain': ['ext:custom.dat:ads'],
+              'ip': ['104.16.0.0/12'],
+              'outboundTag': 'block',
+            },
+            {
+              'type': 'field',
+              'domain': <String>[],
+              'outboundTag': 'direct',
+            },
+            {
+              'type': 'field',
+              'port': '0-65535',
+              'outboundTag': 'direct',
+            },
+          ],
+        };
+        final rules = _rules(
+          parseProviderRouting(base64.encode(utf8.encode(jsonEncode(routing)))),
+        );
+        expect(rules.routes, isEmpty);
+        expect(rules.finalOutbound, AppSettings.finalOutboundDirect);
+      },
+    );
+
+    test(
+      'пустой или чисто технический JSON без маршрутов и catch-all возвращает null',
+      () {
+        expect(parseProviderRouting(jsonEncode({'rules': <Object>[]})), isNull);
+        expect(
+          parseProviderRouting(
+            jsonEncode({
+              'rules': [
+                {
+                  'type': 'field',
+                  'protocol': ['bittorrent'],
+                  'outboundTag': 'direct',
+                },
+                {
+                  'type': 'field',
+                  'port': '443',
+                  'outboundTag': 'direct',
+                },
+              ],
+            }),
+          ),
+          isNull,
+        );
+      },
+    );
   });
 
   group('где профиль приходит', () {

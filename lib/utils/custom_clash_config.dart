@@ -220,14 +220,36 @@ class CustomClashConfig {
   String? get _primaryName {
     if (_primaryOverride != null) return _primaryOverride;
     final groups = map['proxy-groups'];
+    final groupsByName = <String, Map<Object?, Object?>>{
+      if (groups is List)
+        for (final g in groups)
+          if (g is Map && (g['name']?.toString() ?? '').trim().isNotEmpty)
+            g['name'].toString(): g,
+    };
+    final proxiesByName = <String, Map<String, dynamic>>{
+      for (final p in proxies)
+        if ((p['name']?.toString() ?? '').trim().isNotEmpty)
+          p['name'].toString(): p,
+    };
     final hops = _hopGroups;
-    final matched = _matchTargetName(groups, hops);
+    final matched = _matchTargetName(
+      groups,
+      hops,
+      groupsByName,
+      proxiesByName,
+    );
     if (matched != null) return matched;
     if (groups is List) {
-      for (final group in groups) {
-        if (group is! Map) continue;
-        final name = group['name']?.toString() ?? '';
-        if (name.trim().isNotEmpty && !hops.contains(name)) return name;
+      for (final pass in [false, true]) {
+        for (final group in groups) {
+          if (group is! Map) continue;
+          final name = group['name']?.toString() ?? '';
+          if (name.trim().isEmpty || hops.contains(name)) continue;
+          if (pass ||
+              !_isNonProxyTarget(name, groupsByName, proxiesByName)) {
+            return name;
+          }
+        }
       }
     }
     final first = proxies.isEmpty ? null : proxies.first;
@@ -235,17 +257,108 @@ class CustomClashConfig {
     return name.trim().isEmpty ? null : name;
   }
 
-  String? _matchTargetName(Object? groups, Set<String> hops) {
+  static const _localAdapterTypes = {
+    'direct',
+    'reject',
+    'reject-drop',
+    'dns',
+    'compatible',
+    'pass',
+    'rematch',
+  };
+
+  static bool _isNonProxyTarget(
+    String rawName,
+    Map<String, Map<Object?, Object?>> groupsByName,
+    Map<String, Map<String, dynamic>> proxiesByName, [
+    Set<String>? seen,
+  ]) {
+    final trimmed = rawName.trim();
+    if (trimmed.isEmpty || _builtinTargets.contains(trimmed.toUpperCase())) {
+      return true;
+    }
+    Map<String, dynamic>? proxy = proxiesByName[rawName];
+    if (proxy == null) {
+      for (final entry in proxiesByName.entries) {
+        if (entry.key.trim() == trimmed) {
+          proxy = entry.value;
+          break;
+        }
+      }
+    }
+    if (proxy != null) {
+      final type = proxy['type']?.toString().trim().toLowerCase() ?? '';
+      return _localAdapterTypes.contains(type);
+    }
+    String? groupKey;
+    Map<Object?, Object?>? group = groupsByName[rawName];
+    if (group != null) {
+      groupKey = rawName;
+    } else {
+      for (final entry in groupsByName.entries) {
+        if (entry.key.trim() == trimmed) {
+          groupKey = entry.key;
+          group = entry.value;
+          break;
+        }
+      }
+    }
+    if (group == null || groupKey == null) return true;
+    final visited = seen ?? <String>{};
+    if (!visited.add(groupKey)) return true;
+
+    final type = group['type']?.toString().trim().toLowerCase() ?? '';
+    final members = group['proxies'] is List
+        ? [for (final m in group['proxies'] as List) m.toString()]
+        : const <String>[];
+    if (type == 'select') {
+      final def = group['default-selected']?.toString();
+      final hasDef =
+          def != null &&
+          def.isNotEmpty &&
+          members.any((m) => m == def || m.trim() == def.trim());
+      final initial = hasDef ? def : (members.isEmpty ? null : members.first);
+      if (initial != null &&
+          _isNonProxyTarget(initial, groupsByName, proxiesByName, {
+            ...visited,
+          })) {
+        return true;
+      }
+    }
+    if (!_coreFillsGroup(group.cast<String, dynamic>())) {
+      if (members.isEmpty ||
+          members.every(
+            (m) => _isNonProxyTarget(m, groupsByName, proxiesByName, {
+              ...visited,
+            }),
+          )) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  String? _matchTargetName(
+    Object? groups,
+    Set<String> hops,
+    Map<String, Map<Object?, Object?>> groupsByName,
+    Map<String, Map<String, dynamic>> proxiesByName,
+  ) {
     for (final rule in _rulesOf(map)) {
       final comma = rule.indexOf(',');
       if (comma < 0) continue;
       if (rule.substring(0, comma).trim().toUpperCase() != 'MATCH') continue;
       final rest = rule.substring(comma + 1).trim();
-      if (rest.isEmpty) break;
+      if (rest.isEmpty) continue;
       final firstPart = rest.split(',').first.trim();
+      var passOnly = false;
       for (final candidate in [rest, if (firstPart != rest) firstPart]) {
-        if (candidate.isEmpty ||
-            _builtinTargets.contains(candidate.toUpperCase())) {
+        final upper = candidate.toUpperCase();
+        if (upper == 'PASS' || upper == 'PASS-RULE') {
+          passOnly = true;
+          break;
+        }
+        if (candidate.isEmpty || _builtinTargets.contains(upper)) {
           continue;
         }
         if (groups is List) {
@@ -255,7 +368,9 @@ class CustomClashConfig {
             if (name.trim().isNotEmpty &&
                 !hops.contains(name) &&
                 (name == candidate || name.trim() == candidate)) {
-              return name;
+              return _isNonProxyTarget(name, groupsByName, proxiesByName)
+                  ? null
+                  : name;
             }
           }
         }
@@ -263,10 +378,13 @@ class CustomClashConfig {
           final name = proxy['name']?.toString() ?? '';
           if (name.trim().isNotEmpty &&
               (name == candidate || name.trim() == candidate)) {
-            return name;
+            return _isNonProxyTarget(name, groupsByName, proxiesByName)
+                ? null
+                : name;
           }
         }
       }
+      if (passOnly) continue;
       break;
     }
     return null;
@@ -298,6 +416,7 @@ class CustomClashConfig {
 
     final viaDialer = reachable([for (final p in proxies) p['dialer-proxy']]);
     if (viaDialer.isEmpty) return const {};
+    final knownTargets = groups.keys.toSet();
     final subRules = map['sub-rules'];
     return viaDialer.difference(
       reachable([
@@ -308,7 +427,7 @@ class CustomClashConfig {
             for (final list in subRules.values)
               if (list is List) ...list.map((r) => r.toString()),
         ])
-          _parseRule(rule)?.target,
+          _parseRule(rule, knownTargets: knownTargets)?.target,
       ]),
     );
   }
@@ -1024,15 +1143,30 @@ class CustomClashConfig {
 
   // у AND, OR, NOT и SUB-RULE условие в скобках со своими запятыми, цель после закрывающей
   static ({String type, String payload, String target})? _parseRule(
-    String rule,
-  ) {
+    String rule, {
+    Set<String> knownTargets = const {},
+  }) {
+    String resolveTarget(String tail) {
+      final trimmed = tail.trim();
+      if (knownTargets.contains(trimmed)) return trimmed;
+      for (final known in knownTargets) {
+        if (known.trim() == trimmed) return known;
+      }
+      final first = trimmed.split(',').first.trim();
+      if (knownTargets.contains(first)) return first;
+      for (final known in knownTargets) {
+        if (known.trim() == first) return known;
+      }
+      return first;
+    }
+
     final text = rule.trim();
     final comma = text.indexOf(',');
     if (comma < 0) return null;
     final type = text.substring(0, comma).trim().toUpperCase();
     var rest = text.substring(comma + 1).trimLeft();
     if (type == 'MATCH') {
-      return (type: type, payload: '', target: rest.split(',').first.trim());
+      return (type: type, payload: '', target: resolveTarget(rest));
     }
     // в регулярке свои запятые ({1,3}), ядро берёт цель последней (ParseRulePayload)
     if (const {
@@ -1045,7 +1179,7 @@ class CustomClashConfig {
       return (
         type: type,
         payload: rest.substring(0, last),
-        target: rest.substring(last + 1).trim(),
+        target: resolveTarget(rest.substring(last + 1)),
       );
     }
     final String payload;
@@ -1070,7 +1204,7 @@ class CustomClashConfig {
       payload = rest.substring(0, next);
       rest = rest.substring(next + 1);
     }
-    return (type: type, payload: payload, target: rest.split(',').first.trim());
+    return (type: type, payload: payload, target: resolveTarget(rest));
   }
 
   static final _processCondition = RegExp(
