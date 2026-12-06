@@ -14,14 +14,13 @@ bool g_window_hidden_in_tray = false;
 
 int g_first_show_command = 0;
 ULONGLONG g_minimized_since_ms = 0;
-ULONGLONG g_unfocused_since_ms = 0;
+ULONGLONG g_hidden_in_tray_since_ms = 0;
 
 constexpr ULONGLONG kMinimizedPrefetchThresholdMs = 60000;
-constexpr ULONGLONG kUnfocusedPrefetchThresholdMs = 180000;
 
 void ResetBackgroundTimestamps() {
   g_minimized_since_ms = 0;
-  g_unfocused_since_ms = 0;
+  g_hidden_in_tray_since_ms = 0;
 }
 
 void MaybePrefetchAfterBackground() {
@@ -29,11 +28,8 @@ void MaybePrefetchAfterBackground() {
   const bool long_min =
       g_minimized_since_ms != 0 &&
       (now - g_minimized_since_ms) >= kMinimizedPrefetchThresholdMs;
-  const bool long_unfocused =
-      g_unfocused_since_ms != 0 &&
-      (now - g_unfocused_since_ms) >= kUnfocusedPrefetchThresholdMs;
   ResetBackgroundTimestamps();
-  if (long_min || long_unfocused) {
+  if (long_min) {
     PrefetchOwnMemory(0);
   }
 }
@@ -41,7 +37,8 @@ void MaybePrefetchAfterBackground() {
 void HideWindowToTray(HWND hwnd) {
   g_window_hidden_in_tray = true;
   ::ShowWindow(hwnd, SW_HIDE);
-  ResetBackgroundTimestamps();
+  g_minimized_since_ms = 0;
+  g_hidden_in_tray_since_ms = ::GetTickCount64();
   // жизненный цикл Flutter отдаёт SW_HIDE как inactive, и в трее шла бы отрисовка 60 кадров
   KeqdroidNotifyWindowVisibility(false);
 }
@@ -69,9 +66,15 @@ bool WindowsTrayActivateMainWindow() {
     return false;
   }
   if (g_window_hidden_in_tray || !::IsWindowVisible(g_tray_hwnd)) {
-    // дольше не ждём: окно появится, а остаток подтянется в фоне
-    PrefetchOwnMemory(150);
+    const ULONGLONG now = ::GetTickCount64();
+    const bool long_hidden =
+        g_hidden_in_tray_since_ms != 0 &&
+        (now - g_hidden_in_tray_since_ms) >= kMinimizedPrefetchThresholdMs;
     ResetBackgroundTimestamps();
+    if (long_hidden) {
+      // дольше не ждём: окно появится, а остаток подтянется в фоне
+      PrefetchOwnMemory(150);
+    }
   } else {
     MaybePrefetchAfterBackground();
   }
@@ -92,6 +95,7 @@ bool WindowsTrayActivateMainWindow() {
 void WindowsTrayStartHidden(int first_show_command) {
   g_window_hidden_in_tray = true;
   g_first_show_command = first_show_command;
+  g_hidden_in_tray_since_ms = ::GetTickCount64();
 }
 
 void WindowsTrayCancelStartHidden() {
@@ -152,9 +156,6 @@ bool WindowsTrayHandleMessage(HWND hwnd,
 
   if (message == WM_ACTIVATE) {
     if (LOWORD(wparam) == WA_INACTIVE) {
-      if (!g_window_hidden_in_tray && g_unfocused_since_ms == 0) {
-        g_unfocused_since_ms = ::GetTickCount64();
-      }
       return false;
     }
 

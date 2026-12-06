@@ -39,6 +39,8 @@ class ServerItem {
   final DateTime? namesFallbackAt;
 
   String? _cachedDerivedName;
+  String? _cachedCleanName;
+  String? _cachedLowerCleanName;
   ServerFlag? _cachedFlag;
   bool _flagParsed = false;
   String? _cachedAddress;
@@ -211,7 +213,9 @@ class ServerItem {
       if (nextCustomName == this.customName) {
         copy
           .._cachedFlag = _cachedFlag
-          .._flagParsed = _flagParsed;
+          .._flagParsed = _flagParsed
+          .._cachedCleanName = _cachedCleanName
+          .._cachedLowerCleanName = _cachedLowerCleanName;
       }
     }
     return copy;
@@ -276,7 +280,11 @@ class ServerItem {
     return parts.join(' → ');
   }
 
-  String get cleanName => ServerNameUtils.cleanDisplayName(displayName);
+  String get cleanName =>
+      _cachedCleanName ??= ServerNameUtils.cleanDisplayName(displayName);
+
+  String get lowerCleanName =>
+      _cachedLowerCleanName ??= cleanName.toLowerCase();
 
   ServerFlag? get flag {
     if (!_flagParsed) {

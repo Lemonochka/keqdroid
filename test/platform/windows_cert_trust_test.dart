@@ -46,6 +46,12 @@ void main() {
   );
 
   test('настоящий сертификат на чужое имя: отказ', () {
+    resetWindowsCertTrustCacheForTest();
+    expect(
+      windowsTrustsCertificate(base64.decode(_githubLeaf), 'example.com'),
+      isFalse,
+    );
+    // Повторная проба с тем же листом в течение короткого окна берёт отказ из кэша без нового вызова CryptoAPI.
     expect(
       windowsTrustsCertificate(base64.decode(_githubLeaf), 'example.com'),
       isFalse,

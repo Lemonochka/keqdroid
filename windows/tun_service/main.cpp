@@ -176,32 +176,185 @@ std::string Sha256Hex(const uint8_t* data, size_t size) {
   return out;
 }
 
+struct FileStamp {
+  DWORD volume = 0;
+  DWORD index_high = 0;
+  DWORD index_low = 0;
+  uint64_t size = 0;
+  uint64_t write_time = 0;
+
+  bool operator==(const FileStamp& o) const {
+    return volume == o.volume && index_high == o.index_high &&
+           index_low == o.index_low && size == o.size &&
+           write_time == o.write_time;
+  }
+};
+
+struct CachedPlacement {
+  std::wstring dest_path;
+  std::string expected_sha256;
+  FileStamp source;
+  FileStamp dest;
+};
+
+std::mutex g_placed_mutex;
+std::vector<CachedPlacement> g_placed_files;
+
+bool ReadHandleStamp(HANDLE f, uint64_t limit, FileStamp* out) {
+  BY_HANDLE_FILE_INFORMATION info = {};
+  if (!::GetFileInformationByHandle(f, &info)) return false;
+  const uint64_t size = (static_cast<uint64_t>(info.nFileSizeHigh) << 32) |
+                        static_cast<uint64_t>(info.nFileSizeLow);
+  if (size > limit) return false;
+  out->volume = info.dwVolumeSerialNumber;
+  out->index_high = info.nFileIndexHigh;
+  out->index_low = info.nFileIndexLow;
+  out->size = size;
+  out->write_time =
+      (static_cast<uint64_t>(info.ftLastWriteTime.dwHighDateTime) << 32) |
+      static_cast<uint64_t>(info.ftLastWriteTime.dwLowDateTime);
+  return true;
+}
+
+bool ProbeReadableStamp(const std::wstring& path, uint64_t limit,
+                        FileStamp* out) {
+  HANDLE f = ::CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ,
+                           nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL,
+                           nullptr);
+  if (f == INVALID_HANDLE_VALUE) return false;
+  const bool ok = ReadHandleStamp(f, limit, out);
+  ::CloseHandle(f);
+  return ok;
+}
+
+bool ReadHandleBytes(HANDLE f, uint64_t size, std::vector<uint8_t>* out) {
+  out->resize(static_cast<size_t>(size));
+  size_t done = 0;
+  while (done < out->size()) {
+    const DWORD chunk =
+        static_cast<DWORD>(std::min<size_t>(out->size() - done, 1u << 20));
+    DWORD got = 0;
+    if (!::ReadFile(f, out->data() + done, chunk, &got, nullptr) || got == 0) {
+      return false;
+    }
+    done += got;
+  }
+  return true;
+}
+
+bool HasMatchingSourceCache(const std::wstring& dest_path,
+                            const std::string& expected_sha256,
+                            const FileStamp& source_stamp) {
+  std::lock_guard<std::mutex> lock(g_placed_mutex);
+  for (const auto& item : g_placed_files) {
+    if (item.dest_path == dest_path &&
+        item.expected_sha256 == expected_sha256 &&
+        item.source == source_stamp) {
+      return true;
+    }
+  }
+  return false;
+}
+
+bool HasValidPlacementCache(const std::wstring& dest_path,
+                            const std::string& expected_sha256,
+                            const FileStamp& source_stamp, uint64_t limit) {
+  FileStamp dest_stamp;
+  if (!ProbeReadableStamp(dest_path, limit, &dest_stamp)) return false;
+  std::lock_guard<std::mutex> lock(g_placed_mutex);
+  for (const auto& item : g_placed_files) {
+    if (item.dest_path == dest_path &&
+        item.expected_sha256 == expected_sha256 &&
+        item.source == source_stamp && item.dest == dest_stamp) {
+      return true;
+    }
+  }
+  return false;
+}
+
+void RecordPlacementCache(const std::wstring& dest_path,
+                          const std::string& expected_sha256,
+                          const FileStamp& source_stamp, uint64_t limit) {
+  FileStamp dest_stamp;
+  if (!ProbeReadableStamp(dest_path, limit, &dest_stamp)) return;
+  std::lock_guard<std::mutex> lock(g_placed_mutex);
+  for (auto& item : g_placed_files) {
+    if (item.dest_path == dest_path) {
+      item.expected_sha256 = expected_sha256;
+      item.source = source_stamp;
+      item.dest = dest_stamp;
+      return;
+    }
+  }
+  g_placed_files.push_back(
+      {dest_path, expected_sha256, source_stamp, dest_stamp});
+}
+
+struct ClientStagedFile {
+  bool exists = false;
+  bool loaded_bytes = false;
+  FileStamp stamp;
+  std::vector<uint8_t> bytes;
+};
+
+ClientStagedFile StageClientFile(const std::wstring& src_path,
+                                 const std::wstring& dest_path,
+                                 const std::string& expected_sha256,
+                                 uint64_t limit) {
+  ClientStagedFile out;
+  HANDLE f = ::CreateFileW(src_path.c_str(), GENERIC_READ, FILE_SHARE_READ,
+                           nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL,
+                           nullptr);
+  if (f == INVALID_HANDLE_VALUE) return out;
+  if (ReadHandleStamp(f, limit, &out.stamp)) {
+    if (HasMatchingSourceCache(dest_path, expected_sha256, out.stamp)) {
+      out.exists = true;
+    } else if (ReadHandleBytes(f, out.stamp.size, &out.bytes)) {
+      out.exists = true;
+      out.loaded_bytes = true;
+    }
+  }
+  ::CloseHandle(f);
+  return out;
+}
+
 bool ReadWholeFile(const std::wstring& path, std::vector<uint8_t>* out,
                    uint64_t limit) {
   HANDLE f = ::CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ,
                            nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL,
                            nullptr);
   if (f == INVALID_HANDLE_VALUE) return false;
-  LARGE_INTEGER size = {};
-  bool ok = ::GetFileSizeEx(f, &size) != FALSE && size.QuadPart >= 0 &&
-            static_cast<uint64_t>(size.QuadPart) <= limit;
-  if (ok) {
-    out->resize(static_cast<size_t>(size.QuadPart));
-    size_t done = 0;
-    while (done < out->size()) {
-      const DWORD chunk =
-          static_cast<DWORD>(std::min<size_t>(out->size() - done, 1u << 20));
-      DWORD got = 0;
-      if (!::ReadFile(f, out->data() + done, chunk, &got, nullptr) ||
-          got == 0) {
-        ok = false;
-        break;
-      }
-      done += got;
-    }
-  }
+  FileStamp stamp;
+  const bool ok =
+      ReadHandleStamp(f, limit, &stamp) && ReadHandleBytes(f, stamp.size, out);
   ::CloseHandle(f);
   return ok;
+}
+
+bool FileMatchesBytes(const std::wstring& path,
+                      const std::vector<uint8_t>& bytes) {
+  HANDLE f = ::CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ,
+                           nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL,
+                           nullptr);
+  if (f == INVALID_HANDLE_VALUE) return false;
+  LARGE_INTEGER size = {};
+  bool same = ::GetFileSizeEx(f, &size) != FALSE && size.QuadPart >= 0 &&
+              static_cast<uint64_t>(size.QuadPart) == bytes.size();
+  std::vector<uint8_t> buf(same ? std::min<size_t>(bytes.size(), 1u << 20) : 0);
+  size_t done = 0;
+  while (same && done < bytes.size()) {
+    const DWORD chunk =
+        static_cast<DWORD>(std::min<size_t>(bytes.size() - done, buf.size()));
+    DWORD got = 0;
+    if (!::ReadFile(f, buf.data(), chunk, &got, nullptr) || got == 0 ||
+        std::memcmp(buf.data(), bytes.data() + done, got) != 0) {
+      same = false;
+      break;
+    }
+    done += got;
+  }
+  ::CloseHandle(f);
+  return same;
 }
 
 bool WriteWholeFile(const std::wstring& path, const uint8_t* data,
@@ -227,10 +380,7 @@ bool WriteWholeFile(const std::wstring& path, const uint8_t* data,
 
 // старый exe ядро держит открытым, пока работает: переписываем, только если байты другие
 bool PlaceFile(const std::wstring& path, const std::vector<uint8_t>& bytes) {
-  std::vector<uint8_t> current;
-  if (ReadWholeFile(path, &current, kMaxCoreBytes) && current == bytes) {
-    return true;
-  }
+  if (FileMatchesBytes(path, bytes)) return true;
   return WriteWholeFile(path, bytes.data(), bytes.size());
 }
 
@@ -449,50 +599,108 @@ std::string StartCore(HANDLE pipe_handle, Pipe* pipe, const StartRequest& req,
            "system clock changes";
   }
 
-  // файлы приложения читаем правами того, кто попросил: путь от него, и прочесть чужое ему не дадим
-  std::vector<uint8_t> core;
-  std::vector<uint8_t> wintun;
-  std::vector<uint8_t> geoip;
-  std::vector<uint8_t> geosite;
-  if (!::ImpersonateNamedPipeClient(pipe_handle)) {
-    return "could not act as the app user";
-  }
-  const bool read_core =
-      ReadWholeFile(req.app_dir + L"\\" + core_name, &core, kMaxCoreBytes);
-  const bool read_wintun =
-      ReadWholeFile(req.app_dir + L"\\wintun.dll", &wintun, kMaxCoreBytes);
-  const std::wstring geo = req.geo_dir.empty() ? req.app_dir : req.geo_dir;
-  const bool read_geoip =
-      ReadWholeFile(geo + L"\\geoip.dat", &geoip, kMaxGeoBytes);
-  const bool read_geosite =
-      ReadWholeFile(geo + L"\\geosite.dat", &geosite, kMaxGeoBytes);
-  ::RevertToSelf();
-  if (!read_core) return "could not read the core next to the app";
-  if (!read_wintun) return "could not read wintun.dll next to the app";
-
-  if (Sha256Hex(core.data(), core.size()) != want) {
-    return "the core next to the app is not the one this service trusts, "
-           "update the service";
-  }
-  if (Sha256Hex(wintun.data(), wintun.size()) != KEQ_WINTUN_SHA256) {
-    return "wintun.dll next to the app is not the one this service trusts";
-  }
-
   const std::wstring run_dir = RunDir();
   const std::wstring bin = run_dir + L"\\bin";
   const std::wstring home = run_dir + (xray ? L"\\xray" : L"\\mihomo");
-  if (!EnsurePrivateDir(run_dir) || !EnsurePrivateDir(bin) ||
-      !EnsurePrivateDir(home)) {
+  const std::wstring core_path = bin + L"\\" + core_name;
+  const std::wstring wintun_path = bin + L"\\wintun.dll";
+  const std::wstring geoip_dest = home + L"\\geoip.dat";
+  const std::wstring geosite_dest = home + L"\\geosite.dat";
+  const std::wstring src_core = req.app_dir + L"\\" + core_name;
+  const std::wstring src_wintun = req.app_dir + L"\\wintun.dll";
+  const std::wstring geo = req.geo_dir.empty() ? req.app_dir : req.geo_dir;
+  const std::wstring src_geoip = geo + L"\\geoip.dat";
+  const std::wstring src_geosite = geo + L"\\geosite.dat";
+
+  // файлы приложения открываем правами того, кто попросил: путь от него, и прочесть чужое ему не дадим
+  if (!::ImpersonateNamedPipeClient(pipe_handle)) {
+    return "could not act as the app user";
+  }
+  ClientStagedFile core =
+      StageClientFile(src_core, core_path, want, kMaxCoreBytes);
+  ClientStagedFile wintun = StageClientFile(src_wintun, wintun_path,
+                                            KEQ_WINTUN_SHA256, kMaxCoreBytes);
+  ClientStagedFile geoip =
+      StageClientFile(src_geoip, geoip_dest, std::string(), kMaxGeoBytes);
+  ClientStagedFile geosite =
+      StageClientFile(src_geosite, geosite_dest, std::string(), kMaxGeoBytes);
+  ::RevertToSelf();
+  if (!core.exists) return "could not read the core next to the app";
+  if (!wintun.exists) return "could not read wintun.dll next to the app";
+
+  auto ensure_loaded_if_uncached = [&](ClientStagedFile* f,
+                                       const std::wstring& src,
+                                       const std::wstring& dest,
+                                       const std::string& sha,
+                                       uint64_t limit) -> bool {
+    if (f->loaded_bytes || HasValidPlacementCache(dest, sha, f->stamp, limit)) {
+      return true;
+    }
+    if (!::ImpersonateNamedPipeClient(pipe_handle)) return false;
+    const bool ok = ReadWholeFile(src, &f->bytes, limit);
+    ::RevertToSelf();
+    f->loaded_bytes = ok;
+    return ok;
+  };
+
+  if (!ensure_loaded_if_uncached(&core, src_core, core_path, want,
+                                 kMaxCoreBytes)) {
+    return "could not read the core next to the app";
+  }
+  if (!ensure_loaded_if_uncached(&wintun, src_wintun, wintun_path,
+                                 KEQ_WINTUN_SHA256, kMaxCoreBytes)) {
+    return "could not read wintun.dll next to the app";
+  }
+  if (geoip.exists) {
+    ensure_loaded_if_uncached(&geoip, src_geoip, geoip_dest, std::string(),
+                              kMaxGeoBytes);
+  }
+  if (geosite.exists) {
+    ensure_loaded_if_uncached(&geosite, src_geosite, geosite_dest,
+                              std::string(), kMaxGeoBytes);
+  }
+
+  if (core.loaded_bytes &&
+      Sha256Hex(core.bytes.data(), core.bytes.size()) != want) {
+    return "the core next to the app is not the one this service trusts, "
+           "update the service";
+  }
+  if (wintun.loaded_bytes &&
+      Sha256Hex(wintun.bytes.data(), wintun.bytes.size()) !=
+          KEQ_WINTUN_SHA256) {
+    return "wintun.dll next to the app is not the one this service trusts";
+  }
+
+  const bool need_bin_write = core.loaded_bytes || wintun.loaded_bytes;
+  if (!EnsurePrivateDir(run_dir) ||
+      (need_bin_write && !EnsurePrivateDir(bin)) || !EnsurePrivateDir(home)) {
     return "could not prepare the service directory";
   }
-  const std::wstring core_path = bin + L"\\" + core_name;
-  if (!PlaceFile(core_path, core) ||
-      !PlaceFile(bin + L"\\wintun.dll", wintun)) {
+  if (core.loaded_bytes && !PlaceFile(core_path, core.bytes)) {
+    return "could not place the core into the service directory";
+  }
+  if (wintun.loaded_bytes && !PlaceFile(wintun_path, wintun.bytes)) {
     return "could not place the core into the service directory";
   }
   if (!LockDir(bin)) return "could not lock the core directory";
-  if (read_geoip) PlaceFile(home + L"\\geoip.dat", geoip);
-  if (read_geosite) PlaceFile(home + L"\\geosite.dat", geosite);
+  if (core.loaded_bytes) {
+    RecordPlacementCache(core_path, want, core.stamp, kMaxCoreBytes);
+    std::vector<uint8_t>().swap(core.bytes);
+  }
+  if (wintun.loaded_bytes) {
+    RecordPlacementCache(wintun_path, KEQ_WINTUN_SHA256, wintun.stamp,
+                         kMaxCoreBytes);
+    std::vector<uint8_t>().swap(wintun.bytes);
+  }
+  if (geoip.loaded_bytes && PlaceFile(geoip_dest, geoip.bytes)) {
+    RecordPlacementCache(geoip_dest, std::string(), geoip.stamp, kMaxGeoBytes);
+    std::vector<uint8_t>().swap(geoip.bytes);
+  }
+  if (geosite.loaded_bytes && PlaceFile(geosite_dest, geosite.bytes)) {
+    RecordPlacementCache(geosite_dest, std::string(), geosite.stamp,
+                         kMaxGeoBytes);
+    std::vector<uint8_t>().swap(geosite.bytes);
+  }
 
   const std::wstring config_path =
       home + (xray ? L"\\session.json" : L"\\session.yaml");

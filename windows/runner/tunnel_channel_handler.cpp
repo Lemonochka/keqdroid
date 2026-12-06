@@ -107,14 +107,20 @@ void NotifyProxySettingsChanged() {
   InternetSetOptionW(nullptr, INTERNET_OPTION_SETTINGS_CHANGED, nullptr, 0);
   InternetSetOptionW(nullptr, INTERNET_OPTION_REFRESH, nullptr, 0);
   InternetSetOptionW(nullptr, INTERNET_OPTION_PROXY_SETTINGS_CHANGED, nullptr, 0);
+  if (g_shutting_down.load()) return;
 
   // после этой рассылки Chromium и WinINet перечитывают настройки
-  SendMessageTimeoutW(HWND_BROADCAST, WM_SETTINGCHANGE, 0,
-                      reinterpret_cast<LPARAM>(const_cast<wchar_t*>(L"InternetSettings")),
-                      SMTO_ABORTIFHUNG, 5000, nullptr);
-  SendMessageTimeoutW(HWND_BROADCAST, WM_SETTINGCHANGE, 0,
-                      reinterpret_cast<LPARAM>(const_cast<wchar_t*>(L"ProxyEnable")),
-                      SMTO_ABORTIFHUNG, 5000, nullptr);
+  constexpr UINT kFlags = SMTO_ABORTIFHUNG | SMTO_NOTIMEOUTIFNOTHUNG;
+  DWORD_PTR broadcast_result = 0;
+  SendMessageTimeoutW(
+      HWND_BROADCAST, WM_SETTINGCHANGE, 0,
+      reinterpret_cast<LPARAM>(const_cast<wchar_t*>(L"InternetSettings")),
+      kFlags, 1000, &broadcast_result);
+  if (g_shutting_down.load()) return;
+  SendMessageTimeoutW(
+      HWND_BROADCAST, WM_SETTINGCHANGE, 0,
+      reinterpret_cast<LPARAM>(const_cast<wchar_t*>(L"ProxyEnable")),
+      kFlags, 1000, &broadcast_result);
 }
 
 DWORD GetLastProxyError() {
@@ -1107,7 +1113,15 @@ void KeqdroidClearStaleSystemProxy() {
 // Без WM_SETTINGCHANGE: сеанс кончается, а две рассылки по закрывающимся окнам съели бы до десяти секунд на выход.
 // Без самой уборки после перезагрузки системный трафик шёл в мёртвый порт до открытия приложения
 void KeqdroidClearSystemProxyOnSessionEnd() {
-  std::lock_guard<std::mutex> lock(ProxyMutex());
+  // Рабочий поток с ProxyMutex может ждать нашего ответа на HWND_BROADCAST: прокачиваем посланные сообщения.
+  std::unique_lock<std::mutex> lock(ProxyMutex(), std::try_to_lock);
+  for (int i = 0; !lock.owns_lock() && i < 100; ++i) {
+    MSG msg = {};
+    ::PeekMessageW(&msg, nullptr, 0, 0, PM_NOREMOVE);
+    if (lock.try_lock()) break;
+    ::Sleep(15);
+  }
+  if (!lock.owns_lock()) return;
   std::wstring server;
   if (!OurSystemProxyActive(&server)) {
     return;
@@ -1141,7 +1155,15 @@ void KeqdroidShutdownTunnelChannel() {
     ::DestroyWindow(marshal_hwnd);
   }
 
-  std::lock_guard<std::mutex> lock(ProxyMutex());
+  // Рабочий поток с ProxyMutex может ждать нашего ответа на HWND_BROADCAST: прокачиваем посланные сообщения.
+  std::unique_lock<std::mutex> lock(ProxyMutex(), std::try_to_lock);
+  for (int i = 0; !lock.owns_lock() && i < 100; ++i) {
+    MSG msg = {};
+    ::PeekMessageW(&msg, nullptr, 0, 0, PM_NOREMOVE);
+    if (lock.try_lock()) break;
+    ::Sleep(15);
+  }
+  if (!lock.owns_lock()) return;
   std::wstring server;
   if (!OurSystemProxyActive(&server)) {
     return;
@@ -1495,36 +1517,65 @@ void RegisterKeqdroidTunnelChannel(flutter::FlutterEngine* engine) {
 
         if (call.method_name() == "setLaunchAtStartup") {
           const auto* args = std::get_if<flutter::EncodableMap>(call.arguments());
-          const auto flag = [args](const char* key) {
-            if (args == nullptr) return false;
-            const auto it = args->find(flutter::EncodableValue(key));
-            if (it == args->end()) return false;
-            const auto* value = std::get_if<bool>(&it->second);
-            return value != nullptr && *value;
-          };
-          // UAC только по переключателю в настройках, на старте задачу планировщика не трогаем
-          const bool ok = KeqdroidApplyAutostart(
-              flag("enabled"), flag("elevated"), flag("allowElevation"));
-          if (flag("enabled") && flag("approve")) KeqdroidUnblockAutostart();
-          result->Success(flutter::EncodableValue(ok));
+          const bool enabled = ArgBool(args, "enabled", false);
+          const bool elevated = ArgBool(args, "elevated", false);
+          const bool allow_elevation = ArgBool(args, "allowElevation", false);
+          const bool approve = ArgBool(args, "approve", false);
+          const uint64_t reply_id = ParkMethodResult(std::move(result));
+          if (reply_id == 0) return;
+          std::thread([enabled, elevated, allow_elevation, approve, reply_id]() {
+            if (g_shutting_down.load()) return;
+            // UAC только по переключателю в настройках, на старте задачу планировщика не трогаем
+            const bool ok =
+                KeqdroidApplyAutostart(enabled, elevated, allow_elevation);
+            if (enabled && approve) KeqdroidUnblockAutostart();
+            PostToPlatformThread([reply_id, ok]() {
+              auto pending = TakeMethodResult(reply_id);
+              if (pending) pending->Success(flutter::EncodableValue(ok));
+            });
+          }).detach();
           return;
         }
 
         if (call.method_name() == "isLaunchAtStartupBlocked") {
-          result->Success(
-              flutter::EncodableValue(KeqdroidIsAutostartBlocked()));
+          const uint64_t reply_id = ParkMethodResult(std::move(result));
+          if (reply_id == 0) return;
+          std::thread([reply_id]() {
+            if (g_shutting_down.load()) return;
+            const bool blocked = KeqdroidIsAutostartBlocked();
+            PostToPlatformThread([reply_id, blocked]() {
+              auto pending = TakeMethodResult(reply_id);
+              if (pending) pending->Success(flutter::EncodableValue(blocked));
+            });
+          }).detach();
           return;
         }
 
         if (call.method_name() == "isLaunchAtStartup") {
-          result->Success(
-              flutter::EncodableValue(KeqdroidIsAutostartEnabled()));
+          const uint64_t reply_id = ParkMethodResult(std::move(result));
+          if (reply_id == 0) return;
+          std::thread([reply_id]() {
+            if (g_shutting_down.load()) return;
+            const bool on = KeqdroidIsAutostartEnabled();
+            PostToPlatformThread([reply_id, on]() {
+              auto pending = TakeMethodResult(reply_id);
+              if (pending) pending->Success(flutter::EncodableValue(on));
+            });
+          }).detach();
           return;
         }
 
         if (call.method_name() == "isLaunchAtStartupElevated") {
-          result->Success(
-              flutter::EncodableValue(KeqdroidIsAutostartElevated()));
+          const uint64_t reply_id = ParkMethodResult(std::move(result));
+          if (reply_id == 0) return;
+          std::thread([reply_id]() {
+            if (g_shutting_down.load()) return;
+            const bool elevated = KeqdroidIsAutostartElevated();
+            PostToPlatformThread([reply_id, elevated]() {
+              auto pending = TakeMethodResult(reply_id);
+              if (pending) pending->Success(flutter::EncodableValue(elevated));
+            });
+          }).detach();
           return;
         }
 
@@ -1625,7 +1676,18 @@ void RegisterKeqdroidTunnelChannel(flutter::FlutterEngine* engine) {
         if (call.method_name() == "listProcesses") {
           const auto* args = std::get_if<flutter::EncodableMap>(call.arguments());
           const bool include_system = ArgBool(args, "includeSystem", false);
-          result->Success(flutter::EncodableValue(ListWindowsApps(include_system)));
+          const uint64_t reply_id = ParkMethodResult(std::move(result));
+          if (reply_id == 0) return;
+          std::thread([include_system, reply_id]() {
+            if (g_shutting_down.load()) return;
+            const HRESULT com = ::CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+            flutter::EncodableList apps = ListWindowsApps(include_system);
+            if (SUCCEEDED(com)) ::CoUninitialize();
+            PostToPlatformThread([reply_id, apps = std::move(apps)]() {
+              auto pending = TakeMethodResult(reply_id);
+              if (pending) pending->Success(flutter::EncodableValue(apps));
+            });
+          }).detach();
           return;
         }
 
@@ -1680,26 +1742,8 @@ void RegisterKeqdroidTunnelChannel(flutter::FlutterEngine* engine) {
 
         // pid ядер передаёт Dart, у раннера их нет
         if (call.method_name() == "getProcessResources") {
-          const auto encode = [](const ProcessResources& r) {
-            flutter::EncodableMap m;
-            m[flutter::EncodableValue("ok")] = flutter::EncodableValue(r.ok);
-            m[flutter::EncodableValue("privateBytes")] =
-                flutter::EncodableValue(static_cast<int64_t>(r.private_bytes));
-            m[flutter::EncodableValue("workingSet")] =
-                flutter::EncodableValue(static_cast<int64_t>(r.working_set));
-            m[flutter::EncodableValue("peakWorkingSet")] =
-                flutter::EncodableValue(static_cast<int64_t>(r.peak_working_set));
-            m[flutter::EncodableValue("handles")] =
-                flutter::EncodableValue(static_cast<int32_t>(r.handles));
-            m[flutter::EncodableValue("threads")] =
-                flutter::EncodableValue(static_cast<int32_t>(r.threads));
-            m[flutter::EncodableValue("gdiObjects")] =
-                flutter::EncodableValue(static_cast<int32_t>(r.gdi_objects));
-            m[flutter::EncodableValue("userObjects")] =
-                flutter::EncodableValue(static_cast<int32_t>(r.user_objects));
-            return flutter::EncodableValue(m);
-          };
-          flutter::EncodableMap cores;
+          std::vector<flutter::EncodableValue> core_names;
+          std::vector<uint32_t> batch_pids = {0};
           const auto* args = std::get_if<flutter::EncodableMap>(call.arguments());
           if (args != nullptr) {
             const auto it = args->find(flutter::EncodableValue("cores"));
@@ -1712,18 +1756,53 @@ void RegisterKeqdroidTunnelChannel(flutter::FlutterEngine* engine) {
                 if (const auto* v32 = std::get_if<int32_t>(&pid)) value = *v32;
                 if (const auto* v64 = std::get_if<int64_t>(&pid)) value = *v64;
                 if (value > 0) {
-                  cores[name] =
-                      encode(QueryProcessResources(static_cast<uint32_t>(value)));
+                  core_names.push_back(name);
+                  batch_pids.push_back(static_cast<uint32_t>(value));
                 }
               }
             }
           }
-          flutter::EncodableMap response;
-          response[flutter::EncodableValue("self")] =
-              encode(QueryProcessResources(0));
-          response[flutter::EncodableValue("cores")] =
-              flutter::EncodableValue(cores);
-          result->Success(flutter::EncodableValue(response));
+          const uint64_t reply_id = ParkMethodResult(std::move(result));
+          if (reply_id == 0) return;
+          std::thread([reply_id, core_names = std::move(core_names),
+                       batch_pids = std::move(batch_pids)]() {
+            if (g_shutting_down.load()) return;
+            const auto encode = [](const ProcessResources& r) {
+              flutter::EncodableMap m;
+              m[flutter::EncodableValue("ok")] = flutter::EncodableValue(r.ok);
+              m[flutter::EncodableValue("privateBytes")] =
+                  flutter::EncodableValue(static_cast<int64_t>(r.private_bytes));
+              m[flutter::EncodableValue("workingSet")] =
+                  flutter::EncodableValue(static_cast<int64_t>(r.working_set));
+              m[flutter::EncodableValue("peakWorkingSet")] =
+                  flutter::EncodableValue(
+                      static_cast<int64_t>(r.peak_working_set));
+              m[flutter::EncodableValue("handles")] =
+                  flutter::EncodableValue(static_cast<int32_t>(r.handles));
+              m[flutter::EncodableValue("threads")] =
+                  flutter::EncodableValue(static_cast<int32_t>(r.threads));
+              m[flutter::EncodableValue("gdiObjects")] =
+                  flutter::EncodableValue(static_cast<int32_t>(r.gdi_objects));
+              m[flutter::EncodableValue("userObjects")] =
+                  flutter::EncodableValue(static_cast<int32_t>(r.user_objects));
+              return flutter::EncodableValue(m);
+            };
+            const auto queried = QueryProcessResourcesBatch(batch_pids);
+            flutter::EncodableMap cores;
+            for (size_t i = 0; i < core_names.size() && i + 1 < queried.size();
+                 ++i) {
+              cores[core_names[i]] = encode(queried[i + 1]);
+            }
+            flutter::EncodableMap response;
+            response[flutter::EncodableValue("self")] =
+                encode(queried.empty() ? ProcessResources{} : queried[0]);
+            response[flutter::EncodableValue("cores")] =
+                flutter::EncodableValue(cores);
+            PostToPlatformThread([reply_id, response = std::move(response)]() {
+              auto pending = TakeMethodResult(reply_id);
+              if (pending) pending->Success(flutter::EncodableValue(response));
+            });
+          }).detach();
           return;
         }
 
@@ -1740,18 +1819,27 @@ void RegisterKeqdroidTunnelChannel(flutter::FlutterEngine* engine) {
               }
             }
           }
-          uint64_t in_octets = 0;
-          uint64_t out_octets = 0;
-          const bool ok =
-              ReadSessionTrafficCounters(mode.c_str(), &in_octets, &out_octets);
-          flutter::EncodableMap response;
-          response[flutter::EncodableValue("ok")] =
-              flutter::EncodableValue(ok);
-          response[flutter::EncodableValue("inOctets")] =
-              flutter::EncodableValue(static_cast<int64_t>(in_octets));
-          response[flutter::EncodableValue("outOctets")] =
-              flutter::EncodableValue(static_cast<int64_t>(out_octets));
-          result->Success(flutter::EncodableValue(response));
+          const uint64_t reply_id = ParkMethodResult(std::move(result));
+          if (reply_id == 0) return;
+          std::thread([reply_id, mode = std::move(mode)]() {
+            if (g_shutting_down.load()) return;
+            uint64_t in_octets = 0;
+            uint64_t out_octets = 0;
+            const bool ok = ReadSessionTrafficCounters(mode.c_str(), &in_octets,
+                                                       &out_octets);
+            PostToPlatformThread([reply_id, ok, in_octets, out_octets]() {
+              auto pending = TakeMethodResult(reply_id);
+              if (!pending) return;
+              flutter::EncodableMap response;
+              response[flutter::EncodableValue("ok")] =
+                  flutter::EncodableValue(ok);
+              response[flutter::EncodableValue("inOctets")] =
+                  flutter::EncodableValue(static_cast<int64_t>(in_octets));
+              response[flutter::EncodableValue("outOctets")] =
+                  flutter::EncodableValue(static_cast<int64_t>(out_octets));
+              pending->Success(flutter::EncodableValue(response));
+            });
+          }).detach();
           return;
         }
 
@@ -1774,13 +1862,22 @@ void RegisterKeqdroidTunnelChannel(flutter::FlutterEngine* engine) {
             result->Success();
             return;
           }
-          const std::wstring alias =
-              FindTunBypassInterface(static_cast<uint32_t>(tun_index), mihomo_rule);
-          if (alias.empty()) {
-            result->Success();
-          } else {
-            result->Success(flutter::EncodableValue(WideToUtf8(alias)));
-          }
+          const uint64_t reply_id = ParkMethodResult(std::move(result));
+          if (reply_id == 0) return;
+          std::thread([reply_id, tun_index, mihomo_rule]() {
+            if (g_shutting_down.load()) return;
+            const std::wstring alias = FindTunBypassInterface(
+                static_cast<uint32_t>(tun_index), mihomo_rule);
+            PostToPlatformThread([reply_id, alias]() {
+              auto pending = TakeMethodResult(reply_id);
+              if (!pending) return;
+              if (alias.empty()) {
+                pending->Success();
+              } else {
+                pending->Success(flutter::EncodableValue(WideToUtf8(alias)));
+              }
+            });
+          }).detach();
           return;
         }
 

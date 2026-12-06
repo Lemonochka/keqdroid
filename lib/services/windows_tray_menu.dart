@@ -150,13 +150,18 @@ class WindowsTrayMenu with TrayListener {
     final subsTag = Object.hashAll([
       for (final s in subs) Object.hash(s.id, s.name),
     ]);
+    // без shape: замеры задержки идут каждые 200 мс, а в меню трея входят только состав, подписки и имена
+    final serversTag = Object.hashAll([
+      for (final s in serversState.servers)
+        Object.hash(s.id, s.subscriptionId, s.cleanName),
+    ]);
     return (
       status,
       _busy,
       settings.connectionModeEnum,
       localeFromSettings(settings),
       PlatformDispatcher.instance.locale,
-      serversState.shape,
+      serversTag,
       serversState.activeServerId,
       subsTag,
     );
@@ -267,7 +272,7 @@ class WindowsTrayMenu with TrayListener {
     }
 
     int byName(ServerItem a, ServerItem b) =>
-        a.cleanName.toLowerCase().compareTo(b.cleanName.toLowerCase());
+        a.lowerCleanName.compareTo(b.lowerCleanName);
 
     MenuItem entry(ServerItem s) => MenuItem.checkbox(
       key: '$_serverPrefix${s.id}',

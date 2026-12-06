@@ -7,6 +7,7 @@
 #include <atomic>
 #include <memory>
 #include <thread>
+#include <unordered_map>
 #include <vector>
 
 namespace {
@@ -31,31 +32,36 @@ void PrefetchCommittedMemory() {
   }
 }
 
-// своего вызова для чужого процесса в Win32 нет, а снимок раз в десять минут ничего не стоит
-uint32_t ThreadCount(DWORD pid) {
+std::unordered_map<DWORD, uint32_t> ThreadCounts(
+    const std::vector<DWORD>& targets) {
+  std::unordered_map<DWORD, uint32_t> counts;
+  if (targets.empty()) return counts;
+  for (DWORD pid : targets) {
+    counts.emplace(pid, 0);
+  }
   HANDLE snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
-  if (snapshot == INVALID_HANDLE_VALUE) return 0;
+  if (snapshot == INVALID_HANDLE_VALUE) return counts;
   PROCESSENTRY32W entry{};
   entry.dwSize = sizeof(entry);
-  uint32_t threads = 0;
+  size_t remaining = counts.size();
   if (Process32FirstW(snapshot, &entry)) {
     do {
-      if (entry.th32ProcessID == pid) {
-        threads = entry.cntThreads;
-        break;
+      const auto it = counts.find(entry.th32ProcessID);
+      if (it != counts.end()) {
+        it->second = entry.cntThreads;
+        if (--remaining == 0) break;
       }
     } while (Process32NextW(snapshot, &entry));
   }
   CloseHandle(snapshot);
-  return threads;
+  return counts;
 }
 
-}  // namespace
-
-ProcessResources QueryProcessResources(uint32_t pid) {
+ProcessResources QuerySingleProcess(DWORD self_pid, uint32_t pid,
+                                    uint32_t threads) {
   ProcessResources out;
-  const bool self = pid == 0;
-  const DWORD target = self ? GetCurrentProcessId() : static_cast<DWORD>(pid);
+  const bool self = pid == 0 || static_cast<DWORD>(pid) == self_pid;
+  const DWORD target = self ? self_pid : static_cast<DWORD>(pid);
   HANDLE process =
       self ? GetCurrentProcess()
            : OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, target);
@@ -74,10 +80,36 @@ ProcessResources QueryProcessResources(uint32_t pid) {
   if (GetProcessHandleCount(process, &handles)) out.handles = handles;
   out.gdi_objects = GetGuiResources(process, GR_GDIOBJECTS);
   out.user_objects = GetGuiResources(process, GR_USEROBJECTS);
-  out.threads = ThreadCount(target);
+  out.threads = threads;
 
   if (!self) CloseHandle(process);
   return out;
+}
+
+}  // namespace
+
+ProcessResources QueryProcessResources(uint32_t pid) {
+  return QueryProcessResourcesBatch({pid}).front();
+}
+
+std::vector<ProcessResources> QueryProcessResourcesBatch(
+    const std::vector<uint32_t>& pids) {
+  std::vector<ProcessResources> results;
+  results.reserve(pids.size());
+  if (pids.empty()) return results;
+  const DWORD self_pid = GetCurrentProcessId();
+  std::vector<DWORD> targets;
+  targets.reserve(pids.size());
+  for (uint32_t pid : pids) {
+    targets.push_back(pid == 0 ? self_pid : static_cast<DWORD>(pid));
+  }
+  const auto thread_counts = ThreadCounts(targets);
+  for (size_t i = 0; i < pids.size(); ++i) {
+    const auto it = thread_counts.find(targets[i]);
+    const uint32_t threads = it == thread_counts.end() ? 0 : it->second;
+    results.push_back(QuerySingleProcess(self_pid, pids[i], threads));
+  }
+  return results;
 }
 
 void PrefetchOwnMemory(DWORD wait_ms) {

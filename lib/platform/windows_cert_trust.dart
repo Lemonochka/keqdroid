@@ -19,30 +19,36 @@ class WindowsSystemTrust extends HttpOverrides {
 }
 
 const _verdictTtl = Duration(hours: 6);
+const _untrustedTtl = Duration(seconds: 15);
 const _maxCachedVerdicts = 256;
-final _trustedUntil = <String, DateTime>{};
+const _urlRetrievalTimeoutMs = 2500;
+final _verdicts = <String, ({bool trusted, DateTime until})>{};
 
 @visibleForTesting
 bool Function(Uint8List der, String host)? debugVerifyWindowsCert;
+
+@visibleForTesting
+void resetWindowsCertTrustCacheForTest() => _verdicts.clear();
 
 bool windowsTrustsCertificate(Uint8List der, String host) {
   final override = debugVerifyWindowsCert;
   if (override != null) return override(der, host);
   final key = '$host ${sha256.convert(der)}';
   final now = DateTime.now();
-  final until = _trustedUntil[key];
-  if (until != null) {
-    if (now.isBefore(until)) return true;
-    _trustedUntil.remove(key);
+  final cached = _verdicts[key];
+  if (cached != null) {
+    if (now.isBefore(cached.until)) return cached.trusted;
+    _verdicts.remove(key);
   }
   final trusted = _verify(der, host);
-  // отказ не кэшируем: при старте до подъёма сети Windows не докачает промежуточный УЦ по AIA
-  if (trusted) {
-    if (_trustedUntil.length >= _maxCachedVerdicts) {
-      _trustedUntil.remove(_trustedUntil.keys.first);
-    }
-    _trustedUntil[key] = now.add(_verdictTtl);
+  // отказ держим недолго: пачка параллельных проб не зовёт CryptoAPI 16 раз, а через 15 с сеть успеет подняться для AIA
+  if (_verdicts.length >= _maxCachedVerdicts) {
+    _verdicts.remove(_verdicts.keys.first);
   }
+  _verdicts[key] = (
+    trusted: trusted,
+    until: now.add(trusted ? _verdictTtl : _untrustedTtl),
+  );
   AppLogger.instance.info(
     trusted
         ? 'TLS $host: Dart could not verify the chain, Windows trusts it'
@@ -71,10 +77,22 @@ final class _UsageMatch extends Struct {
   external _EnhkeyUsage usage;
 }
 
+// CERT_CHAIN_PARA с CERT_CHAIN_PARA_HAS_EXTRA_FIELDS (wincrypt.h) для ограничения dwUrlRetrievalTimeout
 final class _ChainPara extends Struct {
   @Uint32()
   external int size;
   external _UsageMatch requestedUsage;
+  external _UsageMatch requestedIssuancePolicy;
+  @Uint32()
+  external int urlRetrievalTimeout;
+  @Int32()
+  external int checkRevocationFreshnessTime;
+  @Uint32()
+  external int revocationFreshnessTime;
+  external Pointer<Void> cacheResync;
+  external Pointer<Void> strongSignPara;
+  @Uint32()
+  external int strongSignFlags;
 }
 
 final class _SslPolicyPara extends Struct {
@@ -185,7 +203,8 @@ bool _verify(Uint8List der, String host) {
         ..size = sizeOf<_ChainPara>()
         ..requestedUsage.type = 0
         ..requestedUsage.usage.count = 1
-        ..requestedUsage.usage.identifiers = serverAuth;
+        ..requestedUsage.usage.identifiers = serverAuth
+        ..urlRetrievalTimeout = _urlRetrievalTimeoutMs;
       if (_getChain(
             nullptr,
             context,
