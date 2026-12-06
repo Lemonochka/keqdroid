@@ -5,6 +5,7 @@ import 'core_config_guard.dart';
 import 'deprecated_xray_fields.dart';
 import 'geo_asset_index.dart';
 import 'geo_rule_sanitizer.dart';
+import 'multi_ping_config.dart';
 import 'proxy_link.dart';
 import 'removed_tls_fields.dart';
 import 'rule_lists.dart';
@@ -19,6 +20,8 @@ class CustomXrayConfig {
     'blackhole',
     'dns',
     'loopback',
+    'direct',
+    'block',
   };
 
   static const _requiredKey = 'outbounds';
@@ -251,14 +254,16 @@ class CustomXrayConfig {
   // без domainStrategy на доменном прокси-аутбаунде xray обходит dns.hosts и зовёт системный dialer (dialer.go)
   static void _ensureOutboundDomainStrategy(
     Map<String, dynamic> outbound,
-    String domainStrategy,
-  ) {
+    String domainStrategy, {
+    Set<String>? allowedHosts,
+  }) {
     final protocol = outbound['protocol']?.toString().toLowerCase() ?? '';
     if (_localOutboundProtocols.contains(protocol)) return;
     if (_dialerProxyOf(outbound) != null) return;
     final hasDomain = _allEndpointsOf(outbound).any((ep) {
       final host = ProxyLink.unbracketHost(ep.address.trim());
-      return host.isNotEmpty && InternetAddress.tryParse(host) == null;
+      if (host.isEmpty || InternetAddress.tryParse(host) != null) return false;
+      return allowedHosts == null || allowedHosts.contains(host.toLowerCase());
     });
     if (!hasDomain) return;
     final stream = _asStringMap(
@@ -369,24 +374,23 @@ class CustomXrayConfig {
         routingMap,
       )?.where(_isDefaultExitRule).firstOrNull;
       if (catchAll != null) {
-        final balancerTag = catchAll['balancerTag']?.toString().trim() ?? '';
-        if (balancerTag.isNotEmpty) {
-          final resolved = _resolveBalancerTags(
-            routingMap,
-            balancerTag,
-            nonLocalTags,
-            outboundsByTag: outboundsByTag,
-            maxCandidates: maxCandidates,
-          );
-          if (resolved.isNotEmpty) {
-            return resolved;
-          }
-        }
         final outboundTag = catchAll['outboundTag']?.toString().trim() ?? '';
-        if (outboundTag.isNotEmpty &&
-            !localTags.contains(outboundTag) &&
-            nonLocalTags.contains(outboundTag)) {
-          return [outboundTag];
+        if (outboundTag.isNotEmpty) {
+          if (nonLocalTags.contains(outboundTag)) return [outboundTag];
+        } else {
+          final balancerTag = catchAll['balancerTag']?.toString().trim() ?? '';
+          if (balancerTag.isNotEmpty) {
+            final resolved = _resolveBalancerTags(
+              routingMap,
+              balancerTag,
+              nonLocalTags,
+              outboundsByTag: outboundsByTag,
+              maxCandidates: maxCandidates,
+            );
+            if (resolved.isNotEmpty) {
+              return resolved;
+            }
+          }
         }
       }
     }
@@ -413,7 +417,7 @@ class CustomXrayConfig {
     }
     if (balancer == null) return const [];
 
-    final selectors = _stringList(balancer['selector']);
+    final selectors = _rawSelectorList(balancer['selector']);
     final matched = <String>[
       for (final tag in nonLocalTags)
         if (selectors.any(tag.startsWith)) tag,
@@ -477,7 +481,10 @@ class CustomXrayConfig {
       if (o == null) return false;
       if (_dialerProxyOf(o) != null) return true;
       final stream = o['streamSettings'];
-      return stream is Map && stream['finalmask'] != null;
+      if (stream is! Map) return false;
+      final mask = stream['finalmask'];
+      return (mask is Map && mask.isNotEmpty) ||
+          (mask is List && mask.isNotEmpty);
     }
 
     String signature(String tag) {
@@ -487,11 +494,50 @@ class CustomXrayConfig {
       if (ep == null || ep.address.isEmpty) return tag;
       final proto = o['protocol']?.toString().toLowerCase() ?? '';
       final stream = o['streamSettings'];
-      final net = stream is Map ? (stream['network']?.toString() ?? '') : '';
+      final netRaw = stream is Map ? (stream['network']?.toString() ?? '') : '';
+      final net = netRaw.isEmpty ? 'tcp' : netRaw;
       final sec = stream is Map ? (stream['security']?.toString() ?? '') : '';
       final dialer = _dialerProxyOf(o) ?? '';
-      final hasMask = stream is Map && stream['finalmask'] != null;
-      return '$proto|${ep.address}:${ep.port}|$net|$sec|$dialer|$hasMask';
+      var sni = '';
+      var extraTransport = '';
+      var maskSig = '';
+      if (stream is Map) {
+        final tls = stream['tlsSettings'] ?? stream['realitySettings'];
+        if (tls is Map) {
+          sni = tls['serverName']?.toString() ?? '';
+        }
+        final transport =
+            stream['xhttpSettings'] ??
+            stream['splithttpSettings'] ??
+            stream['wsSettings'] ??
+            stream['httpupgradeSettings'] ??
+            stream['grpcSettings'];
+        if (transport is Map) {
+          extraTransport =
+              '${transport['mode'] ?? ''}|${transport['host'] ?? ''}|${transport['path'] ?? ''}|${transport['serviceName'] ?? ''}';
+        }
+        final mask = stream['finalmask'];
+        if ((mask is Map && mask.isNotEmpty) ||
+            (mask is List && mask.isNotEmpty)) {
+          maskSig = jsonEncode(mask);
+        }
+      }
+      var flow = '';
+      final settings = o['settings'];
+      if (settings is Map && settings['vnext'] is List) {
+        for (final v in settings['vnext'] as List) {
+          if (v is Map && v['users'] is List) {
+            for (final u in v['users'] as List) {
+              if (u is Map && (u['flow']?.toString() ?? '').isNotEmpty) {
+                flow = u['flow'].toString();
+                break;
+              }
+            }
+          }
+          if (flow.isNotEmpty) break;
+        }
+      }
+      return '$proto|${ep.address}:${ep.port}|$net|$sec|$sni|$flow|$extraTransport|$dialer|$maskSig';
     }
 
     final picked = <String>[];
@@ -513,21 +559,28 @@ class CustomXrayConfig {
       if (hasBypass(tag)) pickedHasBypass = true;
     }
 
-    for (var g = 0; g < groups.length && picked.length < maxCandidates; g++) {
-      final group = groups[g];
+    final groupUniques = <List<String>>[];
+    final allDupes = <String>[];
+    for (final group in groups) {
       final unique = <String>[];
-      final dupes = <String>[];
       for (final tag in group) {
         final sig = signature(tag);
         if (seenSignatures.add(sig)) {
           unique.add(tag);
         } else {
-          dupes.add(tag);
+          allDupes.add(tag);
         }
       }
+      groupUniques.add(unique);
+    }
 
-      // первый выход в группе минимального веса должен сохранять первое место в выдаче
-      final remaining = [...unique];
+    for (
+      var g = 0;
+      g < groupUniques.length && picked.length < maxCandidates;
+      g++
+    ) {
+      final remaining = groupUniques[g];
+      // одиночный пинг и первая пачка берут нулевой тег списка
       if (g == 0 && remaining.isNotEmpty) {
         take(remaining.removeAt(0));
       }
@@ -539,6 +592,16 @@ class CustomXrayConfig {
             take(remaining.removeAt(bypassIdx));
             break;
           }
+          var tookFromLater = false;
+          for (var k = g + 1; k < groupUniques.length; k++) {
+            final laterIdx = groupUniques[k].indexWhere(hasBypass);
+            if (laterIdx >= 0) {
+              take(groupUniques[k].removeAt(laterIdx));
+              tookFromLater = true;
+              break;
+            }
+          }
+          if (tookFromLater) break;
         }
         var nextIdx = remaining.indexWhere((tag) {
           final ep = outboundsByTag[tag] != null
@@ -561,11 +624,11 @@ class CustomXrayConfig {
         if (nextIdx < 0) nextIdx = 0;
         take(remaining.removeAt(nextIdx));
       }
+    }
 
-      for (final tag in dupes) {
-        if (picked.length >= maxCandidates) break;
-        take(tag);
-      }
+    for (final tag in allDupes) {
+      if (picked.length >= maxCandidates) break;
+      take(tag);
     }
     return picked;
   }
@@ -577,6 +640,14 @@ class CustomXrayConfig {
     List<String> tags,
   ) {
     final strategy = balancer['strategy'];
+    final strategyType = strategy is Map
+        ? strategy['type']?.toString().trim().toLowerCase()
+        : null;
+    if (strategyType != null &&
+        strategyType.isNotEmpty &&
+        strategyType != 'leastload') {
+      return {for (final tag in tags) tag: 1.0};
+    }
     final settings = strategy is Map ? strategy['settings'] : null;
     final costs = settings is Map ? settings['costs'] : null;
     if (costs is! List || costs.isEmpty) {
@@ -592,10 +663,9 @@ class CustomXrayConfig {
         if (!isRegexp) {
           if (tag.contains(find)) matched = find;
         } else {
-          try {
-            matched = RegExp(find).firstMatch(tag)?.group(0) ?? '';
-          } on FormatException {
-            matched = '';
+          final re = MultiPingConfig.compileMihomoRegexp(find);
+          if (re != null) {
+            matched = re.firstMatch(tag)?.group(0) ?? '';
           }
         }
         if (matched.isEmpty) continue;
@@ -867,6 +937,7 @@ class CustomXrayConfig {
     List<Map<String, dynamic>> appendRules = const [],
     GeoAssetIndex? geoIndex,
     String? domainStrategy,
+    Set<String>? domainStrategyHosts,
   }) {
     final out = <String, dynamic>{};
     for (final entry in _deepCopy(json).entries) {
@@ -899,7 +970,11 @@ class CustomXrayConfig {
               ? (() {
                   final o = _withoutReverse(_asStringMap(outbound));
                   if (domainStrategy != null) {
-                    _ensureOutboundDomainStrategy(o, domainStrategy);
+                    _ensureOutboundDomainStrategy(
+                      o,
+                      domainStrategy,
+                      allowedHosts: domainStrategyHosts,
+                    );
                   }
                   return o;
                 })()
@@ -995,6 +1070,8 @@ class CustomXrayConfig {
         if (const {
           'freedom',
           'blackhole',
+          'direct',
+          'block',
         }.contains(outbound['protocol']?.toString().toLowerCase()))
           outbound['tag']?.toString() ?? '',
     }..remove('');
@@ -1018,22 +1095,23 @@ class CustomXrayConfig {
       _asStringMap(routing),
     )?.where(_isDefaultExitRule).firstOrNull;
     if (catchAll == null) return null;
+    final outbound = catchAll['outboundTag']?.toString().trim() ?? '';
+    if (outbound.isNotEmpty) {
+      final local = {
+        for (final o in _outboundsOf(json))
+          if (_localOutboundProtocols.contains(
+            o['protocol']?.toString().toLowerCase(),
+          ))
+            o['tag']?.toString().trim(),
+      };
+      if (outbound == primaryOutboundTag || local.contains(outbound)) {
+        return null;
+      }
+      return {'outboundTag': outbound};
+    }
     final balancer = catchAll['balancerTag']?.toString().trim() ?? '';
     if (balancer.isNotEmpty) return {'balancerTag': balancer};
-    final outbound = catchAll['outboundTag']?.toString().trim() ?? '';
-    final local = {
-      for (final o in _outboundsOf(json))
-        if (_localOutboundProtocols.contains(
-          o['protocol']?.toString().toLowerCase(),
-        ))
-          o['tag']?.toString().trim(),
-    };
-    if (outbound.isEmpty ||
-        outbound == primaryOutboundTag ||
-        local.contains(outbound)) {
-      return null;
-    }
-    return {'outboundTag': outbound};
+    return null;
   }
 
   bool get hasProviderDns => authorDns != null;
@@ -1050,61 +1128,101 @@ class CustomXrayConfig {
     return after < before;
   }
 
+  static bool _hasRuleEntries(Object? raw) =>
+      (raw is List &&
+          raw.any((e) => e != null && e.toString().trim().isNotEmpty)) ||
+      (raw is String && raw.trim().isNotEmpty);
+
   static bool _isProviderSiteRule(
     Map<String, dynamic> rule,
     Set<String> local,
   ) =>
       local.contains(rule['outboundTag']?.toString()) &&
-      (rule['domain'] != null ||
-          rule['domains'] != null ||
-          rule['ip'] != null);
-
-  static const _ruleMetaKeys = {
-    'type',
-    'ruleTag',
-    'outboundTag',
-    'balancerTag',
-  };
+      (_hasRuleEntries(rule['domain']) ||
+          _hasRuleEntries(rule['domains']) ||
+          _hasRuleEntries(rule['ip']));
 
   // порт 0-65535 и ip 0.0.0.0/0, ::/0 тоже catch-all (шаблон панели 16.11.2026);
   // правило только на ::/0 или udp не ловит IPv4 TCP и не перебивает выход ниже
   static bool _isCatchAll(Map<String, dynamic> rule) =>
-      _matchesCatchAll(rule, ipv6OnlyCounts: true);
+      _matchesCatchAll(rule, ipv6OnlyCounts: true, singleNetworkCounts: true);
 
   static bool _isDefaultExitRule(Map<String, dynamic> rule) =>
-      _matchesCatchAll(rule, ipv6OnlyCounts: false);
+      _matchesCatchAll(rule, ipv6OnlyCounts: false, singleNetworkCounts: false);
+
+  static bool _coversAllIpv4(Iterable<String> ips) {
+    final set = ips.toSet();
+    return set.contains('0.0.0.0/0') ||
+        (set.contains('0.0.0.0/1') && set.contains('128.0.0.0/1'));
+  }
+
+  static bool _coversAllIpv6(Iterable<String> ips) {
+    final set = ips.toSet();
+    return set.contains('::/0') ||
+        set.contains('::0/0') ||
+        (set.contains('::/1') && set.contains('8000::/1'));
+  }
 
   static bool _matchesCatchAll(
     Map<String, dynamic> rule, {
     required bool ipv6OnlyCounts,
+    required bool singleNetworkCounts,
   }) {
+    Object? rawNetwork;
+    Object? rawPort;
+    Object? rawIp;
     for (final entry in rule.entries) {
-      if (entry.value == null || _ruleMetaKeys.contains(entry.key)) continue;
-      if (entry.key == 'network' || entry.key == 'port' || entry.key == 'ip') {
+      final folded = CoreConfigGuard.foldGoAsciiKey(entry.key);
+      if (!_ruleConditionFields.contains(folded)) continue;
+      final val = entry.value;
+      if (val == null) continue;
+      if (val is List && val.isEmpty) continue;
+      if (val is Map && val.isEmpty) continue;
+      if (val is String && val.trim().isEmpty) continue;
+      if (folded == 'network') {
+        rawNetwork = val;
+        continue;
+      }
+      if (folded == 'port') {
+        rawPort = val;
+        continue;
+      }
+      if (folded == 'ip') {
+        rawIp = val;
         continue;
       }
       return false;
     }
-    final rawNetwork = rule['network'];
-    if (rawNetwork != null) {
+    if (rawNetwork != null && !singleNetworkCounts) {
       final nets = {for (final n in _stringList(rawNetwork)) n.toLowerCase()};
-      if (!nets.contains('tcp')) return false;
+      if (nets.isNotEmpty && !nets.contains('tcp')) return false;
     }
-    final rawPort = rule['port'];
     if (rawPort != null) {
       final port = rawPort.toString().replaceAll(' ', '');
       if (port != '0-65535' && port != '1-65535') return false;
     }
-    final rawIp = rule['ip'];
     if (rawIp != null) {
       final ips = _stringList(rawIp);
-      if (ipv6OnlyCounts) {
-        if (!ips.any(_anyAddress.contains)) return false;
-      } else if (!ips.contains('0.0.0.0/0')) {
-        return false;
+      if (ips.isNotEmpty) {
+        if (ipv6OnlyCounts) {
+          if (!_coversAllIpv4(ips) && !_coversAllIpv6(ips)) return false;
+        } else if (!_coversAllIpv4(ips)) {
+          return false;
+        }
       }
     }
     return true;
+  }
+
+  static List<String> _rawSelectorList(Object? raw) {
+    if (raw is List) {
+      return [
+        for (final item in raw)
+          if (item != null) item.toString(),
+      ];
+    }
+    if (raw is String) return raw.split(',');
+    return const [];
   }
 
   static List<String> _stringList(Object? raw) {
@@ -1123,8 +1241,6 @@ class CustomXrayConfig {
     }
     return const [];
   }
-
-  static const _anyAddress = {'0.0.0.0/0', '::/0'};
 
   // перевод устаревших полей правит карты на месте: без копии второй сбор того же конфига терял поля
   static Map<String, dynamic> _deepCopy(Map<String, dynamic> map) =>
@@ -1159,29 +1275,55 @@ class CustomXrayConfig {
     Map<String, dynamic> outbound,
   ) sync* {
     final settings = outbound['settings'];
-    if (settings is! Map) return;
-    final s = _asStringMap(settings);
+    if (settings is Map) {
+      final s = _asStringMap(settings);
 
-    for (final key in const ['vnext', 'servers']) {
-      final list = s[key];
-      if (list is! List) continue;
-      for (final item in list) {
-        if (item is! Map) continue;
-        final entry = _endpointFields(_asStringMap(item));
-        if (entry != null) yield entry;
+      for (final key in const ['vnext', 'servers']) {
+        final list = s[key];
+        if (list is! List) continue;
+        for (final item in list) {
+          if (item is! Map) continue;
+          final entry = _endpointFields(_asStringMap(item));
+          if (entry != null) yield entry;
+        }
+      }
+
+      final flat = _endpointFields(s);
+      if (flat != null) yield flat;
+
+      final peers = s['peers'];
+      if (peers is List) {
+        for (final peer in peers) {
+          if (peer is! Map) continue;
+          final endpoint = _asStringMap(peer)['endpoint']?.toString() ?? '';
+          final split = _splitHostPort(endpoint);
+          if (split != null) yield split;
+        }
       }
     }
 
-    final flat = _endpointFields(s);
-    if (flat != null) yield flat;
-
-    final peers = s['peers'];
-    if (peers is List) {
-      for (final peer in peers) {
-        if (peer is! Map) continue;
-        final endpoint = _asStringMap(peer)['endpoint']?.toString() ?? '';
-        final split = _splitHostPort(endpoint);
-        if (split != null) yield split;
+    final stream = outbound['streamSettings'];
+    if (stream is Map) {
+      final st = _asStringMap(stream);
+      final sock = _endpointFields(st);
+      if (sock != null) yield sock;
+      for (final key in const ['xhttpSettings', 'splithttpSettings']) {
+        final cfg = st[key];
+        if (cfg is! Map) continue;
+        final cfgMap = _asStringMap(cfg);
+        final dl = cfgMap['downloadSettings'];
+        if (dl is Map) {
+          final ep = _endpointFields(_asStringMap(dl));
+          if (ep != null) yield ep;
+        }
+        final extra = cfgMap['extra'];
+        if (extra is Map) {
+          final dlExtra = _asStringMap(extra)['downloadSettings'];
+          if (dlExtra is Map) {
+            final ep = _endpointFields(_asStringMap(dlExtra));
+            if (ep != null) yield ep;
+          }
+        }
       }
     }
   }
@@ -1238,6 +1380,8 @@ class CustomXrayConfig {
   final dnsServerTags = <String>{};
   final rawDns = config['dns'];
   if (rawDns is Map) {
+    final topTag = rawDns['tag']?.toString().trim() ?? '';
+    if (topTag.isNotEmpty) dnsServerTags.add(topTag);
     final servers = rawDns['servers'];
     if (servers is List) {
       for (final s in servers) {
@@ -1253,15 +1397,11 @@ class CustomXrayConfig {
   final tags = <String>[];
   for (final rule in rules) {
     if (rule is! Map) continue;
-    final raw = rule['inboundTag'];
-    final ruleTags = switch (raw) {
-      String s => [s],
-      List<Object?> l => [for (final t in l) t.toString()],
-      _ => const <String>[],
-    }.where((t) => t.trim().isNotEmpty).toList();
+    final ruleTags = CustomXrayConfig._stringList(rule['inboundTag']);
     if (ruleTags.isEmpty) continue;
-    if (ruleTags.any(keptTags.contains)) continue;
-    if (ruleTags.every(dnsServerTags.contains)) continue;
+    if (ruleTags.any((t) => keptTags.contains(t) || dnsServerTags.contains(t))) {
+      continue;
+    }
     if (dnsOutbounds.contains(rule['outboundTag']?.toString())) continue;
     dead++;
     tags.addAll(ruleTags);

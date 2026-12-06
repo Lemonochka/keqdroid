@@ -93,14 +93,32 @@ void main() {
           'protocol': ['bittorrent'],
           'outboundTag': 'direct',
         },
-        {'port': '53', 'outboundTag': 'direct'},
-        {'network': 'udp', 'outboundTag': 'block'},
+        {'port': '53', 'domain': <String>[], 'outboundTag': 'direct'},
         {
           'inboundTag': ['dns-in'],
           'outboundTag': 'dns-out',
         },
       ];
       expect(kept(rules), rules);
+    });
+
+    test('общее UDP-правило и catch-all с domainMatcher уходят при без-правил', () {
+      expect(
+        kept([
+          {'network': 'udp', 'outboundTag': 'block'},
+          {
+            'type': 'field',
+            'domainMatcher': 'hybrid',
+            'network': 'tcp,udp',
+            'outboundTag': 'direct',
+          },
+          {
+            'ip': ['0.0.0.0/1', '128.0.0.0/1'],
+            'outboundTag': 'direct',
+          },
+        ]),
+        isEmpty,
+      );
     });
 
     test('его «всё остальное» уходит, к какому бы узлу оно ни вело', () {

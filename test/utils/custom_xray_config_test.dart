@@ -800,7 +800,7 @@ void main() {
       }
     ],
     "rules": [
-      {"type": "field", "domain": ["domain:magnit.help"], "outboundTag": "proxy"},
+      {"type": "field", "domain": ["domain:panel.example"], "outboundTag": "proxy"},
       {"type": "field", "ip": ["::/0"], "outboundTag": "block"},
       {"type": "field", "network": "udp", "outboundTag": "block"},
       {"type": "field", "domain": ["domain:ya.ru"], "outboundTag": "direct"},
@@ -1020,6 +1020,98 @@ void main() {
           ),
           isEmpty,
         );
+        // когда authorDns активен без bootstrap-сервера, вторичные домены не получают domainStrategy, чтобы не петлять в authorDns
+        final keepingOutbounds = (keepingAuthorDns['outbounds'] as List)
+            .whereType<Map<Object?, Object?>>()
+            .toList();
+        final primarySock =
+            ((keepingOutbounds.firstWhere((o) => o['tag'] == 'proxy')['streamSettings']
+                as Map)['sockopt'] as Map?)?['domainStrategy'];
+        final secondSock =
+            ((keepingOutbounds.firstWhere((o) => o['tag'] == 'proxy-2')['streamSettings']
+                as Map)['sockopt'] as Map?)?['domainStrategy'];
+        expect(primarySock, isNotNull);
+        expect(secondSock, isNull);
+
+        // если первый узел задан IP-литералом или resolvedServerIp не передан, но bootstrap DNS включён, доменные узлы всё равно получают domainStrategy
+        final ipFirstJson = jsonEncode({
+          'routing': {
+            'balancers': [
+              {
+                'tag': 'Auto_Balancer',
+                'selector': ['proxy'],
+              },
+            ],
+            'rules': [
+              {
+                'type': 'field',
+                'network': 'tcp,udp',
+                'balancerTag': 'Auto_Balancer',
+              },
+            ],
+          },
+          'outbounds': [
+            {
+              'tag': 'proxy',
+              'protocol': 'vless',
+              'settings': {
+                'vnext': [
+                  {
+                    'address': '198.51.100.1',
+                    'port': 443,
+                    'users': [
+                      {
+                        'id': '00000000-0000-4000-8000-000000000001',
+                        'encryption': 'none',
+                      },
+                    ],
+                  },
+                ],
+              },
+              'streamSettings': {'network': 'tcp', 'security': 'tls'},
+            },
+            {
+              'tag': 'proxy-2',
+              'protocol': 'vless',
+              'settings': {
+                'vnext': [
+                  {
+                    'address': 'b.example.net.',
+                    'port': 443,
+                    'users': [
+                      {
+                        'id': '00000000-0000-4000-8000-000000000001',
+                        'encryption': 'none',
+                      },
+                    ],
+                  },
+                ],
+              },
+              'streamSettings': {'network': 'tcp', 'security': 'tls'},
+            },
+          ],
+        });
+        final ipFirstOut = _decode(
+          ConfigGeneratorV2.generateConfig(ipFirstJson, settings),
+        );
+        final ipFirstBoot = ((ipFirstOut['dns'] as Map)['servers'] as List)
+            .whereType<Map<Object?, Object?>>()
+            .where((s) => s['skipFallback'] == true)
+            .toList();
+        expect(
+          ipFirstBoot.any(
+            (s) => (s['domains'] as List?)?.contains('full:b.example.net') == true,
+          ),
+          isTrue,
+        );
+        final ipFirstSecond = (ipFirstOut['outbounds'] as List)
+            .whereType<Map<Object?, Object?>>()
+            .firstWhere((o) => o['tag'] == 'proxy-2');
+        expect(
+          ((ipFirstSecond['streamSettings'] as Map)['sockopt']
+              as Map?)?['domainStrategy'],
+          isNotNull,
+        );
       },
     );
 
@@ -1146,15 +1238,184 @@ void main() {
         )!.pingExitTags();
         expect(penalizedTags, hasLength(6));
         expect(penalizedTags, isNot(contains('proxy-h4-heavy')));
+
+        // 6 обычных узлов в основной группе, finalmask с повышенным cost попадает 6-м, а флаг (?i) работает
+        final crossGroupJson = jsonEncode({
+          'routing': {
+            'balancers': [
+              {
+                'tag': 'Auto_Balancer',
+                'selector': ['proxy'],
+                'strategy': {
+                  'type': 'leastLoad',
+                  'settings': {
+                    'costs': [
+                      {'match': '(?i)bypass', 'value': 10, 'regexp': true},
+                    ],
+                  },
+                },
+                'fallbackTag': 'fallback-mask',
+              },
+            ],
+            'rules': [
+              {
+                'type': 'field',
+                'network': 'tcp,udp',
+                'balancerTag': 'Auto_Balancer',
+              },
+            ],
+          },
+          'outbounds': [
+            node('proxy-1', 'p1.example', 443),
+            node('proxy-2', 'p2.example', 443),
+            node('proxy-3', 'p3.example', 443),
+            node('proxy-4', 'p4.example', 443),
+            node('proxy-5', 'p5.example', 443),
+            node('proxy-6', 'p6.example', 443),
+            node('proxy-bypass', 'p7.example', 443, finalmask: mask),
+            node('fallback-mask', 'fb.example', 443, finalmask: mask),
+          ],
+        });
+        final crossTags = CustomXrayConfig.tryParse(crossGroupJson)!.pingExitTags();
+        expect(crossTags, hasLength(6));
+        expect(crossTags.last, 'proxy-bypass');
+
+        // разные SNI на одном IP:443 не считаются дублями и сохраняются
+        final sniJson = jsonEncode({
+          'routing': {
+            'balancers': [
+              {
+                'tag': 'Auto_Balancer',
+                'selector': ['proxy'],
+              },
+            ],
+            'rules': [
+              {
+                'type': 'field',
+                'network': 'tcp,udp',
+                'balancerTag': 'Auto_Balancer',
+              },
+            ],
+          },
+          'outbounds': [
+            {
+              'tag': 'proxy-1',
+              'protocol': 'vless',
+              'settings': node('proxy-1', 'same.example', 443)['settings'],
+              'streamSettings': {
+                'network': 'tcp',
+                'security': 'reality',
+                'realitySettings': {'serverName': 'one.example'},
+              },
+            },
+            {
+              'tag': 'proxy-2',
+              'protocol': 'vless',
+              'settings': node('proxy-2', 'same.example', 443)['settings'],
+              'streamSettings': {
+                'network': 'tcp',
+                'security': 'reality',
+                'realitySettings': {'serverName': 'two.example'},
+              },
+            },
+            {
+              'tag': 'proxy-3',
+              'protocol': 'vless',
+              'settings': node('proxy-3', 'other1.example', 443)['settings'],
+              'streamSettings': {
+                'network': 'tcp',
+                'security': 'reality',
+                'realitySettings': {'serverName': 'o1.example'},
+              },
+            },
+            {
+              'tag': 'proxy-4',
+              'protocol': 'vless',
+              'settings': node('proxy-4', 'other1.example', 443)['settings'],
+              'streamSettings': {
+                'network': 'tcp',
+                'security': 'reality',
+                'realitySettings': {'serverName': 'o1.example'},
+              },
+            },
+            node('proxy-5', 'other2.example', 443),
+            node('proxy-6', 'other3.example', 443),
+            node('proxy-7', 'other4.example', 443),
+          ],
+        });
+        final sniTags = CustomXrayConfig.tryParse(sniJson)!.pingExitTags();
+        expect(sniTags, containsAll(['proxy-1', 'proxy-2']));
+        expect(sniTags, isNot(contains('proxy-4')));
+      },
+    );
+
+    test(
+      'outboundTag сильнее balancerTag, а protocol direct/block считаются локальными',
+      () {
+        final bothTags = CustomXrayConfig.tryParse(
+          jsonEncode({
+            'outbounds': [
+              {'tag': 'proxy-a', 'protocol': 'vless'},
+              {'tag': 'proxy-b', 'protocol': 'vless'},
+              {'tag': 'direct-alias', 'protocol': 'direct'},
+            ],
+            'routing': {
+              'balancers': [
+                {
+                  'tag': 'lb',
+                  'selector': ['proxy-b'],
+                },
+              ],
+              'rules': [
+                {
+                  'type': 'field',
+                  'network': 'tcp,udp',
+                  'outboundTag': 'proxy-a',
+                  'balancerTag': 'lb',
+                },
+              ],
+            },
+          }),
+        )!;
+        expect(bothTags.pingExitTags(), ['proxy-a']);
+        expect(bothTags.providerExit, isNull);
+
+        final aliasDirect = CustomXrayConfig.tryParse(
+          jsonEncode({
+            'outbounds': [
+              {'tag': 'proxy-a', 'protocol': 'vless'},
+              {'tag': 'dir', 'protocol': 'direct'},
+              {'tag': 'blk', 'protocol': 'block'},
+            ],
+            'routing': {
+              'balancers': [
+                {
+                  'tag': 'lb',
+                  'selector': ['proxy-a'],
+                  'fallbackTag': 'dir',
+                },
+              ],
+              'rules': [
+                {
+                  'type': 'field',
+                  'network': 'tcp,udp',
+                  'balancerTag': 'lb',
+                },
+              ],
+            },
+          }),
+        )!;
+        expect(aliasDirect.pingExitTags(), ['proxy-a']);
       },
     );
 
     test(
       'previewDeadInboundRules не считает мёртвым правило по тегу DNS-сервера',
-      () {
+      () async {
         final withDnsTag = CustomXrayConfig.tryParse(
           jsonEncode({
             'dns': {
+              'tag': 'global-dns',
               'servers': [
                 {
                   'tag': 'yandex-dns',
@@ -1167,6 +1428,16 @@ void main() {
                 {
                   'type': 'field',
                   'inboundTag': ['yandex-dns'],
+                  'outboundTag': 'direct',
+                },
+                {
+                  'type': 'field',
+                  'inboundTag': 'global-dns, socks-legacy',
+                  'outboundTag': 'direct',
+                },
+                {
+                  'type': 'field',
+                  'inboundTag': ['socks', 'yandex-dns'],
                   'outboundTag': 'direct',
                 },
                 {
@@ -1188,6 +1459,92 @@ void main() {
         );
         expect(dead.rules, 1);
         expect(dead.tags, ['socks']);
+
+        final xrayBin = Platform.isWindows
+            ? File('assets/bin/windows/xray.exe')
+            : (Platform.isLinux ? File('assets/bin/linux/xray') : null);
+        if (xrayBin != null && xrayBin.existsSync()) {
+          final generated = ConfigGeneratorV2.generateConfig(
+            jsonEncode({
+              'routing': {
+                'balancers': [
+                  {
+                    'tag': 'Auto_Balancer',
+                    'selector': ['proxy'],
+                  },
+                ],
+                'rules': [
+                  {'type': 'field', 'ip': ['::/0'], 'outboundTag': 'block'},
+                  {'type': 'field', 'network': 'udp', 'outboundTag': 'block'},
+                  {
+                    'type': 'field',
+                    'network': 'tcp,udp',
+                    'balancerTag': 'Auto_Balancer',
+                  },
+                ],
+              },
+              'outbounds': [
+                {
+                  'tag': 'proxy',
+                  'protocol': 'vless',
+                  'settings': {
+                    'vnext': [
+                      {
+                        'address': '198.51.100.1',
+                        'port': 443,
+                        'users': [
+                          {
+                            'id': '00000000-0000-4000-8000-000000000001',
+                            'encryption': 'none',
+                          },
+                        ],
+                      },
+                    ],
+                  },
+                  'streamSettings': {'network': 'tcp', 'security': 'tls'},
+                },
+                {
+                  'tag': 'proxy-2',
+                  'protocol': 'vless',
+                  'settings': {
+                    'vnext': [
+                      {
+                        'address': 'b.example.net',
+                        'port': 443,
+                        'users': [
+                          {
+                            'id': '00000000-0000-4000-8000-000000000001',
+                            'encryption': 'none',
+                          },
+                        ],
+                      },
+                    ],
+                  },
+                  'streamSettings': {'network': 'tcp', 'security': 'tls'},
+                },
+                {'tag': 'direct', 'protocol': 'freedom'},
+                {'tag': 'block', 'protocol': 'blackhole'},
+              ],
+            }),
+            settings,
+          );
+          final tmp = await Directory.systemTemp.createTemp('keq_xray_check_');
+          try {
+            final cfgFile = File('${tmp.path}/cfg.json')
+              ..writeAsStringSync(generated);
+            final assetDir = Directory(
+              Platform.isWindows ? 'assets/bin/windows' : 'assets/bin/linux',
+            ).absolute.path;
+            final res = await Process.run(
+              xrayBin.path,
+              ['run', '-test', '-c', cfgFile.path],
+              environment: {'XRAY_LOCATION_ASSET': assetDir},
+            );
+            expect(res.exitCode, 0, reason: '${res.stdout}\n${res.stderr}');
+          } finally {
+            await tmp.delete(recursive: true);
+          }
+        }
       },
     );
   });

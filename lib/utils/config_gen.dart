@@ -1357,6 +1357,15 @@ class ConfigGeneratorV2 {
         tunPassesIpv6 && settings.xrayCore.dnsQueryStrategy == 'UseIPv4'
         ? settings.xrayCore.copyWith(dnsQueryStrategy: 'UseIP')
         : settings.xrayCore;
+    final bootstrapDomains = <String>{
+      for (final addr in [custom.address, ...allServerAddresses])
+        if (addr.trim().replaceAll(RegExp(r'\.+$'), '') case final host
+            when host.isNotEmpty &&
+                host.toLowerCase() != 'localhost' &&
+                !host.contains('%') &&
+                !_isIpLiteral(host))
+          'full:$host',
+    }.toList();
     final baseFallbackDns = dnsCore.buildDnsBlock(
       directDomains: [
         ..._normalizeDomains(
@@ -1365,11 +1374,7 @@ class ConfigGeneratorV2 {
         ...placedDns.direct,
       ],
       liftedDomains: placedDns.lifted,
-      bootstrapDomains: <String>{
-        for (final addr in [custom.address, ...allServerAddresses])
-          if (addr.trim().isNotEmpty && !_isIpLiteral(addr))
-            'full:${addr.trim()}',
-      }.toList(),
+      bootstrapDomains: bootstrapDomains,
       proxiedDoh: settings.finalOutbound == AppSettings.finalOutboundProxy,
     );
     final customSessionHosts =
@@ -1539,6 +1544,8 @@ class ConfigGeneratorV2 {
                   : rule,
           ];
 
+    final hasBootstrapDns =
+        bootstrapDomains.isNotEmpty && (ownDns || custom.authorDns == null);
     final config = custom.buildSessionConfig(
       inbounds: inbounds,
       logLevel: settings.xrayCore.logLevel,
@@ -1565,9 +1572,12 @@ class ConfigGeneratorV2 {
       ]),
       appendRules: viaProviderExit(appendRules),
       geoIndex: geoIndex,
-      domainStrategy: customSessionHosts.isEmpty
+      domainStrategy: (hasBootstrapDns || customSessionHosts.isNotEmpty)
+          ? _dialStrategy(dnsCore)
+          : null,
+      domainStrategyHosts: hasBootstrapDns
           ? null
-          : _dialStrategy(dnsCore),
+          : {for (final k in customSessionHosts.keys) k.toLowerCase()},
     );
 
     if (!usesFakeDns &&
