@@ -442,8 +442,8 @@ if (-not $SkipLinux) {
 }
 
 # --- Full geo database ------------------------------------------------------
-# The APK carries a trimmed geoip.dat (four codes, 0.6 MB), see
-# tool/geo_lite.dart. GeoBaseDownloader fetches the full one from the LATEST
+# The APK carries a trimmed geoip.dat built by tool/geo_lite.dart.
+# GeoBaseDownloader fetches the full one from the LATEST
 # release, so every release has to carry it. Its own .sha256 stays: the
 # downloader in 0.15.0 - 0.18.0 knows no other place to look.
 Write-Step "Publishing the full geo database"

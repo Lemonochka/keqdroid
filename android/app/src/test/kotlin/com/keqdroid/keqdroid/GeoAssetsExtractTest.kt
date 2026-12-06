@@ -55,6 +55,17 @@ class GeoAssetsExtractTest {
     }
 
     @Test
+    fun `a larger older geosite is replaced when a compacted bundled one arrives`() {
+        XrayGeoAssets.ensure(context, dir)
+        val bundled = geosite.length()
+        geosite.writeBytes(ByteArray(bundled.toInt() + 1000))
+        stamp.writeText("geosite.dat=size:1")
+        XrayGeoAssets.ensure(context, dir)
+        assertEquals(bundled, geosite.length())
+        assertEquals("size:$bundled", stamped()["geosite.dat"])
+    }
+
+    @Test
     fun `a smaller base from an older build is replaced`() {
         XrayGeoAssets.ensure(context, dir)
         val bundled = geoip.length()

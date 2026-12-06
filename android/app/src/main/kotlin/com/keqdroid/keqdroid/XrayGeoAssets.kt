@@ -8,9 +8,9 @@ import java.io.File
 // навсегда, и новые коды (geoip:telegram, geosite:refilter) молча выпадали. В штампе отпечаток распакованного,
 // поэтому неожиданный отпечаток не зациклит распаковку 25 МБ на каждом старте
 object XrayGeoAssets {
-    // geoip вшит урезанным (0.6 МБ из 23.5), остальное докачивается по правилам. geosite целиком
+    private const val trimmedGeoName = "geoip.dat"
     private val geoFiles = mapOf(
-        "geoip.dat" to "assets/geo/geoip-lite.dat",
+        trimmedGeoName to "assets/geo/geoip-lite.dat",
         "geosite.dat" to "assets/bin/windows/geosite.dat",
     )
     private const val stampName = "geo_assets.stamp"
@@ -36,7 +36,7 @@ object XrayGeoAssets {
             }
 
             val assetSize = assetSize(context, assetKey)
-            if (keepsRicherBase(out.lengthIfExists(), assetSize)) {
+            if (keepsRicherBase(name, out.lengthIfExists(), assetSize)) {
                 NativeLog.i(
                     "KEQDIS",
                     "Keeping richer geo base $name (${out.length()} bytes on disk " +
@@ -72,10 +72,9 @@ object XrayGeoAssets {
     internal fun geoUpToDate(outLength: Long?, previous: String?, fingerprint: String): Boolean =
         outLength != null && outLength > 0L && previous == fingerprint
 
-    // базу богаче вшитой не затираем, иначе полная (скачанная или от старой версии) откатилась бы на урезанную;
-    // файл больше ассета несёт больше кодов
-    internal fun keepsRicherBase(outLength: Long?, assetSize: Long): Boolean =
-        outLength != null && assetSize > 0L && outLength > assetSize
+    // только для урезанной geoip: скачанную полную базу не затираем, а geosite вшита целиком и может стать компактнее
+    internal fun keepsRicherBase(name: String, outLength: Long?, assetSize: Long): Boolean =
+        name == trimmedGeoName && outLength != null && assetSize > 0L && outLength > assetSize
 
     private fun fingerprint(context: Context, assetKey: String): String =
         fingerprintOf(assetSize(context, assetKey)) { appVersionCode(context) }

@@ -117,17 +117,7 @@ flutter:
     - assets/fonts/Comfortaa-OFL.txt
     - assets/fonts/Montserrat-OFL.txt
     - assets/fonts/Rubik-OFL.txt
-    # Geo DBs for xray/mihomo routing (geoip:/geosite: rules on Android).
-    #
-    # geoip ships TRIMMED: the full v2fly base is 23.5 MB of which 58% is five
-    # countries no default rule mentions, while everything the app can emit by
-    # itself fits in 0.6 MB (tool/geo_lite.dart builds it, XrayGeoAssets
-    # extracts it). Whatever a user's own rule needs beyond that is downloaded
-    # on demand — see GeoBaseDownloader.
-    #
-    # geosite ships whole: its needed codes are already 44.5% of the file, and
-    # with 1534 codes in there a user rule hits a missing one far too easily to
-    # trade that for half a megabyte.
+    # Android ships all of geosite and a trimmed geoip built by tool/geo_lite.dart.
     - assets/geo/geoip-lite.dat
     - assets/bin/windows/geosite.dat
   shaders:

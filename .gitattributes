@@ -18,3 +18,5 @@ tool/patches/** text eol=lf
 # скрипт получал CRLF, как только git перезаписывал его в рабочей копии, —
 # релиз 0.25.0 так и встал на сборке Linux.
 *.sh text eol=lf
+
+assets/**/*.dat binary

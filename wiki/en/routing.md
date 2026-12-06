@@ -81,7 +81,7 @@ Separate entries with commas, spaces or new lines.
 
 `geosite` holds lists of services, not countries. For a country, use `geoip`.
 
-Android ships with a trimmed country database: it only has the codes the built-in lists need (`private`, `ru`, `telegram`, `refilter` and the Iranian ones). To use any other country, like `geoip:de`, download the full database: “About” → “Download the full database”. Without it, such an entry is dropped before connecting, and the route screen shows the warning “Missing from the geo databases, will be ignored”.
+Android ships with a trimmed IP database. It includes `private`, `ru`, `telegram`, `refilter`, the Iranian lists, and `cn`, which Mihomo uses to verify the file. To use other countries such as `geoip:de`, download the full database from “About” → “Download the full database”. Without it, such an entry is dropped before connecting, and the route screen shows the warning “Missing from the geo databases, will be ignored”.
 
 ### Lists by link
 
