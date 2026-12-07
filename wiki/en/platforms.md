@@ -2,7 +2,7 @@
 
 It's one app on every platform, but how you control the connection and which permissions it needs differ from platform to platform. How VPN mode differs from Proxy mode is explained on the [Modes](/en/modes) page.
 
-The app follows the system's light or dark mode until you choose one in “Appearance”. System accent colors are a separate setting.
+The app follows the system's light or dark mode until you choose one in “Appearance”, and system accent colors update live.
 
 ## Android
 
@@ -120,7 +120,7 @@ The tray icon menu shows the selected server and lets you connect or disconnect,
 
 On Linux, hotkeys work system-wide and from the tray on X11 and on Wayland desktops that support the Global Shortcuts portal (KDE, GNOME, Hyprland; on Wayland the system confirms each shortcut in its own dialog). Under XWayland or in Wayland sessions without that portal, they work only while the app window has focus.
 
-System colors and light/dark mode update live on Android, Windows, macOS and Linux until you pin a mode in “Appearance”. On Linux, colors are read from standard GTK CSS files (`gtk-4.0/gtk.css` or `gtk-3.0/gtk.css`, including `@import` and `@media (prefers-color-scheme)`), falling back to the `org.freedesktop.appearance` XDG portal when no CSS file is present. Turning off “Use system accent colors” stops all file and platform watchers.
+On Linux, system colors are read from `gtk-4.0/gtk.css` or `gtk-3.0/gtk.css` (including `@import` and `@media (prefers-color-scheme)`), falling back to the `org.freedesktop.appearance` portal or the active GTK theme.
 
 ## macOS
 

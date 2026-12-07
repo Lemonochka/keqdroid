@@ -335,4 +335,76 @@ switch:checked {
       },
     );
   });
+
+  group('parseGtkColorExpression and GTK color functions', () {
+    test('evaluates alpha, mix, shade, lighter, darker and nested refs', () {
+      const defs = <String, String>{
+        'accent': '#3584e4',
+        'base': '#406080',
+        'bg': '#242424',
+        'a': '@b',
+        'b': '@a',
+      };
+
+      expect(
+        parseGtkColorExpression('alpha(#ff8000, 0.5)', defs),
+        const Color(0x80FF8000),
+      );
+      expect(
+        parseGtkColorExpression('alpha(rgba(255, 0, 0, 0.5), 0.5)', defs),
+        const Color(0x40FF0000),
+      );
+      expect(
+        parseGtkColorExpression('mix(#000000, #ffffff, 0.5)', defs),
+        const Color(0xFF808080),
+      );
+      expect(
+        parseGtkColorExpression('mix(@accent, #ffffff, 0.25)', defs),
+        const Color(0xFF68A3EB),
+      );
+      expect(
+        parseGtkColorExpression('shade(#808080, 0.5)', defs),
+        const Color(0xFF404040),
+      );
+      expect(
+        parseGtkColorExpression('lighter(@base)', defs),
+        parseGtkColorExpression('shade(@base, 1.3)', defs),
+      );
+      expect(
+        parseGtkColorExpression('darker(@base)', defs),
+        parseGtkColorExpression('shade(@base, 0.7)', defs),
+      );
+      expect(
+        parseGtkColorExpression('mix(@base, shade(@base, 1.2), 0.5)', defs),
+        isNotNull,
+      );
+      expect(
+        parseGtkColorExpression('alpha(shade(@bg, 1.5), 0.5)', defs),
+        const Color(0x80363636),
+      );
+      expect(parseGtkColorExpression('shade(#3584e4, -0.5)', defs), isNull);
+      expect(parseGtkColorExpression('shade(@a, 1.1)', defs), isNull);
+    });
+
+    test('resolves GTK functions inside @define-color roles while keeping alpha guard', () {
+      const css = '''
+@define-color accent_color #3584e4;
+@define-color accent_bg_color mix(@accent_color, #ffffff, 0.1);
+@define-color window_bg_color #202020;
+@define-color window_fg_color #ffffff;
+@define-color card_bg_color shade(@window_bg_color, 1.4);
+@define-color theme_selected_bg_color alpha(@accent_color, 0.15);
+''';
+      final roles = parseGtkCssString(css)!.active!;
+      expect(roles.primary, const Color(0xFF4990E7));
+      expect(roles.surface, const Color(0xFF202020));
+      expect(roles.surfaceContainer, const Color(0xFF2D2D2D));
+
+      const onlyTranslucentSelection = '''
+@define-color base_accent #3584e4;
+@define-color theme_selected_bg_color alpha(@base_accent, 0.15);
+''';
+      expect(parseGtkCssString(onlyTranslucentSelection), isNull);
+    });
+  });
 }

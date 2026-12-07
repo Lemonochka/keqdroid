@@ -53,7 +53,7 @@ Her sürümde tüm dosyaların karma değerlerini içeren `SHA256SUMS` ve imzas�
 
 **Uygulama**
 
-- Açık ve koyu temalar, renk ön ayarları ve Android'de Material You
+- Açık ve koyu temalar, renk ön ayarları ve canlı sistem renkleri (Android'de Material You, Linux'ta GTK CSS ve XDG portalı, Windows ve macOS'ta sistem vurgu rengi)
 - %70'ten %140'a kadar arayüz ölçeği; tabletler ve yatay görünüm için uyarlanabilir düzen
 - Ayarların, sunucuların ve aboneliklerin şifreli yedekleri ve QR kod ile başka bir cihaza aktarım
 - LAN üzerinden yerel proxy paylaşımı

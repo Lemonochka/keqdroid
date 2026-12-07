@@ -1,3 +1,4 @@
+import 'dart:math' as math;
 import 'dart:ui' show Color;
 
 import 'package:flutter/foundation.dart' show immutable;
@@ -6,7 +7,6 @@ const int kMaxGtkCssFileBytes = 64 * 1024;
 const int kMaxGtkCssImportDepth = 4;
 const int kMaxGtkCssFiles = 16;
 
-/// Цвета ролей M3, извлечённые из стандартного GTK CSS (`@define-color`).
 @immutable
 class GtkColorRoles {
   final Color primary;
@@ -47,8 +47,6 @@ class GtkColorRoles {
   );
 }
 
-/// Итог разбора GTK CSS: либо одна активная палитра верхнего уровня, либо
-/// раздельные палитры из `@media (prefers-color-scheme: light|dark)`.
 @immutable
 class GtkCssPalette {
   final GtkColorRoles? active;
@@ -69,16 +67,12 @@ class GtkCssPalette {
   int get hashCode => Object.hash(active, light, dark);
 }
 
-/// Результат чтения файла для [parseGtkCssDocument]: текст и канонический ключ
-/// для защиты от циклов `@import`.
 typedef GtkCssLoadedFile = ({String canonicalKey, String content});
 
 typedef GtkCssFileLoader = GtkCssLoadedFile? Function(String path);
 typedef GtkCssImportResolver =
     String? Function(String currentPath, String target);
 
-/// Разбирает GTK CSS начиная с [entryPath], разворачивая `@import` и
-/// стандартные блоки `@media (prefers-color-scheme: light|dark)`.
 GtkCssPalette? parseGtkCssDocument(
   String entryPath, {
   required GtkCssFileLoader loadFile,
@@ -118,7 +112,6 @@ GtkCssPalette? parseGtkCssDocument(
   return _buildPalette(base, lightOverrides, darkOverrides);
 }
 
-/// Удобная точка входа для одиночной строки CSS без `@import` (тесты и пр.).
 GtkCssPalette? parseGtkCssString(String css) {
   final base = <String, String>{};
   final lightOverrides = <String, String>{};
@@ -174,7 +167,6 @@ GtkCssPalette? _buildPalette(
   return only == null ? null : GtkCssPalette(active: only);
 }
 
-/// Извлекает стандартные роли из таблицы сырых определений `@define-color`.
 GtkColorRoles? extractGtkColorRoles(Map<String, String> rawDefs) {
   if (rawDefs.isEmpty) return null;
 
@@ -188,7 +180,7 @@ GtkColorRoles? extractGtkColorRoles(Map<String, String> rawDefs) {
     return null;
   }
 
-  // отсекает полупрозрачное выделение вроде alpha(@accent_color, 0.15) в Caelestia
+  // в Caelestia theme_selected_bg_color полупрозрачный (alpha 0.15)
   final primaryRaw = lookup(const [
     'accent_bg_color',
     'accent_color',
@@ -222,8 +214,7 @@ GtkColorRoles? extractGtkColorRoles(Map<String, String> rawDefs) {
   ], minAlpha: 0.01);
   final onSurface = blendOver(onSurfaceRaw, surface);
 
-  // в Adwaita card_bg_color бывает rgba(255, 255, 255, 0.08): без наложения на surface
-  // карточка стала бы белой или прозрачной
+  // в Adwaita card_bg_color полупрозрачный: без наложения на фон карточка уедет в белый
   Color? surfaceContainer;
   if (surface != null) {
     for (final name in const [
@@ -243,7 +234,7 @@ GtkColorRoles? extractGtkColorRoles(Map<String, String> rawDefs) {
     }
   }
 
-  // destructive_color раньше destructive_bg_color: в end-4 bg — это error_container
+  // destructive_color раньше destructive_bg_color: в end-4 bg это error_container
   final errorRaw = lookup(const [
     'error_color',
     'error_bg_color',
@@ -306,7 +297,6 @@ void _scanCss(
       continue;
     }
 
-    // Линейно читаем заголовок правила до `;`, `{` или `}`, учитывая строки и скобки.
     final start = i;
     var parenDepth = 0;
     while (i < len) {
@@ -416,7 +406,7 @@ String? _parseImportTarget(String rest) {
   final cleaned = raw.trim();
   if (cleaned.isEmpty) return null;
 
-  // Встроенные ресурсы GTK и сетевые адреса не читаем.
+  // встроенные resource:// и сетевые адреса не читаем
   final schemeMatch = RegExp(
     r'^([a-zA-Z][a-zA-Z0-9+.-]*):',
   ).firstMatch(cleaned);
@@ -498,26 +488,173 @@ bool _isSpace(int codeUnit) =>
     codeUnit == 0x0D ||
     codeUnit == 0x0C;
 
-Color? _resolveColorName(String name, Map<String, String> rawDefs) {
-  final seen = <String>{};
-  String? current = name;
-  for (var depth = 0; depth < 8 && current != null; depth++) {
-    if (!seen.add(current)) return null;
-    final expr = rawDefs[current]?.trim();
-    if (expr == null || expr.isEmpty) return null;
-    if (expr.startsWith('@')) {
-      final ref = expr.substring(1).trim();
-      if (ref.isEmpty || ref.contains(' ')) return null;
-      current = ref;
-      continue;
+Color? _resolveColorName(String name, Map<String, String> rawDefs) =>
+    _resolveColorExpr('@$name', rawDefs, <String>{}, 0);
+
+Color? parseGtkColorExpression(
+  String raw, [
+  Map<String, String> rawDefs = const {},
+]) => _resolveColorExpr(raw, rawDefs, <String>{}, 0);
+
+Color? _resolveColorExpr(
+  String raw,
+  Map<String, String> rawDefs,
+  Set<String> activeRefs,
+  int depth,
+) {
+  if (depth > 8) return null;
+  final s = raw.trim();
+  if (s.isEmpty) return null;
+
+  if (s.startsWith('@')) {
+    final ref = s.substring(1).trim();
+    if (ref.isEmpty ||
+        ref.contains(' ') ||
+        ref.contains('(') ||
+        ref.contains(')') ||
+        ref.contains(',')) {
+      return null;
     }
-    return parseGtkColorLiteral(expr);
+    if (!activeRefs.add(ref)) return null;
+    try {
+      final target = rawDefs[ref];
+      if (target == null) return null;
+      return _resolveColorExpr(target, rawDefs, activeRefs, depth + 1);
+    } finally {
+      activeRefs.remove(ref);
+    }
   }
-  return null;
+
+  final literal = parseGtkColorLiteral(s);
+  if (literal != null) return literal;
+
+  final open = s.indexOf('(');
+  if (open <= 0 || !s.endsWith(')')) return null;
+  final fn = s.substring(0, open).trim().toLowerCase();
+  final inner = s.substring(open + 1, s.length - 1);
+  final args = _splitTopLevelArgs(inner);
+  if (args == null) return null;
+
+  switch (fn) {
+    case 'alpha':
+      if (args.length != 2) return null;
+      final c = _resolveColorExpr(args[0], rawDefs, activeRefs, depth + 1);
+      final f = double.tryParse(args[1].trim());
+      if (c == null || f == null || !f.isFinite) return null;
+      return _colorFromRgbaUnit(c.r, c.g, c.b, (c.a * f).clamp(0.0, 1.0));
+    case 'shade':
+      if (args.length != 2) return null;
+      final c = _resolveColorExpr(args[0], rawDefs, activeRefs, depth + 1);
+      final f = double.tryParse(args[1].trim());
+      if (c == null || f == null || !f.isFinite || f < 0.0) return null;
+      return _shadeGtkColor(c, f);
+    case 'lighter':
+      if (args.length != 1) return null;
+      final c = _resolveColorExpr(args[0], rawDefs, activeRefs, depth + 1);
+      if (c == null) return null;
+      return _shadeGtkColor(c, 1.3);
+    case 'darker':
+      if (args.length != 1) return null;
+      final c = _resolveColorExpr(args[0], rawDefs, activeRefs, depth + 1);
+      if (c == null) return null;
+      return _shadeGtkColor(c, 0.7);
+    case 'mix':
+      if (args.length != 3) return null;
+      final c1 = _resolveColorExpr(args[0], rawDefs, activeRefs, depth + 1);
+      final c2 = _resolveColorExpr(args[1], rawDefs, activeRefs, depth + 1);
+      final f = double.tryParse(args[2].trim());
+      if (c1 == null || c2 == null || f == null || !f.isFinite) return null;
+      return _colorFromRgbaUnit(
+        (c1.r + (c2.r - c1.r) * f).clamp(0.0, 1.0),
+        (c1.g + (c2.g - c1.g) * f).clamp(0.0, 1.0),
+        (c1.b + (c2.b - c1.b) * f).clamp(0.0, 1.0),
+        (c1.a + (c2.a - c1.a) * f).clamp(0.0, 1.0),
+      );
+    default:
+      return null;
+  }
 }
 
-/// Разбирает литерал цвета GTK CSS: `#rgb`, `#rgba`, `#rrggbb`, `#rrggbbaa`,
-/// `rgb(...)`, `rgba(...)`. Выражения с `alpha()`, `mix()`, `shade()` дают null.
+List<String>? _splitTopLevelArgs(String inner) {
+  final args = <String>[];
+  var depth = 0;
+  var start = 0;
+  for (var i = 0; i < inner.length; i++) {
+    final c = inner.codeUnitAt(i);
+    if (c == 0x28 /* ( */ ) {
+      depth++;
+    } else if (c == 0x29 /* ) */ ) {
+      depth--;
+      if (depth < 0) return null;
+    } else if (c == 0x2C /* , */ && depth == 0) {
+      final part = inner.substring(start, i).trim();
+      if (part.isEmpty) return null;
+      args.add(part);
+      start = i + 1;
+    }
+  }
+  if (depth != 0) return null;
+  final last = inner.substring(start).trim();
+  if (last.isEmpty) return null;
+  args.add(last);
+  return args;
+}
+
+int _unitToByte(double v) => (v.clamp(0.0, 1.0) * 255.0).round().clamp(0, 255);
+
+Color _colorFromRgbaUnit(double r, double g, double b, double a) =>
+    Color.fromARGB(
+      _unitToByte(a),
+      _unitToByte(r),
+      _unitToByte(g),
+      _unitToByte(b),
+    );
+
+// по gtkhsla.c: shade масштабирует сразу и светлоту, и насыщенность
+Color _shadeGtkColor(Color c, double factor) {
+  final min = math.min(c.r, math.min(c.g, c.b));
+  final max = math.max(c.r, math.max(c.g, c.b));
+  var l = (max + min) / 2.0;
+  final delta = max - min;
+  var h = 0.0;
+  var s = 0.0;
+  if (delta > 0.0) {
+    s = l <= 0.5 ? delta / (max + min) : delta / (2.0 - max - min);
+    h = 60.0 *
+        (c.r == max
+            ? (c.g - c.b) / delta
+            : c.g == max
+            ? 2.0 + (c.b - c.r) / delta
+            : 4.0 + (c.r - c.g) / delta);
+    if (h < 0.0) h += 360.0;
+  }
+
+  l = (l * factor).clamp(0.0, 1.0);
+  s = (s * factor).clamp(0.0, 1.0);
+
+  if (s == 0.0) {
+    return _colorFromRgbaUnit(l, l, l, c.a);
+  }
+  final m2 = l <= 0.5 ? l * (1.0 + s) : l + s - l * s;
+  final m1 = 2.0 * l - m2;
+
+  double hueChannel(double hue) {
+    var hh = hue % 360.0;
+    if (hh < 0.0) hh += 360.0;
+    if (hh < 60.0) return m1 + (m2 - m1) * hh / 60.0;
+    if (hh < 180.0) return m2;
+    if (hh < 240.0) return m1 + (m2 - m1) * (240.0 - hh) / 60.0;
+    return m1;
+  }
+
+  return _colorFromRgbaUnit(
+    hueChannel(h + 120.0),
+    hueChannel(h),
+    hueChannel(h - 120.0),
+    c.a,
+  );
+}
+
 Color? parseGtkColorLiteral(String raw) {
   final s = raw.trim();
   if (s.isEmpty) return null;
@@ -559,7 +696,7 @@ Color? _parseHexColor(String hex) {
   if (len == 6) {
     return Color(0xFF000000 | parsed);
   }
-  // CSS-порядок 8-значного hex — RRGGBBAA, не AARRGGBB.
+  // CSS порядок 8-значного hex это RRGGBBAA, не AARRGGBB
   final r = (parsed >> 24) & 0xFF;
   final g = (parsed >> 16) & 0xFF;
   final b = (parsed >> 8) & 0xFF;

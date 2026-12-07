@@ -307,4 +307,33 @@ void main() {
     },
     skip: !Platform.isLinux,
   );
+
+  test(
+    'LinuxSystemThemeSource falls back to classic GTK style accent when CSS and portal are absent',
+    () async {
+      final root = await Directory.systemTemp.createTemp('keqdroid_gtk_fb_');
+      addTearDown(() async {
+        try {
+          await root.delete(recursive: true);
+        } catch (_) {}
+      });
+
+      final source = LinuxSystemThemeSource(
+        configDir: root.path,
+        enablePortal: false,
+        gtkStyleAccentReader: () async => const Color(0xFFE95420),
+      );
+      final snap = await source.read();
+      expect(snap, isNotNull);
+      expect(snap!.source, 'gtk-style');
+      expect(snap.brightness, isNull);
+
+      final translucentSource = LinuxSystemThemeSource(
+        configDir: root.path,
+        enablePortal: false,
+        gtkStyleAccentReader: () async => const Color(0x26E95420),
+      );
+      expect(await translucentSource.read(), isNull);
+    },
+  );
 }

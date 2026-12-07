@@ -13,7 +13,6 @@ import '../utils/system_accent.dart';
 import '../utils/system_theme.dart';
 import 'vpn_native_bridge.dart';
 
-/// Платформенный источник системной палитры и подписки на её изменения.
 abstract class SystemThemeSource {
   Future<SystemThemeSnapshot?> read();
 
@@ -21,8 +20,6 @@ abstract class SystemThemeSource {
 
   Future<void> stopWatch();
 
-  /// Подсказывает провайдеру перечитать палитру при показе окна (например, если
-  /// на Linux ещё не было каталогов `gtk-4.0`/`gtk-3.0`, за которыми можно следить).
   bool get shouldRefreshOnVisible => false;
 }
 
@@ -42,8 +39,7 @@ class NoopSystemThemeSource implements SystemThemeSource {
   bool get shouldRefreshOnVisible => false;
 }
 
-/// Фабрика источника для текущей ОС. В `FLUTTER_TEST` возвращает no-op, чтобы
-/// локальный `~/.config/gtk-4.0/gtk.css` машины не протекал в виджет-тесты.
+// в FLUTTER_TEST локальный gtk.css машины не должен попадать в виджет-тесты
 SystemThemeSource createSystemThemeSource() {
   if (Platform.environment.containsKey('FLUTTER_TEST')) {
     return const NoopSystemThemeSource();
@@ -55,9 +51,7 @@ SystemThemeSource createSystemThemeSource() {
   return const NoopSystemThemeSource();
 }
 
-/// Разбирает значение `org.freedesktop.appearance accent-color` из XDG-портала.
-/// По спецификации тип `(ddd)` со значениями в `[0.0, 1.0]`, но старые версии
-/// `xdg-desktop-portal-cosmic` отдавали массив `ad` — принимаем оба варианта.
+// по спецификации портала тип (ddd), но старый xdg-desktop-portal-cosmic отдавал массив ad
 @visibleForTesting
 Color? parsePortalAccentValue(DBusValue raw) {
   DBusValue current = raw;
@@ -79,15 +73,13 @@ Color? parsePortalAccentValue(DBusValue raw) {
   for (final item in items) {
     if (item is! DBusDouble) return null;
     final v = item.value;
-    // по спецификации портала значения вне [0, 1] означают «цвет не задан»
+    // по спецификации значения вне [0, 1] означают что цвет не задан
     if (!v.isFinite || v < 0.0 || v > 1.0) return null;
     rgb.add((v * 255.0).round().clamp(0, 255));
   }
   return Color.fromARGB(0xFF, rgb[0], rgb[1], rgb[2]);
 }
 
-/// Источник системной темы на Linux: GTK CSS (`gtk-4.0`, затем `gtk-3.0`) с
-/// inotify-наблюдением за прочитанными каталогами и ленивым фоллбэком на XDG-портал.
 class LinuxSystemThemeSource implements SystemThemeSource {
   static const _portalService = 'org.freedesktop.portal.Desktop';
   static const _portalPath = '/org/freedesktop/portal/desktop';
@@ -98,6 +90,7 @@ class LinuxSystemThemeSource implements SystemThemeSource {
 
   final String? _configDirOverride;
   final bool _enablePortal;
+  final Future<Color?> Function()? _gtkStyleAccentReader;
 
   final Map<String, StreamSubscription<FileSystemEvent>> _dirSubs = {};
   Set<String> _desiredDirs = {};
@@ -114,9 +107,15 @@ class LinuxSystemThemeSource implements SystemThemeSource {
   bool _lastNeededPortal = false;
   bool _watchWarned = false;
 
-  LinuxSystemThemeSource({String? configDir, bool enablePortal = true})
-    : _configDirOverride = configDir,
-      _enablePortal = enablePortal;
+  LinuxSystemThemeSource({
+    String? configDir,
+    bool enablePortal = true,
+    Future<Color?> Function()? gtkStyleAccentReader,
+  }) : _configDirOverride = configDir,
+       _enablePortal = enablePortal,
+       _gtkStyleAccentReader =
+           gtkStyleAccentReader ??
+           (configDir == null ? DynamicColorPlugin.getAccentColor : null);
 
   @override
   bool get shouldRefreshOnVisible => _hasMissingDefaultDir;
@@ -151,16 +150,32 @@ class LinuxSystemThemeSource implements SystemThemeSource {
       }
     }
 
-    if (!_enablePortal) return null;
-
-    _lastNeededPortal = true;
-    final gen = _watchGen;
-    final accent = await _readPortalAccent();
-    if (_watching && gen == _watchGen && _portalReachable) {
-      _ensurePortalSignalSubscription();
+    if (_enablePortal) {
+      _lastNeededPortal = true;
+      final gen = _watchGen;
+      final accent = await _readPortalAccent();
+      if (_watching && gen == _watchGen && _portalReachable) {
+        _ensurePortalSignalSubscription();
+      }
+      if (accent != null) {
+        return snapshotFromSeed(accent, source: 'portal');
+      }
     }
-    if (accent == null) return null;
-    return snapshotFromSeed(accent, source: 'portal');
+
+    // запасной вариант для старых DE без портала и пользовательского gtk.css (Ubuntu 22.04, Debian 12, Mint, XFCE)
+    final styleReader = _gtkStyleAccentReader;
+    if (styleReader != null) {
+      try {
+        final gtkAccent = await styleReader();
+        if (gtkAccent != null && gtkAccent.a >= 0.8) {
+          return snapshotFromSeed(
+            gtkAccent.withAlpha(0xFF),
+            source: 'gtk-style',
+          );
+        }
+      } catch (_) {}
+    }
+    return null;
   }
 
   ({
@@ -207,7 +222,7 @@ class LinuxSystemThemeSource implements SystemThemeSource {
         p.join(p.dirname(currentPath), target),
       );
       if (File(logicalCandidate).existsSync()) return logicalCandidate;
-      // если gtk.css — симлинк в репозиторий дотфайлов, соседний импорт может лежать рядом с целью
+      // при симлинке на каталог дотфайлов импорт может лежать рядом с целью
       final resolvedCurrent = resolvedByLogical[currentPath];
       if (resolvedCurrent != null) {
         final resolvedCandidate = p.normalize(
@@ -395,7 +410,7 @@ class LinuxSystemThemeSource implements SystemThemeSource {
         }
       }
       if (e.errorName == 'org.freedesktop.portal.Error.NotFound') {
-        // портал жив, но акцент пока не задан — подписка поймает, когда его выберут
+        // портал жив, но акцент пока не задан: подписка поймает, когда его выберут
         _portalReachable = true;
         return null;
       }
@@ -461,9 +476,6 @@ class LinuxSystemThemeSource implements SystemThemeSource {
   }
 }
 
-/// Источник системной темы на Android, Windows и macOS.
-/// Нативная сторона шлёт только тик `onChanged` по каналу `keqdroid/system_theme`,
-/// значения всегда читаются здесь одним путём.
 class ChannelSystemThemeSource implements SystemThemeSource {
   static const MethodChannel channel = MethodChannel('keqdroid/system_theme');
 

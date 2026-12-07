@@ -5,17 +5,11 @@ import 'package:material_color_utilities/material_color_utilities.dart';
 import '../models/app_settings.dart';
 import 'gtk_css_colors.dart';
 
-/// Снимок системных цветов, по которому строится тема приложения.
 @immutable
 class SystemThemeSnapshot {
   final ColorScheme light;
   final ColorScheme dark;
-
-  /// Режим, который задают сами цвета (светлота фона окна дота).
-  /// `null` означает, что светлую/тёмную тему выбирает система ([ThemeMode.system]).
   final Brightness? brightness;
-
-  /// Короткое имя источника для лога: `gtk-css`, `portal`, `android-palette`, `accent` и т. д.
   final String source;
 
   const SystemThemeSnapshot({
@@ -38,7 +32,6 @@ class SystemThemeSnapshot {
   int get hashCode => Object.hash(light, dark, brightness, source);
 }
 
-/// Выбирает [ThemeMode] с учётом закрепления режима пользователем и режима дота.
 ThemeMode resolveThemeMode(
   AppSettings settings,
   SystemThemeSnapshot? snapshot,
@@ -55,7 +48,6 @@ ThemeMode resolveThemeMode(
   };
 }
 
-/// Строит снимок из одного системного акцента (Windows, macOS, портал, Android без палитры).
 SystemThemeSnapshot snapshotFromSeed(Color seed, {required String source}) {
   return SystemThemeSnapshot(
     light: ColorScheme.fromSeed(
@@ -70,7 +62,6 @@ SystemThemeSnapshot snapshotFromSeed(Color seed, {required String source}) {
   );
 }
 
-/// Строит снимок из системной палитры Android 12+ (`DynamicColorPlugin.getCorePalette`).
 // ignore: deprecated_member_use
 SystemThemeSnapshot snapshotFromCorePalette(
   // ignore: deprecated_member_use
@@ -84,7 +75,6 @@ SystemThemeSnapshot snapshotFromCorePalette(
   );
 }
 
-/// Строит снимок из разобранного GTK CSS (одиночного или с `@media prefers-color-scheme`).
 SystemThemeSnapshot snapshotFromGtkPalette(
   GtkCssPalette palette, {
   String source = 'gtk-css',
@@ -131,14 +121,12 @@ SystemThemeSnapshot snapshotFromGtkPalette(
   );
 }
 
-/// Светлая или тёмная поверхность по перцептивной светлоте L* (граница 50).
 Brightness brightnessOfColor(Color color) =>
     ColorUtils.lstarFromArgb(color.toARGB32()) < 50.0
     ? Brightness.dark
     : Brightness.light;
 
-/// Собирает [ColorScheme] M3 из ролей GTK CSS поверх `fromSeed(primary)`.
-/// Цвета дота не прогоняются через `.harmonized()`, чтобы сохранять точные значения.
+// цвета дота не прогоняются через harmonized(), чтобы сохранять точные значения
 ColorScheme schemeFromRoles(
   GtkColorRoles roles, {
   Brightness? brightnessOverride,

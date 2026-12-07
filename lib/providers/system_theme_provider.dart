@@ -8,14 +8,11 @@ import '../platform/system_theme_source.dart';
 import '../utils/system_theme.dart';
 import 'ui_state_providers.dart';
 
-/// Источник системных цветов текущей платформы (подменяется в тестах и из `main()`).
 final systemThemeSourceProvider = Provider<SystemThemeSource>(
   (ref) => createSystemThemeSource(),
 );
 
-/// Одноразовый держатель снимка, прочитанного до `runApp`: убирает вспышку
-/// фирменной схемы на первом кадре и не переиспользует устаревшее значение
-/// при повторном включении галочки позже.
+// читаем до runApp, чтобы не мелькала дефолтная схема, и не переиспользуем при повторном включении
 class InitialSystemThemeHolder {
   SystemThemeSnapshot? _value;
 
@@ -32,9 +29,6 @@ final initialSystemThemeHolderProvider = Provider<InitialSystemThemeHolder>(
   (ref) => InitialSystemThemeHolder(),
 );
 
-/// Живой снимок системной темы. Держится через `autoDispose`: когда галочка
-/// «Цвета системы» выключена, `KeqdroidApp` перестаёт на него смотреть, и все
-/// наблюдатели (inotify, D-Bus, нативные слушатели) останавливаются.
 final systemThemeProvider =
     NotifierProvider.autoDispose<SystemThemeNotifier, SystemThemeSnapshot?>(
       SystemThemeNotifier.new,
