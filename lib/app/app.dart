@@ -56,61 +56,14 @@ class ThemePreset {
   });
 }
 
-ColorScheme _sakuraScheme(Brightness brightness) {
-  final pink = ColorScheme.fromSeed(
-    seedColor: const Color(0xFFFF8FB8),
-    brightness: brightness,
-    dynamicSchemeVariant: DynamicSchemeVariant.fidelity,
-  );
-  final light = brightness == Brightness.light;
-  return pink.copyWith(
-    surface: light ? const Color(0xFFFFF4F8) : const Color(0xFF251721),
-    surfaceContainerLowest: light
-        ? const Color(0xFFFBE7EF)
-        : const Color(0xFF1B1017),
-    surfaceContainerHigh: light
-        ? const Color(0xFFFFFFFF)
-        : const Color(0xFF382431),
-    surfaceContainer: light ? const Color(0xFFFFF8FB) : const Color(0xFF2E1D28),
-  );
-}
-
-ColorScheme _lavenderMilkScheme(Brightness brightness) {
-  final lavender = ColorScheme.fromSeed(
-    seedColor: const Color(0xFFB39DF2),
-    brightness: brightness,
-    dynamicSchemeVariant: DynamicSchemeVariant.fidelity,
-  );
-  final light = brightness == Brightness.light;
-  return lavender.copyWith(
-    surface: light ? const Color(0xFFF7F3FE) : const Color(0xFF1F1930),
-    surfaceContainerLowest: light
-        ? const Color(0xFFEFE7FB)
-        : const Color(0xFF161126),
-    surfaceContainerHigh: light
-        ? const Color(0xFFFFFFFF)
-        : const Color(0xFF2F2749),
-    surfaceContainer: light ? const Color(0xFFFAF7FF) : const Color(0xFF272040),
-  );
-}
-
-// одна тыквенная палитра дала бы близнеца Amber, а такие пары убраны (см. _kRetiredPresets):
-// отличие держит фиолетовая; насыщенность фона 14 вместо 6 у простых тем, иначе фиолетовый не читается
-ColorScheme _pumpkinNightScheme(Brightness brightness) {
-  final pumpkin = mcu.Hct.fromInt(0xFFFF7518);
-  final d = mcu.DynamicScheme(
-    sourceColorHct: pumpkin,
-    variant: mcu.Variant.tonalSpot,
-    isDark: brightness == Brightness.dark,
-    primaryPalette: mcu.TonalPalette.of(pumpkin.hue, 48),
-    secondaryPalette: mcu.TonalPalette.of(300, 24),
-    tertiaryPalette: mcu.TonalPalette.of(290, 40),
-    neutralPalette: mcu.TonalPalette.of(295, 14),
-    neutralVariantPalette: mcu.TonalPalette.of(295, 16),
-  );
+ColorScheme _schemeFromDynamic(
+  mcu.DynamicScheme d,
+  Color seed,
+  Brightness brightness,
+) {
   Color c(mcu.DynamicColor role) => Color(role.getArgb(d));
   return ColorScheme.fromSeed(
-    seedColor: const Color(0xFFFF7518),
+    seedColor: seed,
     brightness: brightness,
   ).copyWith(
     primary: c(mcu.MaterialDynamicColors.primary),
@@ -146,6 +99,63 @@ ColorScheme _pumpkinNightScheme(Brightness brightness) {
   );
 }
 
+ColorScheme _sakuraScheme(Brightness brightness) {
+  const seed = Color(0xFFE974A4);
+  return _schemeFromDynamic(
+    mcu.DynamicScheme(
+      sourceColorHct: mcu.Hct.fromInt(seed.toARGB32()),
+      variant: mcu.Variant.tonalSpot,
+      isDark: brightness == Brightness.dark,
+      primaryPalette: mcu.TonalPalette.of(348, 48),
+      secondaryPalette: mcu.TonalPalette.of(338, 24),
+      tertiaryPalette: mcu.TonalPalette.of(26, 32),
+      neutralPalette: mcu.TonalPalette.of(346, 10),
+      neutralVariantPalette: mcu.TonalPalette.of(346, 14),
+    ),
+    seed,
+    brightness,
+  );
+}
+
+ColorScheme _lavenderMilkScheme(Brightness brightness) {
+  const seed = Color(0xFFB39DF2);
+  return _schemeFromDynamic(
+    mcu.DynamicScheme(
+      sourceColorHct: mcu.Hct.fromInt(seed.toARGB32()),
+      variant: mcu.Variant.tonalSpot,
+      isDark: brightness == Brightness.dark,
+      primaryPalette: mcu.TonalPalette.of(282, 48),
+      secondaryPalette: mcu.TonalPalette.of(300, 24),
+      tertiaryPalette: mcu.TonalPalette.of(334, 32),
+      neutralPalette: mcu.TonalPalette.of(280, 10),
+      neutralVariantPalette: mcu.TonalPalette.of(280, 14),
+    ),
+    seed,
+    brightness,
+  );
+}
+
+// одна тыквенная палитра дала бы близнеца Amber, а такие пары убраны (см. _kRetiredPresets):
+// отличие держит фиолетовая; насыщенность фона 14 вместо 6 у простых тем, иначе фиолетовый не читается
+ColorScheme _pumpkinNightScheme(Brightness brightness) {
+  const seed = Color(0xFFFF7518);
+  final pumpkin = mcu.Hct.fromInt(seed.toARGB32());
+  return _schemeFromDynamic(
+    mcu.DynamicScheme(
+      sourceColorHct: pumpkin,
+      variant: mcu.Variant.tonalSpot,
+      isDark: brightness == Brightness.dark,
+      primaryPalette: mcu.TonalPalette.of(pumpkin.hue, 48),
+      secondaryPalette: mcu.TonalPalette.of(300, 24),
+      tertiaryPalette: mcu.TonalPalette.of(290, 40),
+      neutralPalette: mcu.TonalPalette.of(295, 14),
+      neutralVariantPalette: mcu.TonalPalette.of(295, 16),
+    ),
+    seed,
+    brightness,
+  );
+}
+
 const kThemePresets = <ThemePreset>[
   ThemePreset(id: 'ocean', name: 'Ocean', seed: Color(0xFF3A86FF)),
   ThemePreset(id: 'sunset', name: 'Sunset', seed: Color(0xFFEF476F)),
@@ -158,11 +168,10 @@ const kThemePresets = <ThemePreset>[
   ThemePreset(
     id: 'sakura_sky',
     name: 'Sakura ✿',
-    seed: Color(0xFFFF8FB8),
+    seed: Color(0xFFE974A4),
     schemeBuilder: _sakuraScheme,
     flair: true,
     kawaii: KawaiiFlavor.sakura,
-    variant: DynamicSchemeVariant.fidelity,
   ),
   ThemePreset(
     id: 'lavender_milk',
@@ -171,7 +180,6 @@ const kThemePresets = <ThemePreset>[
     schemeBuilder: _lavenderMilkScheme,
     flair: true,
     kawaii: KawaiiFlavor.lavender,
-    variant: DynamicSchemeVariant.fidelity,
   ),
   ThemePreset(
     id: 'pumpkin_night',
