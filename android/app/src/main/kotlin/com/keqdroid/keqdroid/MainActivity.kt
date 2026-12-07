@@ -14,6 +14,7 @@ import android.content.IntentFilter
 import android.content.ServiceConnection
 import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
+import android.database.ContentObserver
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.drawable.Drawable
@@ -57,6 +58,7 @@ class MainActivity : FlutterFragmentActivity() {
         const val METHOD_CHANNEL = "keqdroid_vpn_channel"
         const val EVENT_CHANNEL = "keqdroid_vpn_status"
         const val PING_PROGRESS_CHANNEL = "keqdroid_ping_progress"
+        const val SYSTEM_THEME_CHANNEL = "keqdroid/system_theme"
         const val EXTRA_LAUNCH_ACTION = "action"
         // те же строки в res/xml/shortcuts.xml и в servers_tab на стороне Dart
         const val LAUNCH_ACTION_CONNECT = "connect_from_notification"
@@ -232,8 +234,7 @@ class MainActivity : FlutterFragmentActivity() {
             })
         }
         registerVpnStatusReceiver()
-        // после setupMethodChannel: без канала цвета ушли бы в пустоту
-        startWallpaperColorsWatch()
+        setupSystemThemeChannel(flutterEngine)
     }
 
     override fun onResume() {
@@ -323,29 +324,91 @@ class MainActivity : FlutterFragmentActivity() {
         "systemResource" to readSystemAccentColor(),
     )
 
-    // без этого новые обои подхватывались только перезапуском: цвета система извлекает уже после установки
+    // подписки на системную палитру активны только при включённой галочке и на переднем плане
+    private var systemThemeChannel: MethodChannel? = null
+    private var systemThemeWatching = false
     private var wallpaperColorsListener: WallpaperManager.OnColorsChangedListener? = null
+    private var themeOverlayObserver: ContentObserver? = null
 
-    private fun startWallpaperColorsWatch() {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O_MR1) return
-        if (wallpaperColorsListener != null) return
-        runCatching {
-            val listener = WallpaperManager.OnColorsChangedListener { _, which ->
-                if (which and WallpaperManager.FLAG_SYSTEM == 0) return@OnColorsChangedListener
-                methodChannel?.invokeMethod("onSystemAccentChanged", collectAccentCandidates())
+    private fun setupSystemThemeChannel(flutterEngine: FlutterEngine) {
+        systemThemeChannel?.setMethodCallHandler(null)
+        systemThemeChannel = MethodChannel(
+            flutterEngine.dartExecutor.binaryMessenger,
+            SYSTEM_THEME_CHANNEL,
+        ).also { ch ->
+            ch.setMethodCallHandler { call, result ->
+                when (call.method) {
+                    "startWatch" -> {
+                        systemThemeWatching = true
+                        if (lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) {
+                            registerSystemThemeWatchers()
+                        }
+                        result.success(null)
+                    }
+                    "stopWatch" -> {
+                        systemThemeWatching = false
+                        unregisterSystemThemeWatchers()
+                        result.success(null)
+                    }
+                    else -> result.notImplemented()
+                }
             }
-            WallpaperManager.getInstance(this)
-                .addOnColorsChangedListener(listener, Handler(Looper.getMainLooper()))
-            wallpaperColorsListener = listener
         }
     }
 
-    private fun stopWallpaperColorsWatch() {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O_MR1) return
-        val listener = wallpaperColorsListener ?: return
-        wallpaperColorsListener = null
-        runCatching {
-            WallpaperManager.getInstance(this).removeOnColorsChangedListener(listener)
+    private fun notifySystemThemeChanged() {
+        if (!systemThemeWatching) return
+        try {
+            systemThemeChannel?.invokeMethod("onChanged", null)
+        } catch (_: Exception) {
+            // движок мог уже отцепиться
+        }
+    }
+
+    private fun registerSystemThemeWatchers() {
+        val mainHandler = Handler(Looper.getMainLooper())
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1 && wallpaperColorsListener == null) {
+            runCatching {
+                val listener = WallpaperManager.OnColorsChangedListener { _, which ->
+                    if (which and WallpaperManager.FLAG_SYSTEM == 0) return@OnColorsChangedListener
+                    notifySystemThemeChanged()
+                }
+                WallpaperManager.getInstance(this)
+                    .addOnColorsChangedListener(listener, mainHandler)
+                wallpaperColorsListener = listener
+            }
+        }
+        if (themeOverlayObserver == null) {
+            runCatching {
+                val uri = Settings.Secure.getUriFor("theme_customization_overlay_packages")
+                    ?: return@runCatching
+                val observer = object : ContentObserver(mainHandler) {
+                    override fun onChange(selfChange: Boolean) {
+                        notifySystemThemeChanged()
+                    }
+                }
+                contentResolver.registerContentObserver(uri, false, observer)
+                themeOverlayObserver = observer
+            }
+        }
+    }
+
+    private fun unregisterSystemThemeWatchers() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
+            val listener = wallpaperColorsListener
+            if (listener != null) {
+                wallpaperColorsListener = null
+                runCatching {
+                    WallpaperManager.getInstance(this).removeOnColorsChangedListener(listener)
+                }
+            }
+        }
+        val observer = themeOverlayObserver
+        if (observer != null) {
+            themeOverlayObserver = null
+            runCatching {
+                contentResolver.unregisterContentObserver(observer)
+            }
         }
     }
 
@@ -801,6 +864,10 @@ class MainActivity : FlutterFragmentActivity() {
     override fun onStart() {
         super.onStart()
         if (eventSink != null && telemetryJob == null) startTelemetryLoop()
+        if (systemThemeWatching) {
+            registerSystemThemeWatchers()
+            notifySystemThemeChanged()
+        }
     }
 
     override fun onStop() {
@@ -809,6 +876,7 @@ class MainActivity : FlutterFragmentActivity() {
         // события статуса идут и без него
         telemetryJob?.cancel()
         telemetryJob = null
+        unregisterSystemThemeWatchers()
     }
 
     // Одна карта на событие и опрос. Опрос не клал ошибку, и строка под кнопкой мигала между причиной и общим
@@ -1474,7 +1542,8 @@ class MainActivity : FlutterFragmentActivity() {
 
     override fun onDestroy() {
         vpnServiceBinder?.setStatusListener(null)
-        stopWallpaperColorsWatch()
+        systemThemeWatching = false
+        unregisterSystemThemeWatchers()
         if (!isChangingConfigurations) UpdateDownloadService.stop()
 
         if (vpnStatusReceiverRegistered) {
@@ -1492,12 +1561,14 @@ class MainActivity : FlutterFragmentActivity() {
         methodChannel?.setMethodCallHandler(null)
         eventChannel?.setStreamHandler(null)
         pingProgressChannel?.setStreamHandler(null)
+        systemThemeChannel?.setMethodCallHandler(null)
         cardMedia?.close()
         cardMedia = null
         methodChannel = null
         eventChannel  = null
         pingProgressChannel = null
         pingProgressSink = null
+        systemThemeChannel = null
 
         permissionRequestInFlight = false
         pendingPermissionResult?.error(
