@@ -2,7 +2,9 @@
 #define RUNNER_FLUTTER_WINDOW_H_
 
 #include <flutter/dart_project.h>
+#include <flutter/encodable_value.h>
 #include <flutter/flutter_view_controller.h>
+#include <flutter/method_channel.h>
 
 #include <memory>
 
@@ -26,12 +28,17 @@ class FlutterWindow : public Win32Window {
 
  private:
   void ReportStartupFailure(HWND hwnd);
+  void SetupSystemThemeChannel();
 
   // The project to run.
   flutter::DartProject project_;
 
   // The Flutter instance hosted by this window.
   std::unique_ptr<flutter::FlutterViewController> flutter_controller_;
+
+  std::unique_ptr<flutter::MethodChannel<flutter::EncodableValue>>
+      system_theme_channel_;
+  bool system_theme_watching_ = false;
 
   // по первому кадру, а не по видимости: при автозапуске в трей окно законно так и не показывается
   bool first_frame_seen_ = false;

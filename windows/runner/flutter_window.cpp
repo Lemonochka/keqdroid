@@ -1,7 +1,9 @@
 #include "flutter_window.h"
 
+#include <flutter/standard_method_codec.h>
 #include <flutter_windows.h>
 
+#include <cwchar>
 #include <optional>
 
 #include "flutter/generated_plugin_registrant.h"
@@ -15,6 +17,10 @@
 
 #include <string>
 
+#ifndef WM_DWMCOLORIZATIONCOLORCHANGED
+#define WM_DWMCOLORIZATIONCOLORCHANGED 0x0320
+#endif
+
 namespace {
 
 // окно показывается по первому кадру, без кадра остаётся процесс без окна и трея;
@@ -22,6 +28,10 @@ namespace {
 constexpr UINT_PTR kStartupWatchdogTimerId = 0x4B440001;
 // с запасом на самый медленный честный старт
 constexpr UINT kStartupWatchdogMs = 20000;
+
+// слайдшоу обоев с автоакцентом шлёт пачки сообщений, схлопываем таймером окна
+constexpr UINT_PTR kSystemThemeTimerId = 0x4B440002;
+constexpr UINT kSystemThemeCoalesceMs = 50;
 
 // вкладкам нужна ширина узкого телефона (360) рядом с боковой панелью (77)
 constexpr int kMinWindowWidth = 480;
@@ -75,6 +85,7 @@ bool FlutterWindow::OnCreate() {
   RegisterPlugins(flutter_controller_->engine());
   RegisterKeqdroidTunnelChannel(flutter_controller_->engine());
   RegisterKeqdroidTunServiceChannel(flutter_controller_->engine());
+  SetupSystemThemeChannel();
   SetChildContent(flutter_controller_->view()->GetNativeWindow());
 
   flutter_controller_->engine()->SetNextFrameCallback([&]() {
@@ -104,10 +115,42 @@ bool FlutterWindow::OnCreate() {
   return true;
 }
 
+void FlutterWindow::SetupSystemThemeChannel() {
+  system_theme_channel_ =
+      std::make_unique<flutter::MethodChannel<flutter::EncodableValue>>(
+          flutter_controller_->engine()->messenger(), "keqdroid/system_theme",
+          &flutter::StandardMethodCodec::GetInstance());
+  system_theme_channel_->SetMethodCallHandler(
+      [this](const flutter::MethodCall<flutter::EncodableValue>& call,
+             std::unique_ptr<flutter::MethodResult<flutter::EncodableValue>>
+                 result) {
+        if (call.method_name() == "startWatch") {
+          system_theme_watching_ = true;
+          result->Success();
+        } else if (call.method_name() == "stopWatch") {
+          system_theme_watching_ = false;
+          if (GetHandle() != nullptr) {
+            ::KillTimer(GetHandle(), kSystemThemeTimerId);
+          }
+          result->Success();
+        } else {
+          result->NotImplemented();
+        }
+      });
+}
+
 void FlutterWindow::OnDestroy() {
   KeqdroidUnregisterAllHotkeys(GetHandle());
   WindowsTrayDispose(GetHandle());
   // до сноса flutter_controller_: отрезаем отложенные ответы канала и без блокировки снимаем наш прокси
+  system_theme_watching_ = false;
+  if (GetHandle() != nullptr) {
+    ::KillTimer(GetHandle(), kSystemThemeTimerId);
+  }
+  if (system_theme_channel_) {
+    system_theme_channel_->SetMethodCallHandler(nullptr);
+    system_theme_channel_.reset();
+  }
   ShutdownKeqdroidTunServiceChannel();
   KeqdroidShutdownTunnelChannel();
 
@@ -142,6 +185,15 @@ FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
   // тоже до плагинов: window_manager отвечает на WM_GETMINMAXINFO сам и дальше не пускает
   if (message == WM_GETMINMAXINFO) {
     ApplyMinWindowSize(hwnd, reinterpret_cast<MINMAXINFO*>(lparam));
+  }
+  // до HandleTopLevelWindowProc: плагин может перехватить сообщение;
+  // не возвращаем управление, чтобы движок Flutter тоже обновил системную яркость
+  if (system_theme_watching_ &&
+      (message == WM_DWMCOLORIZATIONCOLORCHANGED ||
+       (message == WM_SETTINGCHANGE && lparam != 0 &&
+        std::wcscmp(reinterpret_cast<const wchar_t*>(lparam),
+                    L"ImmersiveColorSet") == 0))) {
+    ::SetTimer(hwnd, kSystemThemeTimerId, kSystemThemeCoalesceMs, nullptr);
   }
 
   if (message == WM_SIZE) {
@@ -211,6 +263,14 @@ FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
         ::KillTimer(hwnd, kStartupWatchdogTimerId);
         if (!first_frame_seen_) {
           ReportStartupFailure(hwnd);
+        }
+        return 0;
+      }
+      if (wparam == kSystemThemeTimerId) {
+        ::KillTimer(hwnd, kSystemThemeTimerId);
+        if (system_theme_watching_ && system_theme_channel_) {
+          system_theme_channel_->InvokeMethod(
+              "onChanged", std::make_unique<flutter::EncodableValue>());
         }
         return 0;
       }

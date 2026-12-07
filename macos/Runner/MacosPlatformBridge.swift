@@ -15,12 +15,14 @@ final class MacosPlatformBridge {
   private let vpnChannel: FlutterMethodChannel
   private let hotkeyChannel: FlutterMethodChannel
   private let screenChannel: FlutterMethodChannel
+  private let systemThemeChannel: FlutterMethodChannel
   private weak var appDelegate: AppDelegate?
 
   private var hotKeyEventHandler: EventHandlerRef?
   private var hotKeyRefs: [UInt32: EventHotKeyRef] = [:]
   private var hotKeyActions: [UInt32: String] = [:]
   private var nextHotKeyId: UInt32 = 1
+  private var systemColorsObserver: NSObjectProtocol?
 
   init(messenger: FlutterBinaryMessenger, appDelegate: AppDelegate?) {
     self.appDelegate = appDelegate
@@ -36,6 +38,10 @@ final class MacosPlatformBridge {
       name: "keqdroid/macos_screen",
       binaryMessenger: messenger
     )
+    self.systemThemeChannel = FlutterMethodChannel(
+      name: "keqdroid/system_theme",
+      binaryMessenger: messenger
+    )
 
     vpnChannel.setMethodCallHandler { [weak self] call, result in
       self?.handleVpnCall(call, result: result)
@@ -46,9 +52,13 @@ final class MacosPlatformBridge {
     screenChannel.setMethodCallHandler { [weak self] call, result in
       self?.handleScreenCall(call, result: result)
     }
+    systemThemeChannel.setMethodCallHandler { [weak self] call, result in
+      self?.handleSystemThemeCall(call, result: result)
+    }
   }
 
   deinit {
+    stopSystemThemeWatch()
     unregisterAllHotKeys()
     if let handler = hotKeyEventHandler {
       RemoveEventHandler(handler)
@@ -148,6 +158,37 @@ final class MacosPlatformBridge {
       }
     default:
       result(FlutterMethodNotImplemented)
+    }
+  }
+
+  private func handleSystemThemeCall(_ call: FlutterMethodCall, result: @escaping FlutterResult) {
+    switch call.method {
+    case "startWatch":
+      startSystemThemeWatch()
+      result(nil)
+    case "stopWatch":
+      stopSystemThemeWatch()
+      result(nil)
+    default:
+      result(FlutterMethodNotImplemented)
+    }
+  }
+
+  private func startSystemThemeWatch() {
+    guard systemColorsObserver == nil else { return }
+    systemColorsObserver = NotificationCenter.default.addObserver(
+      forName: NSColor.systemColorsDidChangeNotification,
+      object: nil,
+      queue: .main
+    ) { [weak self] _ in
+      self?.systemThemeChannel.invokeMethod("onChanged", arguments: nil)
+    }
+  }
+
+  private func stopSystemThemeWatch() {
+    if let observer = systemColorsObserver {
+      NotificationCenter.default.removeObserver(observer)
+      systemColorsObserver = nil
     }
   }
 
