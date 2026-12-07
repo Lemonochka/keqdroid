@@ -508,6 +508,13 @@ packages:
       relative: true
     source: path
     version: "0.1.0"
+  kequi:
+    dependency: "direct main"
+    description:
+      path: "packages/kequi"
+      relative: true
+    source: path
+    version: "0.1.0"
   leak_tracker:
     dependency: transitive
     description:

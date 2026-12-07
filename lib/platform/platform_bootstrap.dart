@@ -2,6 +2,7 @@ import 'dart:io';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
+import 'package:kequi/kequi.dart';
 
 import '../services/desktop_background_service.dart';
 import '../services/windows_desktop_service.dart';
@@ -26,16 +27,22 @@ class PlatformBootstrap {
   }
 
   @visibleForTesting
-  static bool? debugIsDesktopOverride;
+  static bool? get debugIsDesktopOverride => KequiPlatform.isDesktopOverride;
 
-  static bool get isDesktop =>
-      debugIsDesktopOverride ??
-      (Platform.isWindows || Platform.isLinux || Platform.isMacOS);
+  static set debugIsDesktopOverride(bool? value) =>
+      KequiPlatform.isDesktopOverride = value;
 
-  static bool _isTelevision = false;
+  static bool get isDesktop => KequiPlatform.isDesktop;
+
+  static set _isTelevision(bool value) =>
+      KequiPlatform.isTelevisionDefault = value;
 
   @visibleForTesting
-  static bool? debugIsTelevisionOverride;
+  static bool? get debugIsTelevisionOverride =>
+      KequiPlatform.isTelevisionOverride;
 
-  static bool get isTelevision => debugIsTelevisionOverride ?? _isTelevision;
+  static set debugIsTelevisionOverride(bool? value) =>
+      KequiPlatform.isTelevisionOverride = value;
+
+  static bool get isTelevision => KequiPlatform.isTelevision;
 }

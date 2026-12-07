@@ -1,6 +1,5 @@
-import 'dart:io';
-
 import 'package:flutter/material.dart';
+import 'package:kequi/kequi.dart' show KequiCoverImage;
 
 import '../shared/ui/card_art.dart';
 import '../shared/ui/card_video_view.dart';
@@ -84,12 +83,7 @@ class SubscriptionCardTheme {
   static ImageProvider coverImage(
     String path, {
     int maxDimension = maxCoverDimension,
-  }) => ResizeImage(
-    FileImage(File(path)),
-    width: maxDimension,
-    height: maxDimension,
-    policy: ResizeImagePolicy.fit,
-  );
+  }) => KequiCoverImage.file(path, maxDimension: maxDimension);
 
   String? get still {
     final asset = this.asset;

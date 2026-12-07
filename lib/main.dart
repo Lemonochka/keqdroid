@@ -5,6 +5,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:kequi/kequi.dart' show KequiLog;
 
 import 'package:keqdroid/app/app.dart';
 import 'package:keqdroid/core/app_logger.dart';
@@ -55,6 +56,8 @@ Future<void> main(List<String> args) async {
       }
       // до всего остального: ошибка до runApp иначе не оставит следа
       await AppLogger.instance.enableFileLog();
+      KequiLog.onWarn = (msg, {error}) =>
+          AppLogger.instance.warn(msg, error: error);
       if (Platform.isWindows) {
         HttpOverrides.global = WindowsSystemTrust();
         WindowsPrefsStore.register();

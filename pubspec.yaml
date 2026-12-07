@@ -52,6 +52,8 @@ dependencies:
   yaml: ^3.1.3
   # Пасхалка в экране «О приложении». Пакет автономен: ни одного импорта из
   # keqdroid, всё нужное ему приходит параметрами.
+  kequi:
+    path: packages/kequi
   keqtris:
     path: packages/keqtris
   video_player: ^2.14.1
@@ -120,13 +122,6 @@ flutter:
     # Android ships all of geosite and a trimmed geoip built by tool/geo_lite.dart.
     - assets/geo/geoip-lite.dat
     - assets/bin/windows/geosite.dat
-  shaders:
-    - shaders/edge_fade.frag
-    - shaders/liquid_bar.frag
-    - shaders/liquid_bud.frag
-    - shaders/liquid_drop.frag
-    - shaders/reflection.frag
-    - shaders/smooth_fade.frag
   # NOTE: core binaries (assets/bin/windows, assets/bin/linux) are deliberately
   # NOT Flutter assets. Flutter bundles assets into every platform, which dragged
   # the Windows .exe + Linux ELF + geo data into the Android APK (~150 MB of dead

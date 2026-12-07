@@ -2,36 +2,44 @@ part of 'liquid_nav.dart';
 
 // Модерн боком: та же лента стоит у края экрана, стрелка вытекает из верхнего конца,
 // кнопка действия из нижнего
-class LiquidSideNav extends StatefulWidget {
-  const LiquidSideNav({
+class KequiLiquidSideNav extends StatefulWidget {
+  const KequiLiquidSideNav({
     super.key,
     required this.index,
+    required this.destinations,
     required this.onTap,
-    required this.showConnectedBadge,
     required this.style,
     this.pages,
-  });
+    this.jumpTabIndex = 0,
+    this.noActionTabIndex,
+  }) : assert(destinations.length >= 2);
 
   final int index;
-  final bool showConnectedBadge;
+  final List<KequiNavDestination> destinations;
   final void Function(int) onTap;
   final LiquidBarStyle style;
   final PageController? pages;
+  final int? jumpTabIndex;
+  final int? noActionTabIndex;
 
   // столько же, сколько у прежней боковой панели
   static const double width = FloatingBar.margin * 2 + FloatingBar.height;
 
   @override
-  State<LiquidSideNav> createState() => _LiquidSideNavState();
+  State<KequiLiquidSideNav> createState() => _KequiLiquidSideNavState();
 }
 
 const double _railTab = 56;
 const double _railGrow = 28;
 
-class _LiquidSideNavState extends State<LiquidSideNav>
+class _KequiLiquidSideNavState extends State<KequiLiquidSideNav>
     with TickerProviderStateMixin {
-  late final List<AnimationController> _ctrls = List.generate(
-    _count,
+  int get _count => widget.destinations.length;
+
+  late List<AnimationController> _ctrls = _createCtrls(_count);
+
+  List<AnimationController> _createCtrls(int count) => List.generate(
+    count,
     (i) => AnimationController.unbounded(
       vsync: this,
       value: widget.index == i ? 1 : 0,
@@ -73,20 +81,27 @@ class _LiquidSideNavState extends State<LiquidSideNav>
       _jumpIn,
       jump == null ? 0 : 1,
       spring: jump == null
-          ? _LiquidBottomNavState._sinkSpring
+          ? _KequiLiquidBottomNavState._sinkSpring
           : ExpressiveMotion.spatialSlow,
     );
   }
 
   @override
-  void didUpdateWidget(LiquidSideNav old) {
+  void didUpdateWidget(KequiLiquidSideNav old) {
     super.didUpdateWidget(old);
+    if (old.destinations.length != widget.destinations.length) {
+      for (final c in _ctrls) {
+        c.dispose();
+      }
+      _ctrls = _createCtrls(_count);
+      return;
+    }
     if (old.index == widget.index) return;
     for (var i = 0; i < _count; i++) {
       ExpressiveMotion.springTo(
         _ctrls[i],
         widget.index == i ? 1 : 0,
-        spring: _LiquidBottomNavState._switchSpring,
+        spring: _KequiLiquidBottomNavState._switchSpring,
       );
     }
   }
@@ -149,18 +164,14 @@ class _LiquidSideNavState extends State<LiquidSideNav>
     ExpressiveMotion.springTo(
       _grab,
       0,
-      spring: _LiquidBottomNavState._sinkSpring,
+      spring: _KequiLiquidBottomNavState._sinkSpring,
     );
   }
 
   @override
   Widget build(BuildContext context) {
-    final l10n = AppLocalizations.of(context)!;
     final cs = Theme.of(context).colorScheme;
-    final items = appNavDestinations(
-      l10n,
-      showConnectedBadge: widget.showConnectedBadge,
-    );
+    final items = widget.destinations;
     final padding = MediaQuery.paddingOf(context);
     final rtl = Directionality.of(context) == TextDirection.rtl;
     final edge = rtl ? padding.right : padding.left;
@@ -171,7 +182,7 @@ class _LiquidSideNavState extends State<LiquidSideNav>
     final jumpLength = look.strip ? 52.0 : thick;
     final plusLength = look.strip ? 60.0 : thick;
     return SizedBox(
-      width: edge + LiquidSideNav.width,
+      width: edge + KequiLiquidSideNav.width,
       child: LayoutBuilder(
         builder: (context, box) => AnimatedBuilder(
           animation: Listenable.merge([
@@ -186,7 +197,11 @@ class _LiquidSideNavState extends State<LiquidSideNav>
             final width = box.maxWidth;
             final ts = [for (final c in _ctrls) c.value.clamp(0.0, 1.0)];
             final page = _pageOf(pages, widget.index);
-            final absorbed = _LiquidBottomNavState._absorbedByPage(page);
+            final absorbed = _KequiLiquidBottomNavState._absorbedByPage(
+              page,
+              _count,
+              widget.noActionTabIndex,
+            );
             final jumpT = _jumpIn.value.clamp(0.0, 1.0);
 
             final lengths = [
@@ -197,9 +212,10 @@ class _LiquidSideNavState extends State<LiquidSideNav>
                 lengths.fold(0.0, (a, b) => a + b) + _seam * (_count - 1);
             final x = edge + FloatingBar.margin;
             const centerX = thick / 2;
-            final above =
-                (jumpLength + look.sideGap) *
-                (1 - (page - _jumpTab).abs().clamp(0.0, 1.0));
+            final jumpShare = widget.jumpTabIndex == null
+                ? 0.0
+                : 1 - (page - widget.jumpTabIndex!).abs().clamp(0.0, 1.0);
+            final above = (jumpLength + look.sideGap) * jumpShare;
             final below = (plusLength + look.sideGap) * (1 - absorbed);
             final topLimit = padding.top + FloatingBar.margin;
             final bottomLimit =
