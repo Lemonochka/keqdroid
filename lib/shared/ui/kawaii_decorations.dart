@@ -1,1 +1,7 @@
-export 'package:kequi/kequi.dart' show KawaiiFlavor, KawaiiOverlay, debugKawaiiStickerKindCount, debugPaintKawaiiSticker;
+export 'package:kequi/kequi.dart'
+    show
+        KawaiiFlavor,
+        KawaiiOverlay,
+        debugKawaiiStickerCenters,
+        debugKawaiiStickerKindCount,
+        debugPaintKawaiiSticker;

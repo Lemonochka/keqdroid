@@ -83,6 +83,8 @@ class _KawaiiOverlayState extends State<KawaiiOverlay> {
   static const int _totalSprites = _particleCount + _stickerCount;
 
   final PacedClock _clock = PacedClock()..repeat();
+  final ValueNotifier<double> _minutes = ValueNotifier<double>(0);
+  Duration? _lastElapsed;
   late final AppLifecycleListener _lifecycle;
   ValueListenable<TickerModeData>? _ticking;
   bool _calm = false;
@@ -100,7 +102,16 @@ class _KawaiiOverlayState extends State<KawaiiOverlay> {
   @override
   void initState() {
     super.initState();
+    _clock.addListener(_onClockTick);
     _lifecycle = AppLifecycleListener(onStateChange: (_) => _syncClock());
+  }
+
+  void _onClockTick() {
+    final elapsed = _clock.lastElapsedDuration;
+    final last = _lastElapsed;
+    _lastElapsed = elapsed;
+    if (elapsed == null || last == null || elapsed <= last) return;
+    _minutes.value += (elapsed - last).inMicroseconds / _cycleUs;
   }
 
   void _followTickerMode() {
@@ -125,7 +136,11 @@ class _KawaiiOverlayState extends State<KawaiiOverlay> {
     _followTickerMode();
   }
 
-  void _syncClock() => _clock.muted = _calm || !onScreen(_ticking);
+  void _syncClock() {
+    final muted = _calm || !onScreen(_ticking);
+    if (muted) _lastElapsed = null;
+    _clock.muted = muted;
+  }
 
   static List<_Particle> _spawnParticles() {
     final rnd = math.Random(20260706);
@@ -242,7 +257,10 @@ class _KawaiiOverlayState extends State<KawaiiOverlay> {
   void dispose() {
     _ticking?.removeListener(_syncClock);
     _lifecycle.dispose();
-    _clock.dispose();
+    _clock
+      ..removeListener(_onClockTick)
+      ..dispose();
+    _minutes.dispose();
     _atlas?.dispose();
     _atlas = null;
     super.dispose();
@@ -266,7 +284,7 @@ class _KawaiiOverlayState extends State<KawaiiOverlay> {
             child: RepaintBoundary(
               child: CustomPaint(
                 painter: _KawaiiAtlasPainter(
-                  clock: _clock,
+                  minutes: _minutes,
                   atlas: atlas,
                   cellPx: cellPx,
                   particles: _particles,
@@ -556,7 +574,7 @@ void _drawFace(
 
 class _KawaiiAtlasPainter extends CustomPainter {
   _KawaiiAtlasPainter({
-    required this.clock,
+    required this.minutes,
     required this.atlas,
     required this.cellPx,
     required this.particles,
@@ -564,9 +582,9 @@ class _KawaiiAtlasPainter extends CustomPainter {
     required this.transforms,
     required this.rects,
     required this.colors,
-  }) : super(repaint: clock);
+  }) : super(repaint: minutes);
 
-  final PacedClock clock;
+  final ValueListenable<double> minutes;
   final ui.Image atlas;
   final int cellPx;
   final List<_Particle> particles;
@@ -577,12 +595,44 @@ class _KawaiiAtlasPainter extends CustomPainter {
 
   static final Paint _atlasPaint = Paint()..filterQuality = FilterQuality.low;
 
+  static double _angle2Pi(double cycles, double phase) =>
+      (cycles % 1.0) * (2 * math.pi) + phase;
+
+  static double _fallY({
+    required double t,
+    required double yOffset,
+    required double fallSpeed,
+    required double itemSize,
+    required double height,
+  }) {
+    final margin = itemSize * 1.5;
+    final u = (yOffset + t * fallSpeed) % 1.0;
+    return -margin + u * (height + 2 * margin);
+  }
+
+  static Offset _stickerCenter(_Sticker st, double t, Size size) {
+    final x =
+        (st.x + math.sin(_angle2Pi(t * st.swayFreq, st.phase)) * st.swayAmp) *
+        size.width;
+    final y = _fallY(
+      t: t,
+      yOffset: st.yOffset,
+      fallSpeed: st.fallSpeed,
+      itemSize: st.size,
+      height: size.height,
+    );
+    return Offset(x, y);
+  }
+
+  List<Offset> stickerCenters(Size size) {
+    final t = minutes.value;
+    return [for (final st in stickers) _stickerCenter(st, t, size)];
+  }
+
   @override
   void paint(Canvas canvas, Size size) {
     if (size.isEmpty) return;
-    final elapsedUs = clock.lastElapsedDuration?.inMicroseconds ?? 0;
-    final t = (elapsedUs % _KawaiiOverlayState._cycleUs) /
-        _KawaiiOverlayState._cycleUs;
+    final t = minutes.value;
     final side = cellPx.toDouble();
     final anchor = side * 0.5;
     final unitScaleBase = _KawaiiOverlayState._cellUnits / side;
@@ -615,27 +665,34 @@ class _KawaiiAtlasPainter extends CustomPainter {
     }
 
     for (final p in particles) {
-      final yFrac = (p.yOffset + t * p.fallSpeed) % 1.15 - 0.075;
-      final xFrac =
-          p.x + math.sin(t * p.swayFreq * 2 * math.pi + p.phase) * p.swayAmp;
-      final angle = t * p.spinSpeed * 2 * math.pi + p.phase;
+      final y = _fallY(
+        t: t,
+        yOffset: p.yOffset,
+        fallSpeed: p.fallSpeed,
+        itemSize: p.size,
+        height: size.height,
+      );
+      final x =
+          (p.x + math.sin(_angle2Pi(t * p.swayFreq, p.phase)) * p.swayAmp) *
+          size.width;
+      final angle = _angle2Pi(t * p.spinSpeed, p.phase);
       switch (p.kind) {
         case _Kind.petal:
           writeSprite(
             col: _KawaiiOverlayState._stickerCount,
-            x: xFrac * size.width,
-            y: yFrac * size.height,
+            x: x,
+            y: y,
             unitSize: p.size,
             angle: angle,
             color: 0xFFFFFFFF,
           );
         case _Kind.sparkle:
-          final twinkle = 0.5 + 0.5 * math.sin(t * 40 * 2 * math.pi + p.phase);
+          final twinkle = 0.5 + 0.5 * math.sin(_angle2Pi(t * 40, p.phase));
           final alpha = (255 * (0.35 + 0.65 * twinkle)).round().clamp(0, 255);
           writeSprite(
             col: _KawaiiOverlayState._stickerCount + 1,
-            x: xFrac * size.width,
-            y: yFrac * size.height,
+            x: x,
+            y: y,
             unitSize: p.size,
             angle: 0,
             color: (alpha << 24) | 0x00FFFFFF,
@@ -643,8 +700,8 @@ class _KawaiiAtlasPainter extends CustomPainter {
         case _Kind.heart:
           writeSprite(
             col: _KawaiiOverlayState._stickerCount + 2,
-            x: xFrac * size.width,
-            y: yFrac * size.height,
+            x: x,
+            y: y,
             unitSize: p.size,
             angle: math.sin(angle) * 0.35,
             color: 0xFFFFFFFF,
@@ -653,16 +710,13 @@ class _KawaiiAtlasPainter extends CustomPainter {
     }
 
     for (final st in stickers) {
-      final yFrac = (st.yOffset + t * st.fallSpeed) % 1.2 - 0.1;
-      final xFrac =
-          st.x +
-          math.sin(t * st.swayFreq * 2 * math.pi + st.phase) * st.swayAmp;
+      final pos = _stickerCenter(st, t, size);
       final wobble =
-          math.sin(t * st.wobbleFreq * 2 * math.pi + st.phase) * st.wobbleAmp;
+          math.sin(_angle2Pi(t * st.wobbleFreq, st.phase)) * st.wobbleAmp;
       writeSprite(
         col: st.kind.index,
-        x: xFrac * size.width,
-        y: yFrac * size.height,
+        x: pos.dx,
+        y: pos.dy,
         unitSize: st.size,
         angle: wobble,
         color: 0xFFFFFFFF,
@@ -684,13 +738,17 @@ class _KawaiiAtlasPainter extends CustomPainter {
   bool shouldRepaint(_KawaiiAtlasPainter old) =>
       !identical(old.atlas, atlas) ||
       old.cellPx != cellPx ||
-      !identical(old.clock, clock) ||
+      !identical(old.minutes, minutes) ||
       !identical(old.particles, particles) ||
       !identical(old.stickers, stickers);
 }
 
 @visibleForTesting
 int get debugKawaiiStickerKindCount => _StickerKind.values.length;
+
+@visibleForTesting
+List<Offset> debugKawaiiStickerCenters(CustomPainter painter, Size size) =>
+    (painter as _KawaiiAtlasPainter).stickerCenters(size);
 
 @visibleForTesting
 void debugPaintKawaiiSticker(

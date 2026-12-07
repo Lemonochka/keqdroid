@@ -180,4 +180,99 @@ void main() {
     );
     await tester.pumpWidget(const SizedBox());
   });
+
+  testWidgets(
+    'stickers fall continuously across 60s boundary, short screens, and pause/resume without snapping',
+    (tester) async {
+      const size = Size(400, 240);
+      final ticker = ValueNotifier<bool>(true);
+
+      await tester.pumpWidget(
+        MaterialApp(
+          themeAnimationDuration: Duration.zero,
+          home: Center(
+            child: SizedBox(
+              width: size.width,
+              height: size.height,
+              child: ValueListenableBuilder<bool>(
+                valueListenable: ticker,
+                builder: (_, enabled, child) =>
+                    TickerMode(enabled: enabled, child: child!),
+                child: const KawaiiOverlay(
+                  flavor: KawaiiFlavor.sakura,
+                  child: SizedBox.expand(),
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pump(const Duration(milliseconds: 16));
+
+      CustomPainter painterOf() => tester
+          .widget<CustomPaint>(
+            find.descendant(
+              of: find.byType(KawaiiOverlay),
+              matching: find.byType(CustomPaint),
+            ),
+          )
+          .painter!;
+
+      // Advance smoothly to 59.5s just before the 60s mark.
+      for (var i = 0; i < 595; i++) {
+        await tester.pump(const Duration(milliseconds: 100));
+      }
+
+      var prev = debugKawaiiStickerCenters(painterOf(), size);
+      void assertStep(List<Offset> next) {
+        for (var i = 0; i < prev.length; i++) {
+          final p = prev[i];
+          final n = next[i];
+          if (n.dy < p.dy) {
+            expect(
+              p.dy,
+              greaterThan(size.height + 15),
+              reason: 'Sticker $i snapped upward from visible y=${p.dy} to ${n.dy}',
+            );
+            expect(
+              n.dy,
+              lessThan(-15),
+              reason: 'Sticker $i wrapped onto visible top y=${n.dy}',
+            );
+          } else {
+            expect(
+              n.dy - p.dy,
+              lessThan(4.0),
+              reason: 'Sticker $i jumped downward by ${n.dy - p.dy}px',
+            );
+            expect(
+              (n.dx - p.dx).abs(),
+              lessThan(3.0),
+              reason: 'Sticker $i jumped horizontally by ${(n.dx - p.dx).abs()}px',
+            );
+          }
+        }
+        prev = next;
+      }
+
+      // Cross 60.0s boundary step-by-step (59.5s -> 60.54s).
+      for (var step = 0; step < 65; step++) {
+        await tester.pump(const Duration(milliseconds: 16));
+        assertStep(debugKawaiiStickerCenters(painterOf(), size));
+      }
+
+      // Pause for 25s then resume: must continue from exact prior pose without jumping.
+      ticker.value = false;
+      await tester.pump();
+      for (var i = 0; i < 25; i++) {
+        await tester.pump(const Duration(seconds: 1));
+      }
+      ticker.value = true;
+      await tester.pump(const Duration(milliseconds: 16));
+      await tester.pump(const Duration(milliseconds: 16));
+      assertStep(debugKawaiiStickerCenters(painterOf(), size));
+
+      await tester.pumpWidget(const SizedBox());
+    },
+  );
 }
