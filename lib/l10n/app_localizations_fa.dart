@@ -9,6 +9,79 @@ class AppLocalizationsFa extends AppLocalizations {
   AppLocalizationsFa([String locale = 'fa']) : super(locale);
 
   @override
+  String get geoBasesTitle => 'پایگاه‌های دادهٔ جغرافیایی';
+
+  @override
+  String get geoImport => 'وارد کردن فایل';
+
+  @override
+  String get geoSourceAddress => 'نشانی منبع';
+
+  @override
+  String get geoSaveUrl => 'ذخیرهٔ نشانی';
+
+  @override
+  String get geoUpdating => 'در حال دریافت…';
+
+  @override
+  String get geoUpdateNow => 'اکنون به‌روزرسانی کن';
+
+  @override
+  String get geoReset => 'بازگرداندن پایگاه دادهٔ داخلی';
+
+  @override
+  String get geoAutoUpdate => 'به‌روزرسانی خودکار';
+
+  @override
+  String get geoIntervalOff => 'خاموش';
+
+  @override
+  String geoIntervalHours(int count) {
+    return '$count ساعت';
+  }
+
+  @override
+  String geoIntervalDays(int count) {
+    return '$count روز';
+  }
+
+  @override
+  String get geoSourceBundled => 'داخلی';
+
+  @override
+  String get geoSourceFile => 'فایل واردشده';
+
+  @override
+  String geoSourceUrl(String host) {
+    return 'نشانی · $host';
+  }
+
+  @override
+  String geoLastUpdated(String date) {
+    return 'به‌روزرسانی در $date';
+  }
+
+  @override
+  String get geoInvalidUrl => 'یک نشانی معتبر HTTPS وارد کنید.';
+
+  @override
+  String get geoTooLarge => 'حجم فایل بیشتر از ۱۲۸ مِبی‌بایت است.';
+
+  @override
+  String get geoInvalidFile => 'فایل خراب است یا نوع پایگاه دادهٔ جغرافیایی آن اشتباه است.';
+
+  @override
+  String get geoOperationFailed => 'انجام این عملیات روی پایگاه دادهٔ جغرافیایی ممکن نشد.';
+
+  @override
+  String get geoReconnect => 'پس از اتصال دوباره اعمال می‌شود.';
+
+  @override
+  String geoMissingCodes(int count, String codes) {
+    return '$count کد جغرافیایی مورد استفاده در مسیرها وجود ندارد. نمونه‌ها: $codes.';
+  }
+
+  @override
   String get appTitle => 'keqdroid';
 
   @override
@@ -206,7 +279,7 @@ class AppLocalizationsFa extends AppLocalizations {
   String get routingCheatSheetTitle => 'نحوهٔ نوشتن قوانین';
 
   @override
-  String get routingCheatSheetBody => 'هر مسیر سه بخش دارد: کدام برنامه، چه ترافیکی، به کجا. در «سایت‌های دلخواه» هر خط یک دامنه، آی‌پی، برچسب جغرافیایی یا لینک فهرست است و مقصد را خود مسیر تعیین می‌کند: مستقیم، پروکسی یا مسدود.\n\n## دامنه‌ها\nvk.com — خود دامنه و همهٔ زیردامنه‌هایش\nru — هر چیزی که به ‎.ru‎ ختم شود (یک کلمه، بدون نقطه)\n‎.example.com‎ و ‎*.example.com‎ — همان ‎example.com‎\nfull:example.com — دقیقاً همین هاست، بدون زیردامنه\n‎regexp:…‎ — عبارت منظم، اگر واقعاً لازم شد\n\n## آدرس‌های آی‌پی\n1.2.3.4 — یک آدرس\n10.0.0.0/8 — یک بازهٔ کامل (CIDR)\n\n## GeoIP: بر اساس کشور\ngeoip:ru — همهٔ آی‌پی‌های روسیه. به‌جای ru هر کشوری را بگذارید: ‎us، de، cn، ua، kz…‎\nبه‌علاوه بسته‌های آماده: geoip:private (شبکهٔ محلی)، geoip:telegram، geoip:google.\nتفکیک بر اساس کشور لازم دارید؟ همین است؛ geoip همهٔ کشورها را می‌شناسد.\n\n## GeoSite: فهرست‌های آماده\n‎geosite:google, geosite:netflix, geosite:telegram, geosite:category-ads-all…‎\nاین‌ها کشور نیستند، بلکه دسته‌بندی سرویس‌هایی‌اند که از قبل برایتان جمع شده.\nکشور اینجا تقریباً نیست (فقط geolocation-⁠cn و geolocation-⁠!⁠cn)، پس برای کشورها از geoip استفاده کنید.\n\n## روی کامپیوتر\nقانون‌های جغرافیایی مثل موبایل کار می‌کنند. فقط باید geoip.dat و geosite.dat کنار keqdroid.exe باشند؛ در نسخهٔ رسمی از قبل آنجا هستند. اگر قانون‌های جغرافیایی نادیده گرفته می‌شوند، اول همین دو فایل را بررسی کنید.\n\n## ترتیب\nمثل صفحه، از بالا به پایین: مسدودسازی، برنامه‌های مشخص، همهٔ برنامه‌ها. در همهٔ برنامه‌ها مسیر تازهٔ «مستقیم» بالاتر از «پروکسی» قرار می‌گیرد. ترتیب را می‌توانید عوض کنید: مسیر را نگه دارید و بالا یا پایین بکشید. سرور خودتان همیشه پیش از همه مستقیم می‌رود، وگرنه حلقه ایجاد می‌شود. هرچه با هیچ مسیری جور نشود، از ردیف «بقیهٔ ترافیک» پیروی می‌کند.';
+  String get routingCheatSheetBody => 'هر مسیر سه بخش دارد: کدام برنامه، چه ترافیکی، به کجا. در «سایت‌های دلخواه» هر خط یک دامنه، آی‌پی، برچسب جغرافیایی یا لینک فهرست است و مقصد را خود مسیر تعیین می‌کند: مستقیم، پروکسی یا مسدود.\n\n## دامنه‌ها\nvk.com — خود دامنه و همهٔ زیردامنه‌هایش\nru — هر چیزی که به ‎.ru‎ ختم شود (یک کلمه، بدون نقطه)\n‎.example.com‎ و ‎*.example.com‎ — همان ‎example.com‎\nfull:example.com — دقیقاً همین هاست، بدون زیردامنه\n‎regexp:…‎ — عبارت منظم، اگر واقعاً لازم شد\n\n## آدرس‌های آی‌پی\n1.2.3.4 — یک آدرس\n10.0.0.0/8 — یک بازهٔ کامل (CIDR)\n\n## GeoIP: بر اساس کشور\ngeoip:ru — همهٔ آی‌پی‌های روسیه. به‌جای ru هر کشوری را بگذارید: ‎us، de، cn، ua، kz…‎\nبه‌علاوه بسته‌های آماده: geoip:private (شبکهٔ محلی)، geoip:telegram، geoip:google.\nتفکیک بر اساس کشور لازم دارید؟ همین است؛ geoip همهٔ کشورها را می‌شناسد.\n\n## GeoSite: فهرست‌های آماده\n‎geosite:google, geosite:netflix, geosite:telegram, geosite:category-ads-all…‎\nاین‌ها کشور نیستند، بلکه دسته‌بندی سرویس‌هایی‌اند که از قبل برایتان جمع شده.\nکشور اینجا تقریباً نیست (فقط geolocation-⁠cn و geolocation-⁠!⁠cn)، پس برای کشورها از geoip استفاده کنید.\n\n## پایگاه‌های دادهٔ جغرافیایی\nبرنامه فایل‌های geoip.dat و geosite.dat را همراه خود دارد. برای بررسی، وارد کردن یا به‌روزرسانی آن‌ها، «مسیریابی ← پایگاه‌های دادهٔ جغرافیایی» را باز کنید.\n\n## ترتیب\nمثل صفحه، از بالا به پایین: مسدودسازی، برنامه‌های مشخص، همهٔ برنامه‌ها. در همهٔ برنامه‌ها مسیر تازهٔ «مستقیم» بالاتر از «پروکسی» قرار می‌گیرد. ترتیب را می‌توانید عوض کنید: مسیر را نگه دارید و بالا یا پایین بکشید. سرور خودتان همیشه پیش از همه مستقیم می‌رود، وگرنه حلقه ایجاد می‌شود. هرچه با هیچ مسیری جور نشود، از ردیف «بقیهٔ ترافیک» پیروی می‌کند.';
 
   @override
   String settingsRoutingItemCount(int count) {

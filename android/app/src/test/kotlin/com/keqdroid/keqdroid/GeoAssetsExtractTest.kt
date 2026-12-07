@@ -83,4 +83,28 @@ class GeoAssetsExtractTest {
         XrayGeoAssets.ensure(context, dir)
         assertEquals(bundled, geosite.length())
     }
+
+    @Test
+    fun `custom geosite survives extraction while bundled geoip is updated`() {
+        XrayGeoAssets.ensure(context, dir)
+        val bundledIpSize = geoip.length()
+        val bundledSiteSize = geosite.length()
+        File(dir, "geo_custom.json").writeText("""{"geosite.dat":{"source":"file"}}""")
+        geosite.writeText("custom")
+        geoip.writeText("old")
+        stamp.writeText("geoip.dat=size:1\ngeosite.dat=size:1")
+
+        XrayGeoAssets.ensure(context, dir)
+
+        assertEquals("custom", geosite.readText())
+        assertEquals(bundledIpSize, geoip.length())
+        assertEquals("size:$bundledSiteSize", stamped()["geosite.dat"])
+    }
+
+    @Test
+    fun `missing custom geoip is restored from the bundle`() {
+        File(dir, "geo_custom.json").writeText("""{"geoip.dat":{"source":"url"}}""")
+        XrayGeoAssets.ensure(context, dir)
+        assertTrue(geoip.length() > 100_000)
+    }
 }

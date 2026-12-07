@@ -144,6 +144,36 @@ void main() {
     await tester.pump(const Duration(milliseconds: 700));
   });
 
+  testWidgets('ExpressiveActionTile disables taps and dims its title', (
+    tester,
+  ) async {
+    final theme = ThemeData();
+    var taps = 0;
+    Future<void> pump({required bool enabled}) => tester.pumpWidget(
+      MaterialApp(
+        theme: theme,
+        home: Scaffold(
+          body: ExpressiveActionTile(
+            icon: Icons.tune_rounded,
+            title: 'Action',
+            onTap: () => taps++,
+            enabled: enabled,
+          ),
+        ),
+      ),
+    );
+
+    final title = find.text('Action');
+    await pump(enabled: false);
+    expect(tester.widget<Text>(title).style?.color, theme.disabledColor);
+    await tester.tap(title);
+    expect(taps, 0);
+
+    await pump(enabled: true);
+    await tester.tap(title);
+    expect(taps, 1);
+  });
+
   testWidgets('ExpressiveSwitchTile toggles on tap and respects disabled state', (
     tester,
   ) async {

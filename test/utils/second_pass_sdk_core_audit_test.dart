@@ -265,7 +265,7 @@ rules:
         try {
           final cfgFile = File('${dir.path}/merged.yaml');
           await cfgFile.writeAsString(jsonEncode(merged));
-          final res = await Process.run(mihomoBin.path, [
+          final res = await Process.run(mihomoBin.absolute.path, [
             '-d',
             dir.path,
             '-f',
@@ -346,7 +346,7 @@ rules:
               socksPort: 25102,
             ),
           );
-          final check = await Process.run(mihomoBin.path, [
+          final check = await Process.run(mihomoBin.absolute.path, [
             '-d',
             dir.path,
             '-f',

@@ -9,6 +9,7 @@ import '../core/app_logger.dart';
 import '../utils/local_vpn_proxy.dart';
 import '../utils/socks5_credentials.dart';
 import 'expiry_reminder.dart';
+import 'geo_custom_service.dart';
 import 'notification_service.dart';
 import 'storage_service.dart';
 import 'subscription_service.dart';
@@ -80,6 +81,10 @@ void callbackDispatcher() {
             ),
       );
 
+      await GeoCustomService.instance.updateDue(
+        storage,
+        httpPort: proxyPort?.call(),
+      );
       await AppLogger.instance.flush();
       return true;
     } catch (e, st) {

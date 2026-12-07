@@ -208,7 +208,7 @@ rules:
           final dir = await Directory.systemTemp.createTemp('keq_rev_');
           try {
             final f = File('${dir.path}/m.yaml')..writeAsStringSync(mergedRaw);
-            final res = await Process.run(mihomoBin.path, ['-d', dir.path, '-f', f.path, '-t']);
+            final res = await Process.run(mihomoBin.absolute.path, ['-d', dir.path, '-f', f.path, '-t']);
             expect(res.exitCode, 0, reason: '${res.stdout}\n${res.stderr}');
           } finally {
             await dir.delete(recursive: true);

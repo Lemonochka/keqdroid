@@ -71,6 +71,41 @@ void main() {
     return f;
   }
 
+  test('validates complete GeoIP and GeoSite lists by type', () async {
+    final ip = await write('ip.dat', _entry('RU', _cidr([0, 0, 0, 0], 0)));
+    final site = await write('site.dat', _entry('RU', _domain(0, 'example')));
+    await GeoDatReader.validate(ip, GeoDatKind.geoip);
+    await GeoDatReader.validate(site, GeoDatKind.geosite);
+    await expectLater(
+      GeoDatReader.validate(ip, GeoDatKind.geosite),
+      throwsFormatException,
+    );
+    await expectLater(
+      GeoDatReader.validate(site, GeoDatKind.geoip),
+      throwsFormatException,
+    );
+  });
+
+  test('rejects empty, HTML and truncated geo lists', () async {
+    final valid = _entry('RU', _domain(2, 'example'));
+    for (final (label, bytes) in [
+      ('empty', <int>[]),
+      ('html', '<html>Not Found</html>'.codeUnits),
+      ('truncated', valid.sublist(0, valid.length - 1)),
+      ('extra bytes', [...valid, 0]),
+      ('broken nested field', _entry('RU', [0x12, 0x02, 0x12, 0x01])),
+    ]) {
+      await expectLater(
+        GeoDatReader.validate(
+          await write('site.dat', bytes),
+          GeoDatKind.geosite,
+        ),
+        throwsFormatException,
+        reason: label,
+      );
+    }
+  });
+
   test('reads domains with their match type', () async {
     final file = await write('geosite.dat', [
       ..._entry('TELEGRAM', [
@@ -150,6 +185,15 @@ void main() {
     // Файлы едут в APK как flutter-ассеты; в тестах читаем их из репозитория.
     final geosite = File('assets/bin/windows/geosite.dat');
     final geoip = File('assets/bin/windows/geoip.dat');
+
+    test('bundled formats also pass import validation', () async {
+      await GeoDatReader.validate(geosite, GeoDatKind.geosite);
+      await GeoDatReader.validate(geoip, GeoDatKind.geoip);
+      await GeoDatReader.validate(
+        File('assets/geo/geoip-lite.dat'),
+        GeoDatKind.geoip,
+      );
+    });
 
     test(
       'codes merged by tool/fetch_xray_geo.ps1 are present and readable',

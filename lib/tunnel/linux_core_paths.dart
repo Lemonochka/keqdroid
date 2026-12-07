@@ -5,6 +5,7 @@ import 'package:flutter/services.dart';
 import 'package:path/path.dart' as p;
 
 import '../core/app_logger.dart';
+import '../services/geo_custom_service.dart';
 
 class LinuxCorePaths {
   LinuxCorePaths._();
@@ -67,9 +68,8 @@ class LinuxCorePaths {
         final src = File(p.join(geoDir, name));
         if (!src.existsSync()) continue;
         final dst = File(p.join(dir.path, name));
-        if (_sameSizeAndNotOlder(dst, src)) continue;
         try {
-          await replaceAtomically(dst.path, (tmp) => src.copy(tmp));
+          await GeoCustomService.copyToMihomo(src, dst);
         } catch (e) {
           AppLogger.instance.warn('Geo file not copied: $name', error: e);
         }
@@ -85,7 +85,10 @@ class LinuxCorePaths {
         '.cache',
       );
 
-  static Future<String?> geoAssetDir() async {
+  static Future<String?> geoAssetDir() =>
+      GeoCustomService.instance.resolveDesktopDir(bundledGeoAssetDir);
+
+  static Future<String?> bundledGeoAssetDir() async {
     final besideAssets = _geoDirBesideFlutterAssets();
     if (besideAssets != null) return besideAssets;
 

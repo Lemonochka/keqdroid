@@ -86,6 +86,9 @@ class AppSettings {
   final bool showSpeedInNotification;
   final bool showUptimeInNotification;
   final bool notifySubscriptionUpdates;
+  final String geoipUrl;
+  final String geositeUrl;
+  final int geoAutoUpdateHours;
 
   final double uiScale;
 
@@ -163,6 +166,9 @@ class AppSettings {
     this.showSpeedInNotification = true,
     this.showUptimeInNotification = true,
     this.notifySubscriptionUpdates = true,
+    this.geoipUrl = '',
+    this.geositeUrl = '',
+    this.geoAutoUpdateHours = 0,
     this.uiScale = 1.0,
   }) : followSystemBrightness = followSystemBrightness ?? !darkTheme;
 
@@ -229,6 +235,9 @@ class AppSettings {
     'showSpeedInNotification': showSpeedInNotification,
     'showUptimeInNotification': showUptimeInNotification,
     'notifySubscriptionUpdates': notifySubscriptionUpdates,
+    'geoipUrl': geoipUrl,
+    'geositeUrl': geositeUrl,
+    'geoAutoUpdateHours': geoAutoUpdateHours,
     'uiScale': uiScale,
   };
 
@@ -332,6 +341,9 @@ class AppSettings {
           json['showUptimeInNotification'] as bool? ?? true,
       notifySubscriptionUpdates:
           json['notifySubscriptionUpdates'] as bool? ?? true,
+      geoipUrl: json['geoipUrl'] as String? ?? '',
+      geositeUrl: json['geositeUrl'] as String? ?? '',
+      geoAutoUpdateHours: json['geoAutoUpdateHours'] as int? ?? 0,
       // из отредактированного руками бэкапа может приехать и строка
       uiScale: clampUiScale(
         json['uiScale'] is num ? (json['uiScale'] as num).toDouble() : 1.0,
@@ -496,6 +508,9 @@ class AppSettings {
     bool? showSpeedInNotification,
     bool? showUptimeInNotification,
     bool? notifySubscriptionUpdates,
+    String? geoipUrl,
+    String? geositeUrl,
+    int? geoAutoUpdateHours,
     double? uiScale,
   }) => AppSettings(
     localPort: localPort ?? this.localPort,
@@ -570,6 +585,9 @@ class AppSettings {
         showUptimeInNotification ?? this.showUptimeInNotification,
     notifySubscriptionUpdates:
         notifySubscriptionUpdates ?? this.notifySubscriptionUpdates,
+    geoipUrl: geoipUrl ?? this.geoipUrl,
+    geositeUrl: geositeUrl ?? this.geositeUrl,
+    geoAutoUpdateHours: geoAutoUpdateHours ?? this.geoAutoUpdateHours,
     uiScale: clampUiScale(uiScale ?? this.uiScale),
   );
 
@@ -649,6 +667,9 @@ class AppSettings {
           showSpeedInNotification == other.showSpeedInNotification &&
           showUptimeInNotification == other.showUptimeInNotification &&
           notifySubscriptionUpdates == other.notifySubscriptionUpdates &&
+          geoipUrl == other.geoipUrl &&
+          geositeUrl == other.geositeUrl &&
+          geoAutoUpdateHours == other.geoAutoUpdateHours &&
           uiScale == other.uiScale &&
           _hotkeysEqual(hotkeys, other.hotkeys);
 
@@ -724,6 +745,9 @@ class AppSettings {
     showSpeedInNotification,
     showUptimeInNotification,
     notifySubscriptionUpdates,
+    geoipUrl,
+    geositeUrl,
+    geoAutoUpdateHours,
     uiScale,
     Object.hashAll(
       (hotkeys.entries.toList()..sort((a, b) => a.key.compareTo(b.key))).map(

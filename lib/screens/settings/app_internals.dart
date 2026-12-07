@@ -3,6 +3,7 @@ part of '../settings_tab.dart';
 // только статус: в состоянии раз в секунду едет телеметрия, а пересборка перечитывает бинари ядер
 final _appInternalsProvider = FutureProvider<AppInternals>((ref) async {
   ref.keepAlive();
+  ref.watch(geoAssetIndexProvider);
   final settings = await ref.watch(settingsNotifierProvider.future);
   ref.watch(vpnStateProvider.select((state) => state.value?.status));
   return AppInternalsService.collect(
@@ -24,6 +25,9 @@ class _AppInternalsScreen extends ConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) {
     final l10n = AppLocalizations.of(context)!;
     final internals = ref.watch(_appInternalsProvider);
+    final customGeoip = Platform.isAndroid &&
+        (ref.watch(geoBasesProvider).value?.custom.containsKey(GeoDatKind.geoip) ??
+            false);
 
     return ExpressivePage(
       title: l10n.settingsInternalsTitle,
@@ -47,7 +51,7 @@ class _AppInternalsScreen extends ConsumerWidget {
         ],
         // смена настроек пересобирает провайдер в AsyncLoading со старым значением, и крутилка на это время
         // сбрасывала прокрутку наверх
-        AsyncValue(:final value?) => _sections(context, l10n, value),
+        AsyncValue(:final value?) => _sections(context, l10n, value, customGeoip),
         _ => const [
           Padding(
             padding: EdgeInsets.symmetric(vertical: 48),
@@ -62,6 +66,7 @@ class _AppInternalsScreen extends ConsumerWidget {
     BuildContext context,
     AppLocalizations l10n,
     AppInternals data,
+    bool customGeoip,
   ) {
     return [
       const _AuthorGroup(),
@@ -73,8 +78,14 @@ class _AppInternalsScreen extends ConsumerWidget {
       ExpressiveGroup(
         children: [
           for (final base in data.geoBases) _GeoTile(base: base),
-          if (GeoBaseDownloader.isSupported && _geoipIsTrimmed(data.geoBases))
-            const _GeoDownloadTile(),
+          if (Platform.isAndroid ||
+              Platform.isWindows ||
+              Platform.isLinux ||
+              Platform.isMacOS)
+            _geoBasesTile(context),
+          if (GeoBaseDownloader.isSupported &&
+              (customGeoip || _geoipIsTrimmed(data.geoBases)))
+            _GeoDownloadTile(trimmed: !customGeoip),
         ],
       ),
 
@@ -320,7 +331,9 @@ bool _geoipIsTrimmed(List<GeoBaseInfo> bases) {
 }
 
 class _GeoDownloadTile extends ConsumerStatefulWidget {
-  const _GeoDownloadTile();
+  const _GeoDownloadTile({required this.trimmed});
+
+  final bool trimmed;
 
   @override
   ConsumerState<_GeoDownloadTile> createState() => _GeoDownloadTileState();
@@ -349,6 +362,7 @@ class _GeoDownloadTileState extends ConsumerState<_GeoDownloadTile> {
       );
       if (!mounted) return;
       ref.invalidate(_appInternalsProvider);
+      ref.invalidate(geoAssetIndexProvider);
     } catch (e) {
       if (mounted) setState(() => _error = '$e');
     } finally {
@@ -366,7 +380,9 @@ class _GeoDownloadTileState extends ConsumerState<_GeoDownloadTile> {
           ? l10n.settingsInternalsGeoDownloadFailed(_error!)
           : (_busy
                 ? '${(_progress * 100).round()}%'
-                : l10n.settingsInternalsGeoTrimmedHint),
+                : widget.trimmed
+                ? l10n.settingsInternalsGeoTrimmedHint
+                : null),
       accent: ExpressiveAccent.tertiary,
       danger: _error != null,
       onTap: _busy ? () {} : _download,

@@ -6,12 +6,14 @@ import 'package:flutter/widgets.dart';
 
 import '../core/app_logger.dart';
 import '../utils/local_vpn_proxy.dart';
+import 'geo_custom_service.dart';
 import 'storage_service.dart';
 import 'subscription_service.dart';
 
 class DesktopBackgroundService {
   static Timer? _periodicTimer;
   static bool _running = false;
+  static bool _checkingGeo = false;
 
   static Future<void> init() async {
     if (!Platform.isWindows && !Platform.isLinux && !Platform.isMacOS) return;
@@ -83,6 +85,21 @@ class DesktopBackgroundService {
     } finally {
       service?.close();
       _running = false;
+      await _runGeoUpdates();
+    }
+  }
+
+  static Future<void> _runGeoUpdates() async {
+    if (_checkingGeo) return;
+    _checkingGeo = true;
+    try {
+      await GeoCustomService.instance.updateDueOnDesktop(
+        await StorageService.init(),
+      );
+    } catch (e) {
+      AppLogger.instance.warn('Desktop geo update failed', error: e);
+    } finally {
+      _checkingGeo = false;
     }
   }
 }
