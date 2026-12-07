@@ -1,3 +1,4 @@
+import 'package:flutter/gestures.dart' show PointerScrollEvent;
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:kequi/kequi.dart';
@@ -141,5 +142,160 @@ void main() {
 
     LiquidToast.hide();
     await tester.pump(const Duration(milliseconds: 700));
+  });
+
+  testWidgets('ExpressiveSwitchTile toggles on tap and respects disabled state', (
+    tester,
+  ) async {
+    var value = false;
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: StatefulBuilder(
+            builder: (context, setState) => ExpressiveGroup(
+              children: [
+                ExpressiveSwitchTile(
+                  icon: Icons.bolt_rounded,
+                  title: 'Enabled tile',
+                  subtitle: 'Sub',
+                  value: value,
+                  onChanged: (v) => setState(() => value = v),
+                ),
+                const ExpressiveSwitchTile(
+                  icon: Icons.block_rounded,
+                  title: 'Disabled tile',
+                  value: false,
+                  onChanged: null,
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(value, isFalse);
+    await tester.tap(find.text('Enabled tile'));
+    await tester.pumpAndSettle();
+    expect(value, isTrue);
+
+    await tester.tap(find.text('Disabled tile'));
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('KequiHorizontalStrip scrolls horizontally on mouse wheel', (
+    tester,
+  ) async {
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: SizedBox(
+            width: 240,
+            child: KequiHorizontalStrip(
+              height: 60,
+              itemCount: 15,
+              itemBuilder: (_, i) => SizedBox(
+                width: 80,
+                child: Center(child: Text('Item $i')),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    final list = tester.widget<ListView>(find.byType(ListView));
+    final controller = list.controller!;
+    expect(controller.offset, 0);
+
+    final center = tester.getCenter(find.byType(KequiHorizontalStrip));
+    tester.binding.handlePointerEvent(
+      PointerScrollEvent(
+        position: center,
+        scrollDelta: const Offset(0, 120),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(controller.offset, greaterThan(0));
+  });
+
+  testWidgets('KequiLazyLoader defers build and honors keepAlive', (
+    tester,
+  ) async {
+    var built = 0;
+
+    Widget buildHarness({required bool active, required bool keepAlive}) =>
+        MaterialApp(
+          home: KequiLazyLoader(
+            active: active,
+            keepAlive: keepAlive,
+            placeholder: const Text('Placeholder'),
+            builder: (_) {
+              built++;
+              return const Text('Loaded');
+            },
+          ),
+        );
+
+    await tester.pumpWidget(buildHarness(active: false, keepAlive: false));
+    expect(built, 0);
+    expect(find.text('Placeholder'), findsOneWidget);
+    expect(find.text('Loaded', skipOffstage: false), findsNothing);
+
+    await tester.pumpWidget(buildHarness(active: true, keepAlive: false));
+    expect(built, 1);
+    expect(find.text('Loaded'), findsOneWidget);
+
+    await tester.pumpWidget(buildHarness(active: false, keepAlive: false));
+    expect(find.text('Placeholder'), findsOneWidget);
+    expect(find.text('Loaded', skipOffstage: false), findsNothing);
+
+    await tester.pumpWidget(buildHarness(active: true, keepAlive: true));
+    expect(built, 2);
+    expect(find.text('Loaded'), findsOneWidget);
+
+    await tester.pumpWidget(buildHarness(active: false, keepAlive: true));
+    expect(find.text('Loaded', skipOffstage: false), findsOneWidget);
+    final loaded = tester.element(find.text('Loaded', skipOffstage: false));
+    expect(TickerMode.valuesOf(loaded).enabled, isFalse);
+  });
+
+  testWidgets('ShapeLoadingIndicator repaints frames without scheduling widget rebuilds', (
+    tester,
+  ) async {
+    await tester.pumpWidget(
+      const MaterialApp(
+        home: Center(child: ShapeLoadingIndicator()),
+      ),
+    );
+    await tester.pump();
+
+    expect(
+      find.descendant(
+        of: find.byType(ShapeLoadingIndicator),
+        matching: find.byType(AnimatedBuilder),
+      ),
+      findsNothing,
+    );
+
+    var scheduledBuilds = 0;
+    final owner = tester.binding.buildOwner!;
+    final prev = owner.onBuildScheduled;
+    owner.onBuildScheduled = () {
+      scheduledBuilds++;
+      prev?.call();
+    };
+    try {
+      for (var i = 0; i < 8; i++) {
+        await tester.pump(const Duration(milliseconds: 100));
+      }
+      expect(scheduledBuilds, 0);
+    } finally {
+      owner.onBuildScheduled = prev;
+    }
+    expect(tester.takeException(), isNull);
   });
 }

@@ -155,9 +155,9 @@ class _AppearanceGeneralTab extends ConsumerWidget {
           ),
           const SizedBox(height: 8),
           ExpressiveSectionHeader(l10n.appearanceSectionServers),
-          ExpressiveGroup(
+            ExpressiveGroup(
             children: [
-              _AppearanceSwitchTile(
+              ExpressiveSwitchTile(
                 icon: Icons.view_column_rounded,
                 title: l10n.serversColumnsTitle,
                 subtitle: _columnsNote(context, l10n),
@@ -179,7 +179,7 @@ class _AppearanceGeneralTab extends ConsumerWidget {
                     height: 48,
                   ),
                 ),
-              _AppearanceSwitchTile(
+              ExpressiveSwitchTile(
                 icon: Icons.palette_outlined,
                 title: l10n.appearanceServerIconThemeColors,
                 value: current.serverIconThemeColors,
@@ -267,27 +267,27 @@ class _AppearanceGeneralTab extends ConsumerWidget {
           ExpressiveSectionHeader(l10n.appearanceSectionUnderButton),
           ExpressiveGroup(
             children: [
-              _AppearanceSwitchTile(
+              ExpressiveSwitchTile(
                 icon: Icons.swap_vert_rounded,
                 title: l10n.appearanceShowTraffic,
                 value: current.showTrafficStats,
                 onChanged: (v) => onSave(current.withTrafficStats(v)),
               ),
               if (ref.watch(activeVpnBackendProvider) == VpnBackend.mihomo)
-                _AppearanceSwitchTile(
+                ExpressiveSwitchTile(
                   icon: Icons.alt_route_rounded,
                   title: l10n.appearanceShowTrafficSplit,
                   value: current.showTrafficSplit,
                   onChanged: (v) => onSave(current.withTrafficSplit(v)),
                 ),
-              _AppearanceSwitchTile(
+              ExpressiveSwitchTile(
                 icon: Icons.timer_rounded,
                 title: l10n.appearanceShowTime,
                 value: current.showConnectionTime,
                 onChanged: (v) =>
                     onSave(current.copyWith(showConnectionTime: v)),
               ),
-              _AppearanceSwitchTile(
+              ExpressiveSwitchTile(
                 icon: Icons.palette_rounded,
                 title: l10n.appearanceWaveLatencyColor,
                 value: current.waveLatencyColor,
@@ -299,7 +299,7 @@ class _AppearanceGeneralTab extends ConsumerWidget {
             ExpressiveSectionHeader(l10n.appearanceSectionFeel),
             ExpressiveGroup(
               children: [
-                _AppearanceSwitchTile(
+                ExpressiveSwitchTile(
                   icon: Icons.vibration_rounded,
                   title: l10n.appearanceHaptics,
                   value: current.hapticFeedback,
@@ -315,73 +315,7 @@ class _AppearanceGeneralTab extends ConsumerWidget {
   }
 }
 
-class _AppearanceSwitchTile extends StatelessWidget {
-  final IconData icon;
-  final String title;
-
-  final String? subtitle;
-  final bool value;
-
-  final ValueChanged<bool>? onChanged;
-
-  const _AppearanceSwitchTile({
-    required this.icon,
-    required this.title,
-    this.subtitle,
-    required this.value,
-    required this.onChanged,
-  });
-
-  @override
-  Widget build(BuildContext context) {
-    final textTheme = Theme.of(context).textTheme;
-    final enabled = onChanged != null;
-    final accent = AppTheme.accent(context);
-
-    return ExpressiveGroupTile(
-      padding: const EdgeInsets.all(16),
-      onTap: enabled ? () => onChanged!(!value) : null,
-      child: Row(
-        children: [
-          ExpressiveIconBadge(
-            icon: icon,
-            accent: value && enabled
-                ? ExpressiveAccent.tertiary
-                : ExpressiveAccent.secondary,
-          ),
-          const SizedBox(width: ExpressiveSpacing.large),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  title,
-                  style: textTheme.titleMedium?.copyWith(
-                    color: enabled
-                        ? AppTheme.text(context)
-                        : AppTheme.textLight(context),
-                  ),
-                ),
-                if (subtitle case final subtitle?)
-                  Text(
-                    subtitle,
-                    style: textTheme.bodySmall?.copyWith(
-                      color: AppTheme.textLight(context),
-                      height: 1.3,
-                    ),
-                  ),
-              ],
-            ),
-          ),
-          const SizedBox(width: ExpressiveSpacing.small),
-          Switch(value: value, activeThumbColor: accent, onChanged: onChanged),
-        ],
-      ),
-    );
-  }
-}
-
-class _IconShapePicker extends StatefulWidget {
+class _IconShapePicker extends StatelessWidget {
   final String currentShapeId;
   final ValueChanged<String> onSelect;
   const _IconShapePicker({
@@ -390,23 +324,10 @@ class _IconShapePicker extends StatefulWidget {
   });
 
   @override
-  State<_IconShapePicker> createState() => _IconShapePickerState();
-}
-
-class _IconShapePickerState extends State<_IconShapePicker> {
-  final ScrollController _shapes = ScrollController();
-
-  @override
-  void dispose() {
-    _shapes.dispose();
-    super.dispose();
-  }
-
-  @override
   Widget build(BuildContext context) {
     final l10n = AppLocalizations.of(context)!;
     final accent = AppTheme.accent(context);
-    final current = IconShape.fromId(widget.currentShapeId);
+    final current = IconShape.fromId(currentShapeId);
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
@@ -414,26 +335,18 @@ class _IconShapePickerState extends State<_IconShapePicker> {
           l10n.appearanceIconShapeTitle,
           icon: Icons.category_rounded,
         ),
-        SizedBox(
+        KequiHorizontalStrip(
           height: 60,
-          child: HorizontalMouseScroll(
-            controller: _shapes,
-            child: ListView.separated(
-              controller: _shapes,
-              scrollDirection: Axis.horizontal,
-              itemCount: IconShape.values.length,
-              separatorBuilder: (_, _) => const SizedBox(width: 12),
-              itemBuilder: (context, i) {
-                final shape = IconShape.values[i];
-                return _ShapeSwatch(
-                  shape: shape,
-                  label: _shapeLabel(l10n, shape),
-                  selected: shape == current,
-                  onTap: () => widget.onSelect(shape.id),
-                );
-              },
-            ),
-          ),
+          itemCount: IconShape.values.length,
+          itemBuilder: (context, i) {
+            final shape = IconShape.values[i];
+            return _ShapeSwatch(
+              shape: shape,
+              label: _shapeLabel(l10n, shape),
+              selected: shape == current,
+              onTap: () => onSelect(shape.id),
+            );
+          },
         ),
         const SizedBox(height: 8),
         Padding(
@@ -537,22 +450,18 @@ class _FontPicker extends StatelessWidget {
           l10n.appearanceFontTitle,
           icon: Icons.text_fields_rounded,
         ),
-        SizedBox(
+        KequiHorizontalStrip(
           height: 60,
-          child: ListView.separated(
-            scrollDirection: Axis.horizontal,
-            itemCount: kAppFonts.length,
-            separatorBuilder: (_, _) => const SizedBox(width: 12),
-            itemBuilder: (context, i) {
-              final font = kAppFonts[i];
-              return _FontSwatch(
-                label: _fontLabel(l10n, font),
-                fontFamily: font.family,
-                selected: font.id == currentFontId,
-                onTap: () => onSelect(font.id),
-              );
-            },
-          ),
+          itemCount: kAppFonts.length,
+          itemBuilder: (context, i) {
+            final font = kAppFonts[i];
+            return _FontSwatch(
+              label: _fontLabel(l10n, font),
+              fontFamily: font.family,
+              selected: font.id == currentFontId,
+              onTap: () => onSelect(font.id),
+            );
+          },
         ),
         const SizedBox(height: 8),
         Padding(
@@ -700,7 +609,7 @@ class _AppearanceThemesTab extends StatelessWidget {
       const SizedBox(height: ExpressiveSpacing.large),
       ExpressiveGroup(
         children: [
-          _AppearanceSwitchTile(
+          ExpressiveSwitchTile(
             icon: Icons.contrast_rounded,
             title: l10n.appearanceAmoled,
             subtitle: isDark ? null : l10n.appearanceAmoledNeedsDark,
@@ -712,14 +621,14 @@ class _AppearanceThemesTab extends StatelessWidget {
           // вне окна праздника переключатель ничего не делает, поэтому скрыт;
           // выше системных цветов, чтобы подпись под группой оставалась про них
           if (HalloweenSeason.isNow)
-            _AppearanceSwitchTile(
+            ExpressiveSwitchTile(
               icon: Icons.celebration_rounded,
               title: l10n.appearanceHalloween,
               subtitle: l10n.appearanceHalloweenUntil,
               value: current.seasonalDecor,
               onChanged: (v) => onSave(current.copyWith(seasonalDecor: v)),
             ),
-          _AppearanceSwitchTile(
+          ExpressiveSwitchTile(
             icon: isDesktop
                 ? Icons.desktop_windows_rounded
                 : Icons.android_rounded,

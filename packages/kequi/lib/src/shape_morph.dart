@@ -166,46 +166,62 @@ class ShapeMorphCycle extends ChangeNotifier {
 
 class MorphPainter extends CustomPainter {
   const MorphPainter({
-    required this.morph,
-    required this.progress,
-    required this.degrees,
+    required Morph morph,
+    required double progress,
+    required double degrees,
     required this.scale,
     required this.color,
-  });
+  }) : _cycle = null,
+       _morph = morph,
+       _progress = progress,
+       _degrees = degrees;
 
-  final Morph morph;
-  final double progress;
-  final double degrees;
+  const MorphPainter.cycle({
+    required ShapeMorphCycle cycle,
+    required this.scale,
+    required this.color,
+  }) : _cycle = cycle,
+       _morph = null,
+       _progress = 0,
+       _degrees = 0,
+       super(repaint: cycle);
+
+  final ShapeMorphCycle? _cycle;
+  final Morph? _morph;
+  final double _progress;
+  final double _degrees;
   final double scale;
   final Color color;
+
+  Morph get morph => _cycle?.morph ?? _morph!;
+  double get progress => _cycle?.progress ?? _progress;
+  double get degrees => _cycle?.degrees ?? _degrees;
 
   @override
   void paint(Canvas canvas, Size size) {
     final side = math.min(size.width, size.height) * scale;
-    final dx = (size.width - side) / 2;
-    final dy = (size.height - side) / 2;
-    final path = morph
-        .toPath(progress: progress)
-        .transform(
-          (Matrix4.identity()
-                ..translateByDouble(dx, dy, 0, 1)
-                ..scaleByDouble(side, side, 1, 1))
-              .storage,
-        );
+    if (side <= 0) return;
     canvas
       ..save()
       ..translate(size.width / 2, size.height / 2)
       ..rotate(degrees * math.pi / 180)
-      ..translate(-size.width / 2, -size.height / 2)
-      ..drawPath(path, Paint()..color = color)
+      ..translate(-side / 2, -side / 2)
+      ..scale(side, side)
+      ..drawPath(morph.toPath(progress: progress), Paint()..color = color)
       ..restore();
   }
 
   @override
-  bool shouldRepaint(MorphPainter oldDelegate) =>
-      oldDelegate.progress != progress ||
-      oldDelegate.degrees != degrees ||
-      oldDelegate.color != color ||
-      oldDelegate.scale != scale ||
-      !identical(oldDelegate.morph, morph);
+  bool shouldRepaint(MorphPainter oldDelegate) {
+    if (_cycle != null || oldDelegate._cycle != null) {
+      return !identical(_cycle, oldDelegate._cycle) ||
+          oldDelegate.scale != scale ||
+          oldDelegate.color != color;
+    }
+    return oldDelegate._progress != _progress ||
+        oldDelegate._degrees != _degrees ||
+        oldDelegate.color != color ||
+        oldDelegate.scale != scale ||
+        !identical(oldDelegate._morph, _morph);
+  }
 }

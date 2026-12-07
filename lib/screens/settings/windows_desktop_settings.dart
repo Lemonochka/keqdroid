@@ -135,13 +135,13 @@ class _DesktopSettingsScreenState
       children: [
         ExpressiveGroup(
           children: [
-            _AppearanceSwitchTile(
+            ExpressiveSwitchTile(
               icon: Icons.close_fullscreen_rounded,
               title: l10n.settingsMinimizeToTray,
               value: settings.minimizeToTray,
               onChanged: (v) => _save(settings.copyWith(minimizeToTray: v)),
             ),
-            _AppearanceSwitchTile(
+            ExpressiveSwitchTile(
               icon: Icons.power_settings_new_rounded,
               title: unixDesktop
                   ? l10n.settingsLaunchAtLogin
@@ -151,7 +151,7 @@ class _DesktopSettingsScreenState
                 _applyAutostart(settings.copyWith(launchAtStartup: v)),
               ),
             ),
-            _AppearanceSwitchTile(
+            ExpressiveSwitchTile(
               icon: Icons.web_asset_off_rounded,
               title: l10n.settingsAutostartInTray,
               value: settings.autostartInTray,
@@ -159,7 +159,7 @@ class _DesktopSettingsScreenState
                   ? (v) => _save(settings.copyWith(autostartInTray: v))
                   : null,
             ),
-            _AppearanceSwitchTile(
+            ExpressiveSwitchTile(
               icon: Icons.vpn_lock_rounded,
               title: l10n.settingsAutoConnectOnAutostart,
               value: settings.autoConnectLastServer,

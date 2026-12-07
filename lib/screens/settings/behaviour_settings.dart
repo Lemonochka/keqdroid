@@ -101,21 +101,21 @@ class _BehaviourSettingsScreen extends ConsumerWidget {
         ),
         ExpressiveGroup(
           children: [
-            _AppearanceSwitchTile(
+            ExpressiveSwitchTile(
               icon: Icons.speed_rounded,
               title: l10n.appearanceNotifSpeedTitle,
               value: current.showSpeedInNotification,
               onChanged: (v) =>
                   save(current.copyWith(showSpeedInNotification: v)),
             ),
-            _AppearanceSwitchTile(
+            ExpressiveSwitchTile(
               icon: Icons.timer_outlined,
               title: l10n.appearanceNotifUptimeTitle,
               value: current.showUptimeInNotification,
               onChanged: (v) =>
                   save(current.copyWith(showUptimeInNotification: v)),
             ),
-            _AppearanceSwitchTile(
+            ExpressiveSwitchTile(
               icon: Icons.sync_rounded,
               title: l10n.appearanceNotifSubUpdatesTitle,
               value: current.notifySubscriptionUpdates,

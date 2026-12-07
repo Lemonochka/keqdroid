@@ -37,12 +37,25 @@ class _ShapeLoadingIndicatorState extends State<ShapeLoadingIndicator>
     _lifecycle = AppLifecycleListener(onStateChange: (_) => _sync());
   }
 
+  void _followTickerMode() {
+    final next = TickerMode.getValuesNotifier(context);
+    if (next != _ticking) {
+      _ticking?.removeListener(_sync);
+      _ticking = next..addListener(_sync);
+    }
+    _sync();
+  }
+
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
-    _ticking?.removeListener(_sync);
-    _ticking = TickerMode.getValuesNotifier(context)..addListener(_sync);
-    _sync();
+    _followTickerMode();
+  }
+
+  @override
+  void activate() {
+    super.activate();
+    _followTickerMode();
   }
 
   void _sync() => _cycle.asleep = !onScreen(_ticking);
@@ -61,16 +74,11 @@ class _ShapeLoadingIndicatorState extends State<ShapeLoadingIndicator>
     return SizedBox.square(
       dimension: widget.size,
       child: RepaintBoundary(
-        child: AnimatedBuilder(
-          animation: _cycle,
-          builder: (context, _) => CustomPaint(
-            painter: MorphPainter(
-              morph: _cycle.morph,
-              progress: _cycle.progress,
-              degrees: _cycle.degrees,
-              scale: ShapeLoadingIndicator.activeScale,
-              color: color,
-            ),
+        child: CustomPaint(
+          painter: MorphPainter.cycle(
+            cycle: _cycle,
+            scale: ShapeLoadingIndicator.activeScale,
+            color: color,
           ),
         ),
       ),

@@ -2,6 +2,7 @@ library;
 
 import 'package:flutter/material.dart';
 
+import 'app_theme.dart';
 import 'expressive.dart';
 import 'expressive_elements.dart';
 import 'tv_focus.dart';
@@ -549,5 +550,72 @@ class _ExpressiveListSegmentState extends State<ExpressiveListSegment>
     return TvFocus.enabled
         ? TvFocusHighlight(radius: widget.radius, child: body)
         : body;
+  }
+}
+
+class ExpressiveSwitchTile extends StatelessWidget {
+  final IconData icon;
+  final String title;
+  final String? subtitle;
+  final bool value;
+  final ValueChanged<bool>? onChanged;
+  final EdgeInsetsGeometry padding;
+
+  const ExpressiveSwitchTile({
+    super.key,
+    required this.icon,
+    required this.title,
+    this.subtitle,
+    required this.value,
+    required this.onChanged,
+    this.padding = const EdgeInsets.all(16),
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final textTheme = Theme.of(context).textTheme;
+    final enabled = onChanged != null;
+    final accent = AppTheme.accent(context);
+
+    return ExpressiveGroupTile(
+      padding: padding,
+      onTap: enabled ? () => onChanged!(!value) : null,
+      child: Row(
+        children: [
+          ExpressiveIconBadge(
+            icon: icon,
+            accent: value && enabled
+                ? ExpressiveAccent.tertiary
+                : ExpressiveAccent.secondary,
+          ),
+          const SizedBox(width: ExpressiveSpacing.large),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  title,
+                  style: textTheme.titleMedium?.copyWith(
+                    color: enabled
+                        ? AppTheme.text(context)
+                        : AppTheme.textLight(context),
+                  ),
+                ),
+                if (subtitle case final subtitle?)
+                  Text(
+                    subtitle,
+                    style: textTheme.bodySmall?.copyWith(
+                      color: AppTheme.textLight(context),
+                      height: 1.3,
+                    ),
+                  ),
+              ],
+            ),
+          ),
+          const SizedBox(width: ExpressiveSpacing.small),
+          Switch(value: value, activeThumbColor: accent, onChanged: onChanged),
+        ],
+      ),
+    );
   }
 }
