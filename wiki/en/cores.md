@@ -1,6 +1,6 @@
 # Core patches
 
-keqdroid 0.41.4 ships [Xray-core](https://github.com/XTLS/Xray-core) 26.11.9 and [mihomo](https://wiki.metacubex.one/) 1.19.34. Both are built from source with keqdroid changes. This page describes the main changes, and the full set is in [`tool/patches/`](https://github.com/Lemonochka/keqdroid/tree/master/tool/patches).
+keqdroid 0.42.0 ships [Xray-core](https://github.com/XTLS/Xray-core) 26.11.9 and [mihomo](https://wiki.metacubex.one/) 1.19.34. Both are built from source with keqdroid changes. This page describes the main changes, and the full set is in [`tool/patches/`](https://github.com/Lemonochka/keqdroid/tree/master/tool/patches).
 
 This release builds mihomo with Go 1.26.10 and Xray with Go 1.27.3.
 
