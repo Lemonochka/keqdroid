@@ -33,6 +33,9 @@ dependencies:
   # Тональные палитры M3. Приходит транзитивно с dynamic_color, но мы считаем
   # ими сами (см. utils/system_accent.dart) — значит зависимость наша, прямая.
   material_color_utilities: ^0.13.0
+  # XDG-портал org.freedesktop.appearance accent-color на Linux (см. platform/system_theme_source.dart).
+  # Уже есть в lockfile транзитивно, фиксируем как прямую зависимость.
+  dbus: ^0.7.13
   country_flags: ^4.1.2
   # Рисуем флаги из ассетов country_flags сами: его виджет не умеет часть
   # положенных в пакет картинок (🇪🇺, 🇺🇳, флаги субъектов). См. FlagArt.

@@ -139,9 +139,11 @@ final installedAppsProvider = FutureProvider.autoDispose
     });
 
 class SettingsNotifier extends AsyncNotifier<AppSettings> {
+  // SharedPreferences уже в памяти после StorageService.init(): синхронный build
+  // убирает кадр AsyncLoading, на котором followSystemTheme считался включённым
   @override
-  Future<AppSettings> build() async {
-    return ref.read(storageProvider).getSettings();
+  FutureOr<AppSettings> build() {
+    return ref.read(storageProvider).getSettingsSync();
   }
 
   Future<void> save(AppSettings settings) async {

@@ -693,7 +693,7 @@ class _AppearanceThemesTab extends StatelessWidget {
           ),
         ],
         selected: isDark,
-        allowReselect: followsAndroidBrightness(current),
+        allowReselect: current.followSystemBrightness,
         onChanged: (v) => onSave(current.copyWith(darkTheme: v)),
         height: 56,
       ),

@@ -9,6 +9,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:keqdroid/app/app.dart';
 import 'package:keqdroid/core/app_logger.dart';
 import 'package:keqdroid/platform/platform_bootstrap.dart';
+import 'package:keqdroid/platform/system_theme_source.dart';
 import 'package:keqdroid/platform/windows_cert_trust.dart';
 import 'package:keqdroid/services/background_service.dart';
 import 'package:keqdroid/services/card_image_service.dart';
@@ -17,6 +18,8 @@ import 'package:keqdroid/services/notification_service.dart';
 import 'package:keqdroid/services/prefs_recovery.dart';
 import 'package:keqdroid/models/app_settings.dart';
 import 'package:keqdroid/providers/providers.dart';
+import 'package:keqdroid/providers/system_theme_provider.dart';
+import 'package:keqdroid/utils/system_theme.dart';
 import 'package:keqdroid/screens/servers_tab.dart';
 import 'package:keqdroid/services/vpn_engine.dart';
 import 'package:keqdroid/screens/subscriptions_tab.dart';
@@ -115,6 +118,19 @@ Future<void> main(List<String> args) async {
       }
 
       final storage = await StorageService.init();
+      final themeSource = createSystemThemeSource();
+      SystemThemeSnapshot? initialTheme;
+      // читаем цвета до первого кадра, чтобы не было вспышки фирменной схемы;
+      // при выключенной галочке или старте в трее вообще не касаемся источников
+      if (storage.getSettingsSync().followSystemTheme &&
+          DesktopWindowVisibleNotifier.initialValue) {
+        try {
+          initialTheme = await themeSource.read().timeout(
+            const Duration(milliseconds: 200),
+            onTimeout: () => null,
+          );
+        } catch (_) {}
+      }
       // до первого кадра, иначе выбранная картинка карточки не покажется
       await CardImageService.warmUp();
       await SmoothFade.load();
@@ -128,7 +144,13 @@ Future<void> main(List<String> args) async {
 
       runApp(
         ProviderScope(
-          overrides: [storageProvider.overrideWithValue(storage)],
+          overrides: [
+            storageProvider.overrideWithValue(storage),
+            systemThemeSourceProvider.overrideWithValue(themeSource),
+            initialSystemThemeHolderProvider.overrideWithValue(
+              InitialSystemThemeHolder(initialTheme),
+            ),
+          ],
           child: KeqdroidApp(home: home),
         ),
       );
