@@ -32,29 +32,31 @@ abstract final class SubscriptionBodyParser {
     final candidates = _collectTextVariants(original);
 
     for (final candidate in candidates) {
+      final (configs: awgConfigs, :remaining) = extractInlineAwgConfigs(
+        candidate,
+      );
+      final body = awgConfigs.isEmpty ? candidate : remaining.trim();
+
       final extractedLinks = <String>{
-        ..._extractUriLinks(candidate),
-        ..._extractUriLinks(_htmlUnescape(candidate)),
-        ..._extractUriLinks(_jsUnescape(_htmlUnescape(candidate))),
+        ..._extractUriLinks(body),
+        ..._extractUriLinks(_htmlUnescape(body)),
+        ..._extractUriLinks(_jsUnescape(_htmlUnescape(body))),
       }.where((c) => !_isMetadataConfig(c)).toList();
-      final customConfigs = _extractCustomConfigs(candidate);
+      final customConfigs = _extractCustomConfigs(body);
       if (extractedLinks.isNotEmpty || customConfigs.isNotEmpty) {
-        return [...customConfigs, ...extractedLinks];
+        return [...customConfigs, ...extractedLinks, ...awgConfigs];
       }
 
-      final singbox = SingboxOutbounds.translate(
-        candidate,
-      ).links.where((c) => !_isMetadataConfig(c)).toList();
-      if (singbox.isNotEmpty) return singbox;
-
-      final structured = _extractConfigsFromStructuredContent(candidate);
-      if (structured.isNotEmpty) return structured;
-
-      final clashConfigs = _extractClashConfigs(candidate);
-      if (clashConfigs.isNotEmpty) return clashConfigs;
+      if (body.isNotEmpty) {
+        final fromBody = _extractStructuredOrDecodedConfigs(
+          body,
+          decodeBase64: awgConfigs.isNotEmpty,
+        );
+        if (fromBody.isNotEmpty) return [...fromBody, ...awgConfigs];
+      }
 
       final lines = LineSplitter.split(
-        candidate,
+        body,
       ).map((l) => l.trim()).where((l) => l.isNotEmpty).toList();
       final hasOnlyMetadataLinks =
           lines.isNotEmpty &&
@@ -62,12 +64,13 @@ abstract final class SubscriptionBodyParser {
       final hasHwidGateMarkers = lines.any(_isHwidGateConfig);
       final providerGateMessage = _detectProviderGateMessage(lines);
 
-      final configs = LineSplitter.split(candidate)
+      final configs = LineSplitter.split(body)
           .map((l) => l.trim())
           .where(_isValidConfig)
           .where((c) => !_isMetadataConfig(c))
           .toList();
-      if (configs.isNotEmpty) return configs;
+      if (configs.isNotEmpty) return [...configs, ...awgConfigs];
+      if (awgConfigs.isNotEmpty) return awgConfigs;
       if (hasOnlyMetadataLinks && providerGateMessage != null) {
         throw FormatException(providerGateMessage);
       }
@@ -91,21 +94,24 @@ abstract final class SubscriptionBodyParser {
 
   // порядок как в parseBody, но без регулярок по всему тексту, а YAML только у похожего на Clash
   static List<String> _parseLargeStructured(String body) {
-    if (body.startsWith('[') || body.startsWith('{')) {
+    final (configs: awgConfigs, :remaining) = extractInlineAwgConfigs(body);
+    final clean = awgConfigs.isEmpty ? body : remaining.trim();
+    if (clean.startsWith('[') || clean.startsWith('{')) {
       final xray = CustomXrayConfig.extractConfigs(
-        body,
+        clean,
         where: _isUsableParsedXray,
       );
-      if (xray.isNotEmpty) return xray;
+      if (xray.isNotEmpty) return [...xray, ...awgConfigs];
       final singbox = SingboxOutbounds.translate(
-        body,
+        clean,
       ).links.where((c) => !_isMetadataConfig(c)).toList();
-      if (singbox.isNotEmpty) return singbox;
+      if (singbox.isNotEmpty) return [...singbox, ...awgConfigs];
     }
-    if (!CustomClashConfig.looksLikeClash(body)) return const [];
-    final nodes = _extractConfigsFromStructuredContent(body);
-    if (nodes.isNotEmpty) return nodes;
-    return _extractClashConfigs(body);
+    if (!CustomClashConfig.looksLikeClash(clean)) return awgConfigs;
+    final nodes = _extractConfigsFromStructuredContent(clean);
+    if (nodes.isNotEmpty) return [...nodes, ...awgConfigs];
+    final clash = _extractClashConfigs(clean);
+    return clash.isNotEmpty ? [...clash, ...awgConfigs] : awgConfigs;
   }
 
   // сборники на тысячи ссылок: регулярка идёт по каждой строке отдельно, по всему тексту она роняла стек
@@ -120,8 +126,10 @@ abstract final class SubscriptionBodyParser {
       if (decoded == null) return const [];
       text = decoded;
     }
+    final (configs: awgConfigs, :remaining) = extractInlineAwgConfigs(text);
+    final scanText = awgConfigs.isEmpty ? text : remaining;
     final lines = [
-      for (final line in LineSplitter.split(text))
+      for (final line in LineSplitter.split(scanText))
         if (line.isNotEmpty && line.length <= _maxVariantLength) line,
     ];
     final links = <String>{
@@ -130,7 +138,10 @@ abstract final class SubscriptionBodyParser {
       for (final line in lines)
         ..._extractUriLinks(_jsUnescape(_htmlUnescape(line))),
     };
-    return links.where((c) => !_isMetadataConfig(c)).toList();
+    return [
+      ...links.where((c) => !_isMetadataConfig(c)),
+      ...awgConfigs,
+    ];
   }
 
   static bool _isBase64Whitespace(int c) =>
@@ -182,7 +193,7 @@ abstract final class SubscriptionBodyParser {
     for (final raw in LineSplitter.split(content)) {
       final line = raw.trim();
       if (line.isEmpty || _isValidConfig(line)) continue;
-      if (CustomXrayConfig.looksLikeJson(line)) {
+      if (CustomXrayConfig.looksLikeJson(line) || line.startsWith('[')) {
         out.addAll(
           CustomXrayConfig.extractConfigs(line, where: _isUsableParsedXray),
         );
@@ -198,16 +209,346 @@ abstract final class SubscriptionBodyParser {
     return out;
   }
 
+  static List<String> _extractStructuredOrDecodedConfigs(
+    String body, {
+    required bool decodeBase64,
+  }) {
+    final direct = _extractStructuredFormats(body);
+    if (direct.isNotEmpty || !decodeBase64) return direct;
+
+    var current = body;
+    for (var depth = 0; depth < 2; depth++) {
+      final decoded =
+          tryDecodeBase64Flexible(current) ??
+          tryDecodeBase64Flexible(current.replaceAll(RegExp(r'\s+'), ''));
+      if (decoded == null || decoded.trim().isEmpty) break;
+      final text = decoded.trim();
+      final links = <String>{
+        ..._extractUriLinks(text),
+        ..._extractUriLinks(_htmlUnescape(text)),
+        ..._extractUriLinks(_jsUnescape(_htmlUnescape(text))),
+      }.where((c) => !_isMetadataConfig(c)).toList();
+      final custom = _extractCustomConfigs(text);
+      if (links.isNotEmpty || custom.isNotEmpty) {
+        return [...custom, ...links];
+      }
+      final structured = _extractStructuredFormats(text);
+      if (structured.isNotEmpty) return structured;
+      current = text;
+    }
+    return const [];
+  }
+
+  static List<String> _extractStructuredFormats(String body) {
+    final singbox = SingboxOutbounds.translate(
+      body,
+    ).links.where((c) => !_isMetadataConfig(c)).toList();
+    if (singbox.isNotEmpty) return singbox;
+
+    final structured = _extractConfigsFromStructuredContent(body);
+    if (structured.isNotEmpty) return structured;
+
+    return _extractClashConfigs(body);
+  }
+
   static List<String> _extractClashConfigs(String content) =>
       CustomClashConfig.extractConfigs(content, where: _isUsableParsedClash);
 
+  static bool _isNullRouteEndpoint(String host, int port) {
+    final lower = ProxyLink.unbracketHost(host).trim().toLowerCase();
+    return (lower == '0.0.0.0' ||
+            lower == '127.0.0.1' ||
+            lower == '::' ||
+            lower == '::1') &&
+        port <= 1;
+  }
+
   // профиль на proxy-providers без адресов, узлы ядро скачает само
-  static bool _isUsableParsedClash(CustomClashConfig clash) =>
-      clash.address.isNotEmpty || clash.usesProviders;
+  static bool _isUsableParsedClash(CustomClashConfig clash) {
+    if (clash.usesProviders) return true;
+    return clash.proxies.any((p) {
+      final server = CustomClashConfig.serverOf(p);
+      return server.address.isNotEmpty &&
+          !_isNullRouteEndpoint(server.address, server.port);
+    });
+  }
 
   // без адреса сервера перед нами заглушка панели (истёкшая подписка, непривязанный HWID)
   static bool _isUsableParsedXray(CustomXrayConfig custom) =>
-      custom.address.isNotEmpty && !_isMetadataRemark(custom.remarks);
+      custom.address.isNotEmpty &&
+      !_isNullRouteEndpoint(custom.address, custom.port) &&
+      !_isMetadataRemark(custom.remarks);
+
+  static final _interfaceHeaderHint = RegExp(
+    r'\[interface\]',
+    caseSensitive: false,
+  );
+
+  static final _gluedJsonInterfaceLine = RegExp(
+    r'^(.+[}\]])[ \t]*(\[interface\])[ \t]*$',
+    caseSensitive: false,
+  );
+
+  static final _profileMetaComment = RegExp(
+    r'^[ \t]*#[ \t]*(?:(profile-title|profile_title|announce|profile-announce|support-url|profile-support-url|profile-web-page-url|profile-webpage-url|profile-update-interval|update-interval|new-url|new-domain|fallback-url|notification-subs-expire|subscription-userinfo)(?:[ \t]*:|[ \t]+)|(?:happ|incy|keqdroid|keqdis)://routing/)',
+    caseSensitive: false,
+  );
+
+  static const _awgInterfaceKeys = {
+    'privatekey',
+    'listenport',
+    'fwmark',
+    'address',
+    'dns',
+    'mtu',
+    'table',
+    'preup',
+    'postup',
+    'predown',
+    'postdown',
+    'saveconfig',
+    'reserved',
+    'jc',
+    'jmin',
+    'jmax',
+    's1',
+    's2',
+    's3',
+    's4',
+    'h1',
+    'h2',
+    'h3',
+    'h4',
+    'i1',
+    'i2',
+    'i3',
+    'i4',
+    'i5',
+    'j1',
+    'j2',
+    'j3',
+    'itime',
+    'headerprotectionkey',
+    'contentpaddingaddition',
+    'rekeyaftertime',
+    'rekeytimeout',
+    'rejectaftertime',
+    'keepalivetimeout',
+    'maxhandshakeattempts',
+    'randomtrailers',
+    'disablecookies',
+  };
+
+  static const _awgPeerKeys = {
+    'publickey',
+    'presharedkey',
+    'endpoint',
+    'allowedips',
+    'persistentkeepalive',
+    'reserved',
+  };
+
+  static bool _hasNonEmptyAwgRemark(String trimmedComment) =>
+      trimmedComment.replaceFirst(RegExp(r'^[#;]+'), '').trim().isNotEmpty;
+
+  // панели дописывают [Interface]...[Peer]#имя прямо под список ссылок или JSON-массив
+  static ({List<String> configs, String remaining}) extractInlineAwgConfigs(
+    String text,
+  ) {
+    if (!text.contains('[') || !_interfaceHeaderHint.hasMatch(text)) {
+      return (configs: const [], remaining: text);
+    }
+
+    final inputLines = <String>[];
+    for (final rawLine in LineSplitter.split(text)) {
+      final glued = _gluedJsonInterfaceLine.firstMatch(rawLine);
+      if (glued != null &&
+          !rawLine.trimLeft().startsWith('#') &&
+          !rawLine.trimLeft().startsWith(';')) {
+        inputLines.add(glued.group(1)!);
+        inputLines.add(glued.group(2)!);
+      } else {
+        inputLines.add(rawLine);
+      }
+    }
+
+    final configs = <String>[];
+    final outside = <String>[];
+    final block = <String>[];
+    final trailingAfterPeer = <String>[];
+    var inBlock = false;
+    var sawPeer = false;
+    var inPeer = false;
+
+    void attachPrecedingRemarksFromOutside() {
+      var scan = outside.length;
+      var sawRemark = false;
+      while (scan > 0) {
+        final t = outside[scan - 1].trim();
+        if (t.isEmpty) {
+          scan--;
+          continue;
+        }
+        if ((t.startsWith('#') || t.startsWith(';')) &&
+            !_profileMetaComment.hasMatch(t) &&
+            _hasNonEmptyAwgRemark(t)) {
+          sawRemark = true;
+          scan--;
+          continue;
+        }
+        break;
+      }
+      if (!sawRemark) return;
+      while (scan < outside.length && outside[scan].trim().isEmpty) {
+        scan++;
+      }
+      block.addAll(outside.sublist(scan));
+      outside.removeRange(scan, outside.length);
+    }
+
+    void flushBlock() {
+      if (!inBlock) return;
+      final finalized = _tryFinalizeAwgBlock(
+        block,
+        sawPeer: sawPeer,
+        endedInPeer: inPeer,
+      );
+      if (finalized != null) {
+        configs.add(finalized);
+      } else {
+        outside.addAll(block);
+      }
+      if (trailingAfterPeer.isNotEmpty) {
+        outside.addAll(trailingAfterPeer);
+        trailingAfterPeer.clear();
+      }
+      block.clear();
+      inBlock = false;
+      sawPeer = false;
+      inPeer = false;
+    }
+
+    for (final rawLine in inputLines) {
+      final trimmed = rawLine.trim();
+      final lower = trimmed.toLowerCase();
+
+      if (!inBlock) {
+        if (lower == '[interface]') {
+          inBlock = true;
+          sawPeer = false;
+          inPeer = false;
+          attachPrecedingRemarksFromOutside();
+          block.add(rawLine);
+          continue;
+        }
+        outside.add(rawLine);
+        continue;
+      }
+
+      if (lower == '[interface]') {
+        flushBlock();
+        inBlock = true;
+        attachPrecedingRemarksFromOutside();
+        block.add(rawLine);
+        continue;
+      }
+      if (lower == '[peer]') {
+        if (trailingAfterPeer.isNotEmpty) {
+          block.addAll(trailingAfterPeer);
+          trailingAfterPeer.clear();
+        }
+        sawPeer = true;
+        inPeer = true;
+        block.add(rawLine);
+        continue;
+      }
+      if (trimmed.isEmpty) {
+        (inPeer ? trailingAfterPeer : block).add(rawLine);
+        continue;
+      }
+      if ((trimmed.startsWith('#') || trimmed.startsWith(';')) &&
+          !_profileMetaComment.hasMatch(trimmed)) {
+        (inPeer ? trailingAfterPeer : block).add(rawLine);
+        continue;
+      }
+      if (_isAwgKeyValueLine(trimmed, inPeer: inPeer)) {
+        if (trailingAfterPeer.isNotEmpty) {
+          block.addAll(trailingAfterPeer);
+          trailingAfterPeer.clear();
+        }
+        block.add(rawLine);
+        continue;
+      }
+
+      flushBlock();
+      outside.add(rawLine);
+    }
+
+    flushBlock();
+    if (configs.isEmpty) return (configs: const [], remaining: text);
+    return (configs: configs, remaining: outside.join('\n'));
+  }
+
+  static bool _isAwgKeyValueLine(String trimmed, {required bool inPeer}) {
+    final eq = trimmed.indexOf('=');
+    if (eq <= 0) return false;
+    final key = trimmed.substring(0, eq).trim().toLowerCase();
+    if (key.isEmpty) return false;
+    return inPeer
+        ? _awgPeerKeys.contains(key)
+        : _awgInterfaceKeys.contains(key);
+  }
+
+  static String? _tryFinalizeAwgBlock(
+    List<String> rawLines, {
+    required bool sawPeer,
+    required bool endedInPeer,
+  }) {
+    if (!sawPeer || rawLines.isEmpty) return null;
+    var end = rawLines.length;
+    while (end > 0 && rawLines[end - 1].trim().isEmpty) {
+      end--;
+    }
+    if (end == 0) return null;
+    final lines = rawLines.sublist(0, end);
+
+    var hasLeadingRemark = false;
+    for (final line in lines) {
+      final t = line.trim();
+      if (t.isEmpty) continue;
+      if (t.toLowerCase() == '[interface]') break;
+      if ((t.startsWith('#') || t.startsWith(';')) &&
+          _hasNonEmptyAwgRemark(t)) {
+        hasLeadingRemark = true;
+        break;
+      }
+    }
+
+    if (!hasLeadingRemark && endedInPeer) {
+      final lastIdx = lines.length - 1;
+      final last = lines[lastIdx];
+      final eq = last.indexOf('=');
+      final hash = eq >= 0 ? last.indexOf('#', eq + 1) : -1;
+      if (hash > eq) {
+        final rawFragment = last.substring(hash + 1).trim();
+        final decoded = ProxyLink.decodeFragment(
+          rawFragment,
+        ).replaceAll(RegExp(r'\s+'), ' ').trim();
+        lines[lastIdx] = last.substring(0, hash).trimRight();
+        if (decoded.isNotEmpty) {
+          lines.insert(0, '# $decoded');
+        }
+      }
+    }
+
+    final candidate = lines.join('\n').trim();
+    try {
+      AwgProfile.parse(candidate);
+      return candidate;
+    } on Object {
+      return null;
+    }
+  }
 
   static final _base64Line = RegExp(r'^[A-Za-z0-9+/_=-]+$');
 
@@ -303,12 +644,39 @@ abstract final class SubscriptionBodyParser {
         lower.contains('\nproxy-providers:')) {
       final problem = CustomClashConfig.describeProblem(text);
       if (problem != null) return 'Clash subscription: $problem';
+      final parsedClash = CustomClashConfig.tryParse(text);
+      if (parsedClash != null) {
+        final names = <String>[
+          for (final p in parsedClash.proxies)
+            if ((p['name']?.toString() ?? '').trim().isNotEmpty)
+              p['name'].toString().trim().toLowerCase(),
+        ];
+        final hasNullRoute = parsedClash.proxies.any((p) {
+          final s = CustomClashConfig.serverOf(p);
+          return s.address.isEmpty || _isNullRouteEndpoint(s.address, s.port);
+        });
+        final gate = _detectGateMessageFromNames(
+          names,
+          hasNullRouteEndpoint: hasNullRoute,
+        );
+        if (gate != null) return gate;
+      }
       return 'Clash subscription returned a config without a server address. '
           'This is usually a provider stub: check subscription status and '
           'HWID binding in the provider panel.';
     }
 
     if (SingboxOutbounds.looksLike(text)) {
+      final translated = SingboxOutbounds.translate(text).links;
+      if (translated.isNotEmpty) {
+        final gate = _detectProviderGateMessage(translated);
+        if (gate != null) return gate;
+        if (translated.any(_isHwidGateConfig)) {
+          return 'Subscription contains only service links. Provider asks to enable/bind HWID for this client.';
+        }
+      }
+      final gateFromTags = _detectSingboxStubGate(text);
+      if (gateFromTags != null) return gateFromTags;
       return SingboxOutbounds.describeProblem(text) ??
           SingboxOutbounds.noServers;
     }
@@ -321,7 +689,18 @@ abstract final class SubscriptionBodyParser {
           if (keys.contains('outbounds') ||
               keys.contains('inbounds') ||
               keys.contains('proxies')) {
-            if (CustomXrayConfig.tryParse(text) != null) {
+            final xray = CustomXrayConfig.tryParse(text);
+            if (xray != null) {
+              final remark = xray.remarks.trim().toLowerCase();
+              final gate = remark.isEmpty
+                  ? null
+                  : _detectGateMessageFromNames(
+                      [remark],
+                      hasNullRouteEndpoint:
+                          xray.address.isEmpty ||
+                          _isNullRouteEndpoint(xray.address, xray.port),
+                    );
+              if (gate != null) return gate;
               return 'Subscription returned an Xray config without a server address. '
                   'This is usually a provider stub: check subscription status and '
                   'HWID binding in the provider panel.';
@@ -330,6 +709,28 @@ abstract final class SubscriptionBodyParser {
                 '(only Xray, sing-box and Clash configs are supported)';
           }
         } else if (parsed is List && parsed.isNotEmpty) {
+          final rawXrays = CustomXrayConfig.extractConfigs(text);
+          if (rawXrays.isNotEmpty) {
+            final parsedXrays = [
+              for (final r in rawXrays) ?CustomXrayConfig.tryParse(r),
+            ];
+            final names = [
+              for (final x in parsedXrays)
+                if (x.remarks.trim().isNotEmpty) x.remarks.trim().toLowerCase(),
+            ];
+            final hasNullRoute = parsedXrays.any(
+              (x) =>
+                  x.address.isEmpty || _isNullRouteEndpoint(x.address, x.port),
+            );
+            final gate = _detectGateMessageFromNames(
+              names,
+              hasNullRouteEndpoint: hasNullRoute,
+            );
+            if (gate != null) return gate;
+            return 'Subscription returned an Xray config without a server address. '
+                'This is usually a provider stub: check subscription status and '
+                'HWID binding in the provider panel.';
+          }
           return 'Unsupported subscription format: JSON array config';
         }
       } on Object {
@@ -412,7 +813,12 @@ abstract final class SubscriptionBodyParser {
     if (!standalone) return null;
     final type = node['type']?.toString().trim().toLowerCase() ?? '';
     if (!_mihomoOnlyTypes.contains(type)) return null;
-    if (CustomClashConfig.serverOf(node).address.isEmpty) return null;
+    final server = CustomClashConfig.serverOf(node);
+    if (server.address.isEmpty ||
+        _isNullRouteEndpoint(server.address, server.port) ||
+        _isMetadataRemark(node['name']?.toString())) {
+      return null;
+    }
     return _singleNodeClash(node, all, groups);
   }
 
@@ -1219,15 +1625,42 @@ abstract final class SubscriptionBodyParser {
         _jsUnescape(_htmlUnescape(raw)),
       };
       for (final variant in variants) {
-        final cleaned = variant.replaceAll(RegExp(r'<[^>]+>'), ' ').trim();
+        // CPS-теги AmneziaWG (<b 0x...>, <rc N>, <rd N>, <r N>, <t>, <c>) не HTML-разметка
+        final withBreaks = variant.replaceAll(
+          RegExp(
+            r'<(?:br\b[^>]*|/(?:p|div|li|tr|pre|code|textarea))\s*>',
+            caseSensitive: false,
+          ),
+          '\n',
+        );
+        final cleaned = withBreaks
+            .replaceAll(
+              RegExp(
+                r'<(?!\s*(?:b\s+(?:0x)?(?:[0-9a-f]{2})+\s*>|(?:r[cd]?|dz|wt)\s+\d+\s*>|(?:[tcd]|ds|wt|wr)\s*>))[^>]+>',
+                caseSensitive: false,
+              ),
+              ' ',
+            )
+            .trim();
         if (cleaned.isEmpty) continue;
 
-        final directLinks = _extractUriLinks(cleaned);
-        if (directLinks.isNotEmpty) return directLinks;
+        final (configs: awg, :remaining) = extractInlineAwgConfigs(cleaned);
+        final scan = awg.isEmpty ? cleaned : remaining.trim();
+
+        final directLinks = _extractUriLinks(
+          scan,
+        ).where((c) => !_isMetadataConfig(c)).toList();
+        if (directLinks.isNotEmpty) {
+          return [...directLinks, ...awg];
+        }
 
         // без рекурсивного parseBody: в релизе он давал stack overflow
-        final configs = _parseBodyNoRecursion(cleaned);
-        if (configs.isNotEmpty) return configs;
+        final configs = scan.isEmpty
+            ? const <String>[]
+            : _parseBodyNoRecursion(scan);
+        if (configs.isNotEmpty || awg.isNotEmpty) {
+          return [...configs, ...awg];
+        }
       }
     }
     return null;
@@ -1415,16 +1848,69 @@ abstract final class SubscriptionBodyParser {
         SocksLink.tryParse(s) != null;
   }
 
-  static bool _isMetadataConfig(String raw) {
+  static String? _detectSingboxStubGate(String raw) {
     try {
-      final uri = Uri.parse(raw);
-      final host = uri.host.toLowerCase();
-      if ((host == '0.0.0.0' || host == '::' || host == '::1') &&
-          uri.port <= 1) {
-        return true;
+      final decoded = jsonDecode(raw);
+      if (decoded is! Map<String, dynamic>) return null;
+      final outbounds = decoded['outbounds'];
+      if (outbounds is! List) return null;
+      const serviceTypes = {'selector', 'urltest', 'direct', 'block', 'dns'};
+      final tags = <String>[];
+      var hasNullRoute = false;
+      for (final item in outbounds) {
+        if (item is! Map) continue;
+        final type = (item['type'] ?? '').toString().trim().toLowerCase();
+        if (serviceTypes.contains(type)) continue;
+        final host = (item['server'] ?? '').toString().trim();
+        final port = int.tryParse((item['server_port'] ?? '').toString()) ?? 0;
+        if (host.isEmpty || _isNullRouteEndpoint(host, port)) {
+          hasNullRoute = true;
+        }
+        final tag = (item['tag'] ?? '').toString().trim().toLowerCase();
+        if (tag.isNotEmpty) tags.add(tag);
       }
+      return _detectGateMessageFromNames(
+        tags,
+        hasNullRouteEndpoint: hasNullRoute,
+      );
     } on Object {
-      // не разобралось, смотрим по имени
+      return null;
+    }
+  }
+
+  static ({String host, int port})? _extractConfigEndpoint(String raw) {
+    try {
+      final lower = raw.trimLeft().toLowerCase();
+      if (lower.startsWith('ssr://')) {
+        final ssr = SsrLink.tryParse(raw);
+        if (ssr != null) return (host: ssr.host, port: ssr.port);
+      }
+      if (lower.startsWith('vmess://')) {
+        final payload = raw.trim().substring('vmess://'.length).trim();
+        final decoded = tryDecodeBase64Flexible(payload);
+        if (decoded != null) {
+          final j = jsonDecode(decoded);
+          if (j is Map<String, dynamic>) {
+            final host = (j['add'] ?? j['host'] ?? '').toString().trim();
+            final port =
+                int.tryParse((j['port'] ?? '').toString().trim()) ?? 0;
+            if (host.isNotEmpty) return (host: host, port: port);
+          }
+        }
+      }
+      final uri = Uri.parse(parsableUri(raw));
+      if (uri.host.isNotEmpty) return (host: uri.host, port: uri.port);
+    } on Object {
+      // не разобралось
+    }
+    return null;
+  }
+
+  static bool _isMetadataConfig(String raw) {
+    final endpoint = _extractConfigEndpoint(raw);
+    if (endpoint != null &&
+        _isNullRouteEndpoint(endpoint.host, endpoint.port)) {
+      return true;
     }
 
     final name = _extractConfigName(raw);
@@ -1469,23 +1955,50 @@ abstract final class SubscriptionBodyParser {
     var hasNullRouteEndpoint = false;
     for (final line in lines) {
       if (!_isValidConfig(line)) continue;
-      try {
-        final uri = Uri.parse(line);
-        final host = uri.host.toLowerCase();
-        if ((host == '0.0.0.0' || host == '::' || host == '::1') &&
-            uri.port <= 1) {
-          hasNullRouteEndpoint = true;
-        }
-      } on Object {
-        // не разобралось
+      final endpoint = _extractConfigEndpoint(line);
+      if (endpoint != null &&
+          _isNullRouteEndpoint(endpoint.host, endpoint.port)) {
+        hasNullRouteEndpoint = true;
       }
       final name = (_extractConfigName(line) ?? '').toLowerCase();
       if (name.isNotEmpty) names.add(name);
     }
+    return _detectGateMessageFromNames(
+      names,
+      hasNullRouteEndpoint: hasNullRouteEndpoint,
+    );
+  }
+
+  static String? _detectGateMessageFromNames(
+    List<String> names, {
+    required bool hasNullRouteEndpoint,
+  }) {
     if (names.isEmpty) return null;
     final joined = names.join(' | ');
 
-    final trafficMarkers = <String>[
+    const deviceLimitMarkers = <String>[
+      'device limit reached',
+      'device limit exceeded',
+      'devices limit reached',
+      'devices limit exceeded',
+      'max devices reached',
+      'max-devices-reached',
+      'too many devices',
+      'лимит устройств исчерпан',
+      'исчерпан лимит устройств',
+      'превышен лимит устройств',
+      'лимит устройств превышен',
+      'достигнут лимит устройств',
+      'лимит устройств достигнут',
+    ];
+    for (final marker in deviceLimitMarkers) {
+      if (joined.contains(marker)) {
+        return 'Provider reports device limit reached for this subscription. '
+            'Remove old devices in provider panel or raise limit.';
+      }
+    }
+
+    const trafficMarkers = <String>[
       'traffic limit reached',
       'quota exceeded',
       'out of traffic',
@@ -1503,7 +2016,7 @@ abstract final class SubscriptionBodyParser {
       }
     }
 
-    final expiredMarkers = <String>[
+    const expiredMarkers = <String>[
       'subscription expired',
       'expired',
       'account expired',
@@ -1518,7 +2031,7 @@ abstract final class SubscriptionBodyParser {
       }
     }
 
-    final remnawaveMarkers = <String>[
+    const remnawaveMarkers = <String>[
       'remnawave',
       '→ remnawave',
       'service link',
@@ -1526,7 +2039,7 @@ abstract final class SubscriptionBodyParser {
       'null route',
     ];
     final hasRemnawaveMarker = remnawaveMarkers.any(joined.contains);
-    final noHostsMarkers = <String>[
+    const noHostsMarkers = <String>[
       'did you forget to add hosts',
       'no hosts found',
       'check hosts tab',

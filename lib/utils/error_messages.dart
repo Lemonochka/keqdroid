@@ -188,6 +188,7 @@ UiErrorMessage explainError(Object error) {
 
   if (msg.contains('forbidden url') ||
       msg.contains('unsupported format') ||
+      msg.contains('unsupported subscription format') ||
       msg.contains('no supported proxy links') ||
       msg.contains('no servers found') ||
       msg.contains('configuration is empty') ||

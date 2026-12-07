@@ -8,6 +8,23 @@ import 'subscription_deep_link.dart';
 List<String> splitServerImportPayload(String raw) {
   final text = raw.trim();
   if (text.isEmpty) return const [];
+  final (configs: inlineAwg, :remaining) =
+      SubscriptionBodyParser.extractInlineAwgConfigs(text);
+  if (inlineAwg.isNotEmpty) {
+    final rest = remaining.trim();
+    if (rest.isEmpty) return inlineAwg;
+    return [
+      ..._splitWithoutInlineAwg(rest, dropPureComments: true),
+      ...inlineAwg,
+    ];
+  }
+  return _splitWithoutInlineAwg(text);
+}
+
+List<String> _splitWithoutInlineAwg(
+  String text, {
+  bool dropPureComments = false,
+}) {
   if (AwgProfile.isAwgConfig(text)) return [text];
 
   // clash раньше xray: json clash тоже начинается с {
@@ -29,11 +46,17 @@ List<String> splitServerImportPayload(String raw) {
 
   if (text.startsWith('{') || text.startsWith('[')) return [text];
 
-  return text
+  final lines = text
       .split('\n')
       .map((line) => line.trim())
       .where((line) => line.isNotEmpty)
       .toList();
+  final nonComments = [
+    for (final line in lines)
+      if (!line.startsWith('#') && !line.startsWith(';')) line,
+  ];
+  if (nonComments.isNotEmpty || dropPureComments) return nonComments;
+  return lines;
 }
 
 String? subscriptionUrlFromPastedLine(String line) {

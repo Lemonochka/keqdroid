@@ -1,5 +1,6 @@
 import 'dart:convert';
 
+import 'awg_profile.dart';
 import 'proxy_chain.dart';
 
 final _scheme = RegExp(r'^([a-z][a-z0-9+.-]*)://', caseSensitive: false);
@@ -9,6 +10,7 @@ final _scheme = RegExp(r'^([a-z][a-z0-9+.-]*)://', caseSensitive: false);
 String sameServerKeyOf(String config) {
   final s = config.trim();
   if (s.startsWith('{')) return _withoutTopLevel(s, 'remarks') ?? s;
+  if (AwgProfile.isAwgConfig(s)) return _awgWithoutLeadingRemark(s) ?? s;
   final scheme = _scheme.firstMatch(s)?[1]!.toLowerCase();
   if (scheme == null || scheme == ProxyChainConfig.scheme) return s;
   final hash = s.indexOf('#');
@@ -45,6 +47,16 @@ String? _withoutTopLevel(String json, String field) {
     }
   } on FormatException {
     return null;
+  }
+  return null;
+}
+
+String? _awgWithoutLeadingRemark(String conf) {
+  final lines = const LineSplitter().convert(conf);
+  for (var i = 0; i < lines.length; i++) {
+    if (lines[i].trimLeft().toLowerCase().startsWith('[interface]')) {
+      return lines.sublist(i).join('\n');
+    }
   }
   return null;
 }

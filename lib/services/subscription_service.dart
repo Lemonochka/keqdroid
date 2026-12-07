@@ -901,10 +901,31 @@ class SubscriptionService {
       expiresAt = headerMetaInitial.expiresAt;
 
       var looksLikeHtml =
-          contentType.contains('text/html') ||
-          body.trimLeft().startsWith('<!doctype html') ||
-          body.trimLeft().startsWith('<html');
+          contentType.contains('text/html') || _hasHtmlMarkup(body);
       var effectiveBody = body;
+      _ParsedSubscriptionPayload? preParsedPayload;
+      FormatException? directFormatError;
+
+      // Express без res.type шлёт text/html на обычный список ссылок или base64
+      if (looksLikeHtml && !_hasHtmlMarkup(body)) {
+        final needMetaInitial =
+            usedBytes == null || totalBytes == null || expiresAt == null;
+        try {
+          preParsedPayload = await _parsePayloadOffThread(
+            body,
+            headerProfile: profile,
+            needMeta: needMetaInitial,
+            includeSkippedSummary: true,
+          );
+          looksLikeHtml = false;
+          usedUserAgent = initialUa;
+        } on FormatException catch (fe) {
+          if (_isAccountStateRefusal(fe)) {
+            throw SubscriptionFetchException(fe.message, url: url, cause: fe);
+          }
+          directFormatError = fe;
+        }
+      }
 
       if (looksLikeHtml) {
         final uaResponse = await _retryWithSubscriptionUserAgents(
@@ -915,14 +936,13 @@ class SubscriptionService {
           pinnedUserAgent: pinnedUserAgent,
         );
         if (uaResponse != null) {
+          _throwIfRemnawaveHwidHeadersIndicateError(
+            uaResponse.headers,
+            url: url,
+          );
           response = uaResponse;
           effectiveBody = uaResponse.data ?? '';
-          final uaType = (uaResponse.headers.value('content-type') ?? '')
-              .toLowerCase();
-          looksLikeHtml =
-              uaType.contains('text/html') ||
-              effectiveBody.trimLeft().startsWith('<!doctype html') ||
-              effectiveBody.trimLeft().startsWith('<html');
+          looksLikeHtml = _hasHtmlMarkup(effectiveBody);
           usedUserAgent =
               uaResponse.requestOptions.headers['User-Agent'] as String?;
           if (usedBytes == null || totalBytes == null || expiresAt == null) {
@@ -940,7 +960,9 @@ class SubscriptionService {
       final needMeta =
           usedBytes == null || totalBytes == null || expiresAt == null;
       final _ParsedSubscriptionPayload payload;
-      if (looksLikeHtml) {
+      if (preParsedPayload != null) {
+        payload = preParsedPayload;
+      } else if (looksLikeHtml) {
         var htmlConfigs =
             SubscriptionBodyParser.extractConfigsFromHtml(effectiveBody) ??
             const [];
@@ -952,6 +974,34 @@ class SubscriptionService {
           );
         }
         if (htmlConfigs.isEmpty) {
+          if (directFormatError != null &&
+              !directFormatError.message.startsWith(
+                'No supported proxy links found',
+              )) {
+            throw SubscriptionFetchException(
+              directFormatError.message,
+              url: url,
+              cause: directFormatError,
+            );
+          }
+          if (effectiveBody.length <= 256 * 1024) {
+            final stripped = effectiveBody
+                .replaceAll(RegExp(r'<[^>]+>'), '\n')
+                .trim();
+            if (stripped.isNotEmpty) {
+              try {
+                await _parseBodyOffThread(stripped);
+              } on FormatException catch (fe) {
+                if (!fe.message.startsWith('No supported proxy links found')) {
+                  throw SubscriptionFetchException(
+                    fe.message,
+                    url: url,
+                    cause: fe,
+                  );
+                }
+              }
+            }
+          }
           throw SubscriptionFetchException(
             'Server returned an HTML page and no subscription payload was found in it. '
             'Use a direct subscription URL (base64/plain URI list).',
@@ -1002,6 +1052,9 @@ class SubscriptionService {
         clashTemplate: payload.clashTemplate,
       );
     } on DioException catch (e) {
+      if (e.response case final errResp?) {
+        _throwIfRemnawaveHwidHeadersIndicateError(errResp.headers, url: url);
+      }
       // бывает не-200 (502), а в теле уже валидный payload
       final parsedFromError = await _tryParseFromErrorResponse(e);
       if (parsedFromError != null) {
@@ -1009,7 +1062,8 @@ class SubscriptionService {
       }
 
       // dio кидает на не-2xx раньше UA-перебора, а часть панелей браузерному UA отдаёт html и 502
-      if ((e.response?.statusCode ?? 0) >= 400) {
+      final errStatus = e.response?.statusCode ?? 0;
+      if (errStatus >= 400 && errStatus != HttpStatus.tooManyRequests) {
         final parsedWithClientUa = await _tryParseWithClientUserAgents(
           url,
           cancelToken: cancelToken,
@@ -1023,7 +1077,7 @@ class SubscriptionService {
       }
 
       // только если сервер ответил: молчащий хост другой клиент не оживит, а каждый кандидат ждёт 15 с
-      if (e.response != null) {
+      if (e.response != null && errStatus != HttpStatus.tooManyRequests) {
         try {
           final parsedViaHttpClient = await tryFetchWithHttpClientFallback(
             url,
@@ -1062,6 +1116,10 @@ class SubscriptionService {
       if (e.type == DioExceptionType.connectionTimeout ||
           e.type == DioExceptionType.receiveTimeout) {
         throw RequestTimeoutException('Request timed out', cause: e);
+      }
+      final status = e.response?.statusCode;
+      if (status != null && status >= 400) {
+        throw SubscriptionFetchException('HTTP $status', url: url, cause: e);
       }
       throw SubscriptionFetchException(
         e.message ?? 'Network error',
@@ -1119,6 +1177,15 @@ class SubscriptionService {
             providerRoutingFromHeaders((name) => response.headers.value(name)),
         clashTemplate: payload.clashTemplate,
       );
+    } on FormatException catch (fe) {
+      if (_isAccountStateRefusal(fe)) {
+        throw SubscriptionFetchException(
+          fe.message,
+          url: e.requestOptions.uri.toString(),
+          cause: fe,
+        );
+      }
+      return null;
     } on Object {
       return null;
     }
@@ -1204,6 +1271,7 @@ class SubscriptionService {
     for (final candidate in candidates) {
       for (var authAttempt = 0; authAttempt < 2; authAttempt++) {
         HttpClient? client;
+        int? responseStatus;
         final sentGen = Socks5Credentials().generation;
         try {
           client = _httpClientFactory()
@@ -1241,6 +1309,7 @@ class SubscriptionService {
             req.followRedirects = false;
 
             resp = await req.close().timeout(const Duration(seconds: 30));
+            responseStatus = resp.statusCode;
             if (!_redirectCodes.contains(resp.statusCode)) break;
             final location = resp.headers
                 .value(HttpHeaders.locationHeader)
@@ -1288,10 +1357,7 @@ class SubscriptionService {
                       dioLikeHeaders.value('content-type') ??
                       '')
                   .toLowerCase();
-          final looksLikeHtml =
-              contentType.contains('text/html') ||
-              body.trimLeft().startsWith('<!doctype html') ||
-              body.trimLeft().startsWith('<html');
+          final looksLikeHtml = _hasHtmlMarkup(body);
           // без содержимого: в теле ключи серверов, а лог пересылают при жалобах
           AppLogger.instance.debug(
             'HttpClient fallback candidate response: $candidate '
@@ -1314,7 +1380,7 @@ class SubscriptionService {
           if (looksLikeHtml) {
             var htmlConfigs =
                 SubscriptionBodyParser.extractConfigsFromHtml(body) ?? const [];
-            if (htmlConfigs.isEmpty) {
+            if (htmlConfigs.isEmpty && resp.statusCode < 400) {
               htmlConfigs = await _crawlHtmlForSubscriptionConfigs(
                 html: body,
                 pageUrl: candidate,
@@ -1376,6 +1442,8 @@ class SubscriptionService {
           rethrow;
         } on _UnsafeUrlException {
           rethrow;
+        } on SubscriptionFetchException {
+          rethrow;
         } on Object catch (e, st) {
           if (authAttempt == 0 &&
               isLocalProxyAuthRefusal(e) &&
@@ -1389,7 +1457,14 @@ class SubscriptionService {
             }
           }
           if (e is FormatException) {
-            lastFormatError = e;
+            final isGenericNoLinks = e.message.startsWith(
+              'No supported proxy links found',
+            );
+            if (_isAccountStateRefusal(e) ||
+                ((responseStatus ?? 0) < 400 &&
+                    (candidate == candidates.first || !isGenericNoLinks))) {
+              lastFormatError = e;
+            }
             continue candidateLoop;
           }
           AppLogger.instance.debug(
@@ -1652,23 +1727,56 @@ class SubscriptionService {
     return _cachedDeviceModel!;
   }
 
+  static bool _isAccountStateRefusal(FormatException error) {
+    final msg = error.message.toLowerCase();
+    return msg.contains('device limit reached') ||
+        msg.contains('traffic limit reached') ||
+        msg.contains('subscription has expired') ||
+        msg.contains('no hosts are configured');
+  }
+
+  static bool _hasHtmlMarkup(String body) {
+    final trimmed = body.trimLeft();
+    if (trimmed.isEmpty) return false;
+    if (trimmed.startsWith('<')) return true;
+    final lower = trimmed.toLowerCase();
+    return lower.contains('<!doctype html') || lower.contains('<html');
+  }
+
+  static bool _headerEquals(Headers headers, String name, String expected) {
+    final values = headers[name];
+    if (values == null) return false;
+    for (final v in values) {
+      for (final part in v.split(',')) {
+        if (part.trim().toLowerCase() == expected) return true;
+      }
+    }
+    return false;
+  }
+
   void _throwIfRemnawaveHwidHeadersIndicateError(
     Headers headers, {
     required String url,
   }) {
-    final active = headers.value('x-hwid-active')?.toLowerCase() == 'true';
+    if (_headerEquals(headers, 'x-device-error', 'limit_reached')) {
+      throw SubscriptionFetchException(
+        'Provider device limit reached for this subscription. Remove old device in panel or raise limit.',
+        url: url,
+      );
+    }
+    final active = _headerEquals(headers, 'x-hwid-active', 'true');
     if (!active) {
       return;
     }
-    if (headers.value('x-hwid-not-supported')?.toLowerCase() == 'true') {
+    if (_headerEquals(headers, 'x-hwid-not-supported', 'true')) {
       throw SubscriptionFetchException(
         'Remnawave requires HWID, but server marked this client as not supported.',
         url: url,
       );
     }
     final maxReached =
-        headers.value('x-hwid-max-devices-reached')?.toLowerCase() == 'true' ||
-        headers.value('x-hwid-limit')?.toLowerCase() == 'true';
+        _headerEquals(headers, 'x-hwid-max-devices-reached', 'true') ||
+        _headerEquals(headers, 'x-hwid-limit', 'true');
     if (maxReached) {
       throw SubscriptionFetchException(
         'Remnawave device limit reached for this subscription. Remove old device in panel or raise limit.',
@@ -1833,18 +1941,33 @@ class SubscriptionService {
             },
           ),
         );
+        _throwIfRemnawaveHwidHeadersIndicateError(resp.headers, url: url);
         if (resp.statusCode != 200) continue;
         final body = resp.data ?? '';
         _throwIfBodyTooLarge(body, url: url);
-        final trimmed = body.trimLeft();
+        if (_hasHtmlMarkup(body)) continue;
         final type = (resp.headers.value('content-type') ?? '').toLowerCase();
-        final isHtml =
-            type.contains('text/html') ||
-            trimmed.startsWith('<!doctype html') ||
-            trimmed.startsWith('<html');
-        if (!isHtml) return resp;
+        if (type.contains('text/html')) {
+          try {
+            final parsed = await _parseBodyOffThread(body);
+            if (parsed.isEmpty) continue;
+          } on Object {
+            continue;
+          }
+        }
+        return resp;
       } on _ResponseTooLargeException {
         rethrow;
+      } on SubscriptionFetchException {
+        rethrow;
+      } on DioException catch (e) {
+        if (e.response case final errResp?) {
+          _throwIfRemnawaveHwidHeadersIndicateError(errResp.headers, url: url);
+        }
+        AppLogger.instance.debug(
+          'Subscription fetch with UA $ua failed',
+          error: e,
+        );
       } on Object catch (e) {
         AppLogger.instance.debug(
           'Subscription fetch with UA $ua failed',
@@ -2113,26 +2236,31 @@ class SubscriptionService {
   ) {
     final body = input.body;
     final configs = SubscriptionBodyParser.parseBody(body);
-    final isClash = CustomClashConfig.looksLikeClash(body);
+    final (:remaining, configs: _) =
+        SubscriptionBodyParser.extractInlineAwgConfigs(body);
+    final structuredBody = remaining.length == body.length
+        ? body
+        : remaining.trim();
+    final isClash = CustomClashConfig.looksLikeClash(structuredBody);
     String? skippedSummary;
     if (input.includeSkippedSummary) {
       final isXrayCustom =
-          body.trimLeft().startsWith('{') &&
+          structuredBody.trimLeft().startsWith('{') &&
           configs.isNotEmpty &&
           CustomXrayConfig.tryParse(configs.first) != null;
       skippedSummary = SubscriptionBodyParser.skippedNodesSummary(
         isClash
-            ? SubscriptionBodyParser.unsupportedClashNodes(body)
+            ? SubscriptionBodyParser.unsupportedClashNodes(structuredBody)
             : (isXrayCustom
                   ? const <String, int>{}
-                  : SingboxOutbounds.translate(body).skipped),
+                  : SingboxOutbounds.translate(structuredBody).skipped),
       );
     }
     String? clashTemplate;
     String? templateError;
     if (isClash) {
       try {
-        clashTemplate = ClashTemplate.fromBody(body)?.encode();
+        clashTemplate = ClashTemplate.fromBody(structuredBody)?.encode();
       } catch (e) {
         templateError = e.toString();
       }
@@ -2141,10 +2269,10 @@ class SubscriptionService {
       configs: configs,
       skippedSummary: skippedSummary,
       meta: input.needMeta
-          ? SubscriptionBodyParser.extractMetaFromBody(body)
+          ? SubscriptionBodyParser.extractMetaFromBody(structuredBody)
           : null,
-      profile: input.headerProfile.withBody(body),
-      bodyRouting: providerRoutingInBody(body),
+      profile: input.headerProfile.withBody(structuredBody),
+      bodyRouting: providerRoutingInBody(structuredBody),
       clashTemplate: clashTemplate,
       templateError: templateError,
     );
@@ -2160,17 +2288,22 @@ class SubscriptionService {
     input,
   ) {
     final body = input.body;
-    final isClash = CustomClashConfig.looksLikeClash(body);
+    final (:remaining, configs: _) =
+        SubscriptionBodyParser.extractInlineAwgConfigs(body);
+    final structuredBody = remaining.length == body.length
+        ? body
+        : remaining.trim();
+    final isClash = CustomClashConfig.looksLikeClash(structuredBody);
     final skippedSummary = SubscriptionBodyParser.skippedNodesSummary(
       isClash
-          ? SubscriptionBodyParser.unsupportedClashNodes(body)
-          : SingboxOutbounds.translate(body).skipped,
+          ? SubscriptionBodyParser.unsupportedClashNodes(structuredBody)
+          : SingboxOutbounds.translate(structuredBody).skipped,
     );
     String? clashTemplate;
     String? templateError;
     if (isClash) {
       try {
-        clashTemplate = ClashTemplate.fromBody(body)?.encode();
+        clashTemplate = ClashTemplate.fromBody(structuredBody)?.encode();
       } catch (e) {
         templateError = e.toString();
       }
@@ -2179,10 +2312,10 @@ class SubscriptionService {
       configs: input.configs,
       skippedSummary: skippedSummary,
       meta: input.needMeta
-          ? SubscriptionBodyParser.extractMetaFromBody(body)
+          ? SubscriptionBodyParser.extractMetaFromBody(structuredBody)
           : null,
-      profile: input.headerProfile.withBody(body),
-      bodyRouting: providerRoutingInBody(body),
+      profile: input.headerProfile.withBody(structuredBody),
+      bodyRouting: providerRoutingInBody(structuredBody),
       clashTemplate: clashTemplate,
       templateError: templateError,
     );
@@ -2217,12 +2350,7 @@ class SubscriptionService {
           final body = rawBody.trim();
           if (body.isEmpty) continue;
 
-          final ctype = (resp.headers.value('content-type') ?? '')
-              .toLowerCase();
-          final looksHtml =
-              ctype.contains('text/html') ||
-              body.startsWith('<!doctype html') ||
-              body.startsWith('<html');
+          final looksHtml = _hasHtmlMarkup(body);
           if (!looksHtml) {
             try {
               final parsed = await _parseBodyOffThread(body);
