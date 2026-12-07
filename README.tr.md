@@ -75,7 +75,7 @@ Her sürümde tüm dosyaların karma değerlerini içeren `SHA256SUMS` ve imzas�
 | TUIC | `tuic://` | mihomo |
 | AnyTLS | `anytls://` | mihomo |
 | Mieru | `mierus://` | mihomo |
-| WireGuard, AmneziaWG | `.conf` dosyası; `wg://`, `awg://`, `wireguard://` | mihomo |
+| WireGuard, AmneziaWG | `.conf` dosyası, yapıştırma veya abonelik; `wg://`, `awg://`, `wireguard://` | mihomo |
 | Xray yapılandırması | JSON dosyası, yapıştırma veya abonelik | Xray |
 | Clash veya mihomo yapılandırması | YAML dosyası, yapıştırma veya abonelik | mihomo |
 

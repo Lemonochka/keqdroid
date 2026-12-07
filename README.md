@@ -75,7 +75,7 @@ Each release includes `SHA256SUMS` with the hash of every file and `SHA256SUMS.s
 | TUIC | `tuic://` | mihomo |
 | AnyTLS | `anytls://` | mihomo |
 | Mieru | `mierus://` | mihomo |
-| WireGuard, AmneziaWG | `.conf` file; `wg://`, `awg://`, `wireguard://` | mihomo |
+| WireGuard, AmneziaWG | `.conf` file, paste or subscription; `wg://`, `awg://`, `wireguard://` | mihomo |
 | Xray configuration | JSON file, paste or subscription | Xray |
 | Clash or mihomo configuration | YAML file, paste or subscription | mihomo |
 

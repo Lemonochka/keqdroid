@@ -62,7 +62,7 @@
 | TUIC | `tuic://` | mihomo |
 | AnyTLS | `anytls://` | mihomo |
 | Mieru | `mierus://` | mihomo |
-| WireGuard, AmneziaWG | файл `.conf`, ссылки `wg://`, `awg://`, `wireguard://` | mihomo |
+| WireGuard, AmneziaWG | `.conf` (файл, вставка или подписка), ссылки `wg://`, `awg://`, `wireguard://` | mihomo |
 | конфиг Xray | JSON: файл, вставка или подписка | Xray |
 | конфиг Clash или mihomo | YAML: файл, вставка или подписка | mihomo |
 | конфиг sing-box | JSON: файл, вставка или подписка | зависит от сервера |

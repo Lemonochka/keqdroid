@@ -75,7 +75,7 @@ https://github.com/user-attachments/assets/e1f899dd-4f2c-4ca2-896c-1da64a3a5645
 | TUIC | `tuic://` | mihomo |
 | AnyTLS | `anytls://` | mihomo |
 | Mieru | `mierus://` | mihomo |
-| WireGuard, AmneziaWG | файл `.conf`; `wg://`, `awg://`, `wireguard://` | mihomo |
+| WireGuard, AmneziaWG | файл `.conf`, вставка или подписка; `wg://`, `awg://`, `wireguard://` | mihomo |
 | Конфигурация Xray | файл JSON, вставка или подписка | Xray |
 | Конфигурация Clash или mihomo | файл YAML, вставка или подписка | mihomo |
 

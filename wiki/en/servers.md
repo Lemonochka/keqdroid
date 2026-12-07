@@ -62,7 +62,7 @@ Servers you add manually go into the “Manual servers” group.
 | TUIC | `tuic://` | mihomo |
 | AnyTLS | `anytls://` | mihomo |
 | Mieru | `mierus://` | mihomo |
-| WireGuard, AmneziaWG | `.conf` file, `wg://`, `awg://`, `wireguard://` links | mihomo |
+| WireGuard, AmneziaWG | `.conf` (file, paste or subscription), `wg://`, `awg://`, `wireguard://` links | mihomo |
 | Xray config | JSON: file, paste or subscription | Xray |
 | Clash or mihomo config | YAML: file, paste or subscription | mihomo |
 | sing-box config | JSON: file, paste or subscription | depends on the server |

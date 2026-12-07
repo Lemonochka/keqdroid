@@ -94,7 +94,7 @@ subscription-userinfo: upload=1073741824; download=5368709120; total=10737418240
 
 ### Лимит устройств Remnawave
 
-Если панель ответила `x-hwid-active: true` вместе с `x-hwid-max-devices-reached: true` или `x-hwid-not-supported: true`, пользователь видит понятную ошибку: лимит устройств исчерпан или клиент не поддерживается.
+Если панель ответила `x-hwid-active: true` вместе с `x-hwid-max-devices-reached: true` (`x-hwid-limit: true`) или `x-hwid-not-supported: true`, либо прислала `x-device-error: limit_reached`, пользователь видит понятную ошибку: достигнут лимит устройств или клиент не поддерживается.
 
 ## Строки в теле подписки
 
@@ -117,4 +117,5 @@ subscription-userinfo: upload=1073741824; download=5368709120; total=10737418240
 - список ссылок, обычным текстом или в base64;
 - конфиг Clash или mihomo;
 - конфиг sing-box;
-- конфиг Xray, один или списком.
+- конфиг Xray, один или списком;
+- профиль WireGuard или AmneziaWG (`[Interface]` … `[Peer]`), отдельно или вместе со списком ссылок и конфигами Xray.

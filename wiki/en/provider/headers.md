@@ -94,7 +94,7 @@ The user can view the provider's profile but not edit it. If the user has turned
 
 ### Remnawave device limit
 
-If the panel responds with `x-hwid-active: true` together with `x-hwid-max-devices-reached: true` or `x-hwid-not-supported: true`, the user sees a clear error: the device limit is reached or the client is not supported.
+If the panel responds with `x-hwid-active: true` together with `x-hwid-max-devices-reached: true` (`x-hwid-limit: true`) or `x-hwid-not-supported: true`, or sends `x-device-error: limit_reached`, the user sees a clear error: the device limit is reached or the client is not supported.
 
 ## Lines in the subscription body
 
@@ -117,4 +117,5 @@ Fields from “Subscription card” and “Moving and fallback address” prefix
 - a list of links, as plain text or in base64;
 - a Clash or mihomo config;
 - a sing-box config;
-- an Xray config, one or a list.
+- an Xray config, one or a list;
+- a WireGuard or AmneziaWG profile (`[Interface]` … `[Peer]`), standalone or alongside a link list or Xray configs.
