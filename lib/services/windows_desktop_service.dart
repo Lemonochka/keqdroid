@@ -120,6 +120,17 @@ class WindowsDesktopService {
     }
   }
 
+  static Future<void> setWindowDarkMode(bool dark) async {
+    if (!Platform.isWindows) return;
+    try {
+      await _channel.invokeMethod<void>('setWindowDarkMode', {'dark': dark});
+    } on PlatformException {
+      return;
+    } on MissingPluginException {
+      return;
+    }
+  }
+
   static Future<void> initCoreProcessGuard() async {
     if (!Platform.isWindows) return;
     try {

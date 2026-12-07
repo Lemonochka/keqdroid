@@ -2,6 +2,8 @@
 
 It's one app on every platform, but how you control the connection and which permissions it needs differ from platform to platform. How VPN mode differs from Proxy mode is explained on the [Modes](/en/modes) page.
 
+The app follows the system's light or dark mode until you choose one in “Appearance”. System accent colors are a separate setting.
+
 ## Android
 
 Android 7.0 or newer. Each release has two APKs: the regular one and `armeabi-v7a` for 32-bit firmware.
@@ -17,8 +19,6 @@ You can connect and disconnect:
 - with the “Connect” and “Disconnect” shortcuts that appear when you long-press the app icon.
 
 The notification can show speed and connection time: “Updates and notifications” → “Notifications”.
-
-On Android the app follows the system's light or dark mode until you choose one in “Appearance”. Android colors are a separate setting.
 
 If the VPN was on, it turns itself back on after an app update and after the phone restarts.
 

@@ -48,65 +48,73 @@ Brightness? _iconBrightness() =>
     SystemChrome.latestStyle?.systemNavigationBarIconBrightness;
 
 void main() {
-  setUp(() => PlatformBootstrap.debugIsDesktopOverride = false);
   tearDown(() => PlatformBootstrap.debugIsDesktopOverride = null);
 
-  for (final systemColors in [true, false]) {
+  for (final isDesktop in [false, true]) {
+    final platform = isDesktop ? 'desktop' : 'Android';
+
+    for (final systemColors in [true, false]) {
+      testWidgets(
+        '$platform follows system brightness with system colors=$systemColors',
+        (tester) async {
+          PlatformBootstrap.debugIsDesktopOverride = isDesktop;
+          tester.platformDispatcher.platformBrightnessTestValue =
+              Brightness.dark;
+          await _pump(tester, AppSettings(followSystemTheme: systemColors));
+
+          expect(_iconBrightness(), Brightness.light);
+
+          tester.platformDispatcher.platformBrightnessTestValue =
+              Brightness.light;
+          await _frames(tester);
+          expect(_iconBrightness(), Brightness.dark);
+        },
+      );
+    }
+
     testWidgets(
-      'Android follows system brightness with system colors=$systemColors',
+      'tapping the currently selected brightness pins it on $platform',
       (tester) async {
+        PlatformBootstrap.debugIsDesktopOverride = isDesktop;
         tester.platformDispatcher.platformBrightnessTestValue = Brightness.dark;
-        await _pump(tester, AppSettings(followSystemTheme: systemColors));
+        await _pump(
+          tester,
+          const AppSettings(appLanguageCode: 'en'),
+          home: const SettingsTab(),
+        );
+        await tester.tap(find.text('Appearance'));
+        await _frames(tester);
+        await tester.tap(find.text('Themes'));
+        await _frames(tester);
 
-        expect(_iconBrightness(), Brightness.light);
-
+        await tester.tap(find.text('Dark'));
+        await _frames(tester);
         tester.platformDispatcher.platformBrightnessTestValue =
             Brightness.light;
         await _frames(tester);
+        expect(_iconBrightness(), Brightness.light);
+        final context = tester.element(find.text('Dark'));
+        final storage = ProviderScope.containerOf(context).read(storageProvider);
+        expect(
+          await storage.getSettings(),
+          isA<AppSettings>()
+              .having((settings) => settings.darkTheme, 'darkTheme', isTrue)
+              .having(
+                (settings) => settings.followSystemBrightness,
+                'system brightness',
+                isFalse,
+              ),
+        );
+
+        await tester.tap(find.text('Light'));
+        await _frames(tester);
+        tester.platformDispatcher.platformBrightnessTestValue = Brightness.dark;
+        await _frames(tester);
         expect(_iconBrightness(), Brightness.dark);
+        expect((await storage.getSettings()).darkTheme, isFalse);
       },
     );
   }
-
-  testWidgets('tapping the currently selected brightness pins it on Android', (
-    tester,
-  ) async {
-    tester.platformDispatcher.platformBrightnessTestValue = Brightness.dark;
-    await _pump(
-      tester,
-      const AppSettings(appLanguageCode: 'en'),
-      home: const SettingsTab(),
-    );
-    await tester.tap(find.text('Appearance'));
-    await _frames(tester);
-    await tester.tap(find.text('Themes'));
-    await _frames(tester);
-
-    await tester.tap(find.text('Dark'));
-    await _frames(tester);
-    tester.platformDispatcher.platformBrightnessTestValue = Brightness.light;
-    await _frames(tester);
-    expect(_iconBrightness(), Brightness.light);
-    final context = tester.element(find.text('Dark'));
-    final storage = ProviderScope.containerOf(context).read(storageProvider);
-    expect(
-      await storage.getSettings(),
-      isA<AppSettings>()
-          .having((settings) => settings.darkTheme, 'darkTheme', isTrue)
-          .having(
-            (settings) => settings.followSystemBrightness,
-            'system brightness',
-            isFalse,
-          ),
-    );
-
-    await tester.tap(find.text('Light'));
-    await _frames(tester);
-    tester.platformDispatcher.platformBrightnessTestValue = Brightness.dark;
-    await _frames(tester);
-    expect(_iconBrightness(), Brightness.dark);
-    expect((await storage.getSettings()).darkTheme, isFalse);
-  });
 
   test(
     'legacy dark stays selected and an explicit light setting survives reload',
@@ -124,13 +132,4 @@ void main() {
       );
     },
   );
-
-  testWidgets('desktop continues to use its light or dark selection', (
-    tester,
-  ) async {
-    PlatformBootstrap.debugIsDesktopOverride = true;
-    tester.platformDispatcher.platformBrightnessTestValue = Brightness.dark;
-    await _pump(tester, const AppSettings());
-    expect(_iconBrightness(), Brightness.dark);
-  });
 }

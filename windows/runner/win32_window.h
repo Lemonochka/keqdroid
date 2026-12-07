@@ -108,4 +108,6 @@ class Win32Window {
   HWND child_content_ = nullptr;
 };
 
+void Win32SetTitleBarDarkMode(HWND window, bool dark);
+
 #endif  // RUNNER_WIN32_WINDOW_H_

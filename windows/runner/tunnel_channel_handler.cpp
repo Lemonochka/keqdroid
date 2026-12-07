@@ -1,6 +1,7 @@
 #include "tunnel_channel_handler.h"
 #include "proxy_debug_log.h"
 #include "single_instance.h"
+#include "win32_window.h"
 #include "windows_apps_list.h"
 #include "windows_autostart.h"
 #include "windows_core_lifecycle.h"
@@ -1495,6 +1496,16 @@ void RegisterKeqdroidTunnelChannel(flutter::FlutterEngine* engine) {
         if (call.method_name() == "toggleMainWindow") {
           result->Success(
               flutter::EncodableValue(WindowsTrayToggleMainWindow()));
+          return;
+        }
+
+        if (call.method_name() == "setWindowDarkMode") {
+          const auto* args = std::get_if<flutter::EncodableMap>(call.arguments());
+          const bool dark = ArgBool(args, "dark", false);
+          if (HWND hwnd = WindowsTrayGetMainHwnd()) {
+            Win32SetTitleBarDarkMode(hwnd, dark);
+          }
+          result->Success();
           return;
         }
 

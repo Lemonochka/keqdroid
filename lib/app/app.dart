@@ -3,7 +3,6 @@ import 'dart:io' show Platform;
 import 'dart:ui' as ui show DisplayFeature;
 
 import 'package:dynamic_color/dynamic_color.dart';
-import 'package:flutter/foundation.dart' show defaultTargetPlatform;
 import 'package:flutter/material.dart';
 import 'package:flutter/scheduler.dart' show SchedulerBinding;
 import 'package:flutter/services.dart';
@@ -19,6 +18,7 @@ import '../platform/home_widget_sync.dart';
 import '../platform/platform_bootstrap.dart';
 import '../platform/vpn_native_bridge.dart';
 import '../providers/providers.dart';
+import '../services/windows_desktop_service.dart';
 import '../shared/ui/expressive.dart';
 import '../shared/ui/expressive_elements.dart';
 import '../shared/ui/haptics.dart';
@@ -421,11 +421,6 @@ class KeqdroidApp extends ConsumerWidget {
   }
 }
 
-bool followsAndroidBrightness(AppSettings settings) =>
-    !PlatformBootstrap.isDesktop &&
-    defaultTargetPlatform == TargetPlatform.android &&
-    settings.followSystemBrightness;
-
 // фон окна Android идёт от системной темы, и на HyperOS под навигацией была белая полоса
 Color? _lastWindowBackground;
 
@@ -435,6 +430,17 @@ void _syncAndroidWindowBackground(Color surface) {
   scheduleMicrotask(
     () => VpnNativeBridge.setWindowBackgroundColor(surface.toARGB32()),
   );
+}
+
+final bool _isFlutterTest = Platform.environment.containsKey('FLUTTER_TEST');
+bool? _lastWindowsDarkMode;
+
+void _syncWindowsWindowBrightness(bool dark) {
+  if (!Platform.isWindows || _isFlutterTest || dark == _lastWindowsDarkMode) {
+    return;
+  }
+  _lastWindowsDarkMode = dark;
+  scheduleMicrotask(() => WindowsDesktopService.setWindowDarkMode(dark));
 }
 
 ColorScheme? _lastHomeWidgetScheme;
@@ -483,7 +489,7 @@ class _ThemedApp extends ConsumerWidget {
     return MaterialApp(
       onGenerateTitle: (context) => AppLocalizations.of(context)!.appTitle,
       debugShowCheckedModeBanner: false,
-      themeMode: followsAndroidBrightness(settings)
+      themeMode: settings.followSystemBrightness
           ? ThemeMode.system
           : (settings.darkTheme ? ThemeMode.dark : ThemeMode.light),
       // анимация темы пересобирает всё дерево на каждом кадре, на Pixel 6a по 55 мс
@@ -519,6 +525,7 @@ class _ThemedApp extends ConsumerWidget {
             : base;
         final theme = Theme.of(context);
         _syncAndroidWindowBackground(theme.colorScheme.surface);
+        _syncWindowsWindowBrightness(theme.brightness == Brightness.dark);
         _syncHomeWidgetPalette(theme.colorScheme);
         final icons = theme.brightness == Brightness.dark
             ? Brightness.light
