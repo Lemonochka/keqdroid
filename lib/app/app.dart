@@ -2,7 +2,6 @@ import 'dart:async';
 import 'dart:io' show Platform;
 import 'dart:ui' as ui show DisplayFeature;
 
-import 'package:dynamic_color/dynamic_color.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/scheduler.dart' show SchedulerBinding;
 import 'package:flutter/services.dart';
@@ -18,6 +17,7 @@ import '../platform/home_widget_sync.dart';
 import '../platform/platform_bootstrap.dart';
 import '../platform/vpn_native_bridge.dart';
 import '../providers/providers.dart';
+import '../providers/system_theme_provider.dart';
 import '../services/windows_desktop_service.dart';
 import '../shared/ui/expressive.dart';
 import '../shared/ui/expressive_elements.dart';
@@ -27,6 +27,7 @@ import '../shared/ui/liquid_toast.dart';
 import '../shared/ui/server_avatar.dart';
 import '../shared/ui/tv_focus.dart';
 import '../utils/app_locale.dart';
+import '../utils/system_theme.dart';
 
 const kSeedFallback = Color(0xFFFFAEBC);
 
@@ -379,47 +380,10 @@ ThemeData _buildAppTheme(
   );
 }
 
-class KeqdroidApp extends ConsumerWidget {
-  final Widget home;
-  const KeqdroidApp({super.key, required this.home});
-
-  @override
-  Widget build(BuildContext context, WidgetRef ref) {
-    // dynamic_color работает только с флагом Material You (Pixel),
-    // на Realme, OneUI и прочих системный акцент читаем сами
-    final systemAccent = ref.watch(systemAccentColorProvider).value;
-    final fallbackSeed = systemAccent ?? kSeedFallback;
-    // держит провайдер живым: списки по ссылкам обновляются раз в сутки и без открытого экрана
-    ref.listen(ruleListsProvider, (_, _) {});
-    ref.listen(homeWidgetSyncProvider, (_, _) {});
-
-    return DynamicColorBuilder(
-      builder: (ColorScheme? lightDynamic, ColorScheme? darkDynamic) {
-        final lightScheme =
-            (lightDynamic ??
-                    ColorScheme.fromSeed(
-                      seedColor: fallbackSeed,
-                      brightness: Brightness.light,
-                    ))
-                .harmonized();
-
-        final darkScheme =
-            (darkDynamic ??
-                    ColorScheme.fromSeed(
-                      seedColor: fallbackSeed,
-                      brightness: Brightness.dark,
-                    ))
-                .harmonized();
-
-        return _ThemedApp(
-          lightScheme: lightScheme,
-          darkScheme: darkScheme,
-          home: home,
-        );
-      },
-    );
-  }
-}
+final SystemThemeSnapshot _fallbackSystemSnapshot = snapshotFromSeed(
+  kSeedFallback,
+  source: 'fallback',
+);
 
 // фон окна Android идёт от системной темы, и на HyperOS под навигацией была белая полоса
 Color? _lastWindowBackground;
@@ -453,28 +417,30 @@ void _syncHomeWidgetPalette(ColorScheme scheme) {
   );
 }
 
-class _ThemedApp extends ConsumerWidget {
-  final ColorScheme lightScheme;
-  final ColorScheme darkScheme;
+class KeqdroidApp extends ConsumerWidget {
   final Widget home;
-
-  const _ThemedApp({
-    required this.lightScheme,
-    required this.darkScheme,
-    required this.home,
-  });
+  const KeqdroidApp({super.key, required this.home});
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
+    // держит провайдер живым: списки по ссылкам обновляются раз в сутки и без открытого экрана
+    ref.listen(ruleListsProvider, (_, _) {});
+    ref.listen(homeWidgetSyncProvider, (_, _) {});
+
     final settings =
         ref.watch(settingsNotifierProvider).value ?? const AppSettings();
+    final useSystem = settings.followSystemTheme;
+    // при выключенной галочке провайдер не смотрится -> autoDispose снимает все наблюдатели
+    final snapshot = useSystem ? ref.watch(systemThemeProvider) : null;
+    final lightScheme = snapshot?.light ?? _fallbackSystemSnapshot.light;
+    final darkScheme = snapshot?.dark ?? _fallbackSystemSnapshot.dark;
+
     AppHaptics.enabled = settings.hapticFeedback;
     final preset = themePresetFor(settings);
     final customLight = buildPresetScheme(preset, Brightness.light);
     final customDark = buildPresetScheme(preset, Brightness.dark);
     ColorScheme dark(ColorScheme scheme) =>
         settings.amoledBlack ? applyAmoledBlack(scheme) : scheme;
-    final useSystem = settings.followSystemTheme;
     final flair = !useSystem && preset.flair;
 
     final font = resolveAppFont(settings.fontId);
@@ -489,9 +455,7 @@ class _ThemedApp extends ConsumerWidget {
     return MaterialApp(
       onGenerateTitle: (context) => AppLocalizations.of(context)!.appTitle,
       debugShowCheckedModeBanner: false,
-      themeMode: settings.followSystemBrightness
-          ? ThemeMode.system
-          : (settings.darkTheme ? ThemeMode.dark : ThemeMode.light),
+      themeMode: resolveThemeMode(settings, snapshot),
       // анимация темы пересобирает всё дерево на каждом кадре, на Pixel 6a по 55 мс
       themeAnimationDuration: Duration.zero,
       theme: buildAppTheme(

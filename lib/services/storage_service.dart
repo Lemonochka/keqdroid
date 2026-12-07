@@ -556,7 +556,7 @@ class StorageService {
 
   AppSettings? get cachedSettings => _settingsCache;
 
-  Future<AppSettings> getSettings() async {
+  AppSettings getSettingsSync() {
     final cached = _settingsCache;
     if (cached != null) return cached;
     try {
@@ -574,6 +574,8 @@ class StorageService {
       return const AppSettings();
     }
   }
+
+  Future<AppSettings> getSettings() async => getSettingsSync();
 
   Future<void> saveSettings(AppSettings settings) => _serial(() async {
     final ok = await _prefs.setString(_kSettings, settings.toJsonString());

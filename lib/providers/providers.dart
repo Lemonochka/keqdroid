@@ -87,7 +87,6 @@ import '../utils/split_tunneling_entries.dart';
 import '../utils/ssr_uri.dart';
 import '../utils/subscription_diff.dart';
 import '../utils/subscription_url.dart';
-import '../utils/system_accent.dart';
 import '../utils/vpn_core_support.dart';
 import 'ui_state_providers.dart';
 
@@ -252,25 +251,6 @@ final appIconCacheProvider = Provider<AppIconCache>(
 );
 
 const _updateRecheckInterval = Duration(hours: 6);
-
-final systemAccentColorProvider = StreamProvider<Color?>((ref) async* {
-  Color? select(SystemAccentCandidates candidates) {
-    final picked = pickSystemAccent(candidates);
-    AppLogger.instance.debug(
-      picked == null
-          ? 'System accent unavailable, using brand seed'
-          : 'System accent seed: '
-                '#${picked.color.toARGB32().toRadixString(16).padLeft(8, '0')}'
-                ' from ${picked.source.name}',
-    );
-    return picked?.color;
-  }
-
-  yield select(await VpnNativeBridge.getSystemAccentCandidates());
-  await for (final candidates in VpnNativeBridge.systemAccentChanges) {
-    yield select(candidates);
-  }
-});
 
 final geoAssetIndexProvider = FutureProvider<GeoAssetIndex>((ref) async {
   return GeoAssetService.index();

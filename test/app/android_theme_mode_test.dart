@@ -6,8 +6,11 @@ import 'package:keqdroid/app/app.dart';
 import 'package:keqdroid/models/app_settings.dart';
 import 'package:keqdroid/platform/platform_bootstrap.dart';
 import 'package:keqdroid/providers/providers.dart';
+import 'package:keqdroid/providers/system_theme_provider.dart';
 import 'package:keqdroid/screens/settings_tab.dart';
 import 'package:keqdroid/services/vpn_engine.dart';
+import 'package:keqdroid/utils/gtk_css_colors.dart';
+import 'package:keqdroid/utils/system_theme.dart';
 
 import '../helpers/fake_tunnel_backend.dart';
 import '../helpers/test_storage.dart';
@@ -132,4 +135,56 @@ void main() {
       );
     },
   );
+
+  testWidgets('desktop pinned dark theme ignores system light brightness', (
+    tester,
+  ) async {
+    PlatformBootstrap.debugIsDesktopOverride = true;
+    tester.platformDispatcher.platformBrightnessTestValue = Brightness.light;
+    await _pump(
+      tester,
+      const AppSettings(darkTheme: true, followSystemBrightness: false),
+    );
+    expect(_iconBrightness(), Brightness.light);
+  });
+
+  testWidgets('light GTK CSS snapshot overrides dark system brightness', (
+    tester,
+  ) async {
+    PlatformBootstrap.debugIsDesktopOverride = true;
+    tester.platformDispatcher.platformBrightnessTestValue = Brightness.dark;
+    final lightCss = snapshotFromGtkPalette(
+      const GtkCssPalette(
+        active: GtkColorRoles(
+          primary: Color(0xFF6750A4),
+          onPrimary: Colors.white,
+          surface: Color(0xFFFEF7FF),
+          onSurface: Color(0xFF1D1B20),
+        ),
+      ),
+    );
+    tester.view.physicalSize = const Size(900, 1800);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    addTearDown(tester.platformDispatcher.clearPlatformBrightnessTestValue);
+    final storage = await buildStorageService(
+      initialValues: {'keqdis_settings': const AppSettings().toJsonString()},
+    );
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          storageProvider.overrideWithValue(storage),
+          vpnEngineProvider.overrideWithValue(
+            VpnEngine.withBackend(FakeTunnelBackend()),
+          ),
+          initialSystemThemeHolderProvider.overrideWithValue(
+            InitialSystemThemeHolder(lightCss),
+          ),
+        ],
+        child: const KeqdroidApp(home: Scaffold(body: SizedBox.expand())),
+      ),
+    );
+    await _frames(tester);
+    expect(_iconBrightness(), Brightness.dark);
+  });
 }

@@ -118,14 +118,6 @@ class VpnNativeBridge {
     }
   }
 
-  static final _systemAccentCtrl =
-      StreamController<SystemAccentCandidates>.broadcast();
-
-  static Stream<SystemAccentCandidates> get systemAccentChanges =>
-      _systemAccentCtrl.stream;
-
-  static bool get supportsSystemAccentEvents => Platform.isAndroid;
-
   static Future<({int port, String secret})?> getMihomoApi() async {
     if (!Platform.isAndroid) return null;
     try {
@@ -231,7 +223,6 @@ class VpnNativeBridge {
         supportsNotificationLaunch ||
         supportsDeepLinks ||
         supportsAutostartNotification ||
-        supportsSystemAccentEvents ||
         supportsWindowVisibilityEvents;
     if (!needsHandler) {
       channel.setMethodCallHandler(null);
@@ -248,14 +239,6 @@ class VpnNativeBridge {
         final args = call.arguments;
         final visible = args is Map ? args['visible'] as bool? ?? true : true;
         _windowVisibilityHandler?.call(visible);
-        return;
-      }
-      if (call.method == 'onSystemAccentChanged' &&
-          supportsSystemAccentEvents) {
-        final args = call.arguments;
-        _systemAccentCtrl.add(
-          SystemAccentCandidates.fromMap(args is Map ? args : null),
-        );
         return;
       }
       if (call.method == 'onHotkeyPressed' && supportsGlobalHotkeys) {
