@@ -5,6 +5,7 @@ import 'package:flutter/services.dart';
 import 'package:path/path.dart' as p;
 
 import '../core/app_logger.dart';
+import '../services/geo_custom_service.dart';
 
 class WindowsCorePaths {
   WindowsCorePaths._();
@@ -102,11 +103,8 @@ class WindowsCorePaths {
         final src = File(p.join(geoDir, name));
         if (!await src.exists()) continue;
         final dst = File(p.join(dir.path, name));
-        if (await dst.exists() && await dst.length() == await src.length()) {
-          continue;
-        }
         try {
-          await src.copy(dst.path);
+          await GeoCustomService.copyToMihomo(src, dst);
         } catch (e) {
           AppLogger.instance.warn('Geo file not copied: $name', error: e);
         }
@@ -115,7 +113,10 @@ class WindowsCorePaths {
     return dir.path;
   }
 
-  static Future<String?> geoAssetDir() async {
+  static Future<String?> geoAssetDir() =>
+      GeoCustomService.instance.resolveDesktopDir(bundledGeoAssetDir);
+
+  static Future<String?> bundledGeoAssetDir() async {
     final cached = _cachedGeoDir;
     if (cached != null && await _dirHasGeoFilesAsync(cached)) return cached;
 

@@ -1,5 +1,6 @@
 import 'dart:io';
 
+import 'package:flutter/foundation.dart' show visibleForTesting;
 import 'package:path_provider/path_provider.dart';
 
 import '../core/app_logger.dart';
@@ -16,28 +17,55 @@ import '../utils/traffic_routes.dart';
 class GeoAssetService {
   GeoAssetService._();
 
+  static ({
+    String dir,
+    ({int size, DateTime modified}) ip,
+    ({int size, DateTime modified}) site,
+  })?
+  _stamp;
   static Future<GeoAssetIndex>? _cached;
 
-  static Future<GeoAssetIndex> index() => _cached ??= _load();
+  static Future<GeoAssetIndex> index() async {
+    try {
+      final dir = await _geoDir();
+      if (dir == null) return GeoAssetIndex.empty;
+      return await indexInDirectory(dir);
+    } catch (e) {
+      AppLogger.instance.warn('Geo asset index unavailable: $e');
+      return GeoAssetIndex.empty;
+    }
+  }
+
+  @visibleForTesting
+  static Future<GeoAssetIndex> indexInDirectory(String dir) async {
+    final stamp = (
+      dir: dir,
+      ip: await _fileStamp(GeoAssetIndex.geoipPath(dir)),
+      site: await _fileStamp(GeoAssetIndex.geositePath(dir)),
+    );
+    if (_stamp != stamp) {
+      _stamp = stamp;
+      _cached = null;
+    }
+    return _cached ??= _load(dir);
+  }
+
+  static Future<({int size, DateTime modified})> _fileStamp(String path) async {
+    final file = await FileStat.stat(path);
+    return (size: file.size, modified: file.modified);
+  }
 
   static void invalidate() => _cached = null;
 
   static void resetCacheForTests() => invalidate();
 
-  static Future<GeoAssetIndex> _load() async {
-    try {
-      final dir = await _geoDir();
-      if (dir == null) return GeoAssetIndex.empty;
-      final index = await GeoAssetIndex.fromDirectory(dir);
-      AppLogger.instance.debug(
-        'Geo assets in $dir: ${index.geoipCodes.length} geoip, '
-        '${index.geositeCodes.length} geosite codes',
-      );
-      return index;
-    } catch (e) {
-      AppLogger.instance.warn('Geo asset index unavailable: $e');
-      return GeoAssetIndex.empty;
-    }
+  static Future<GeoAssetIndex> _load(String dir) async {
+    final index = await GeoAssetIndex.fromDirectory(dir);
+    AppLogger.instance.debug(
+      'Geo assets in $dir: ${index.geoipCodes.length} geoip, '
+      '${index.geositeCodes.length} geosite codes',
+    );
+    return index;
   }
 
   static Future<String?> geoDir() => _geoDir();

@@ -5,6 +5,7 @@ import 'package:flutter/foundation.dart' show visibleForTesting;
 import 'package:path/path.dart' as p;
 
 import '../core/app_logger.dart';
+import '../services/geo_custom_service.dart';
 
 class MacosCorePaths {
   MacosCorePaths._();
@@ -118,7 +119,10 @@ class MacosCorePaths {
         srcStat.modified.isAtSameMomentAs(dstStat.modified);
   }
 
-  static Future<String?> geoAssetDir() async {
+  static Future<String?> geoAssetDir() =>
+      GeoCustomService.instance.resolveDesktopDir(bundledGeoAssetDir);
+
+  static Future<String?> bundledGeoAssetDir() async {
     final candidates = [
       p.join(_cacheRoot(), 'keqdroid', 'geo'),
       bundleBinDir(),

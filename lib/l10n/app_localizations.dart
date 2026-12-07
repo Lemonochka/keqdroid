@@ -101,6 +101,132 @@ abstract class AppLocalizations {
     Locale('zh')
   ];
 
+  /// No description provided for @geoBasesTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Geo databases'**
+  String get geoBasesTitle;
+
+  /// No description provided for @geoImport.
+  ///
+  /// In en, this message translates to:
+  /// **'Import file'**
+  String get geoImport;
+
+  /// No description provided for @geoSourceAddress.
+  ///
+  /// In en, this message translates to:
+  /// **'Source URL'**
+  String get geoSourceAddress;
+
+  /// No description provided for @geoSaveUrl.
+  ///
+  /// In en, this message translates to:
+  /// **'Save URL'**
+  String get geoSaveUrl;
+
+  /// No description provided for @geoUpdating.
+  ///
+  /// In en, this message translates to:
+  /// **'Downloading…'**
+  String get geoUpdating;
+
+  /// No description provided for @geoUpdateNow.
+  ///
+  /// In en, this message translates to:
+  /// **'Update now'**
+  String get geoUpdateNow;
+
+  /// No description provided for @geoReset.
+  ///
+  /// In en, this message translates to:
+  /// **'Restore bundled database'**
+  String get geoReset;
+
+  /// No description provided for @geoAutoUpdate.
+  ///
+  /// In en, this message translates to:
+  /// **'Auto-update'**
+  String get geoAutoUpdate;
+
+  /// No description provided for @geoIntervalOff.
+  ///
+  /// In en, this message translates to:
+  /// **'Off'**
+  String get geoIntervalOff;
+
+  /// No description provided for @geoIntervalHours.
+  ///
+  /// In en, this message translates to:
+  /// **'{count} h'**
+  String geoIntervalHours(int count);
+
+  /// No description provided for @geoIntervalDays.
+  ///
+  /// In en, this message translates to:
+  /// **'{count} days'**
+  String geoIntervalDays(int count);
+
+  /// No description provided for @geoSourceBundled.
+  ///
+  /// In en, this message translates to:
+  /// **'Bundled'**
+  String get geoSourceBundled;
+
+  /// No description provided for @geoSourceFile.
+  ///
+  /// In en, this message translates to:
+  /// **'Imported file'**
+  String get geoSourceFile;
+
+  /// No description provided for @geoSourceUrl.
+  ///
+  /// In en, this message translates to:
+  /// **'URL · {host}'**
+  String geoSourceUrl(String host);
+
+  /// No description provided for @geoLastUpdated.
+  ///
+  /// In en, this message translates to:
+  /// **'Updated {date}'**
+  String geoLastUpdated(String date);
+
+  /// No description provided for @geoInvalidUrl.
+  ///
+  /// In en, this message translates to:
+  /// **'Enter a valid HTTPS URL.'**
+  String get geoInvalidUrl;
+
+  /// No description provided for @geoTooLarge.
+  ///
+  /// In en, this message translates to:
+  /// **'The file exceeds 128 MiB.'**
+  String get geoTooLarge;
+
+  /// No description provided for @geoInvalidFile.
+  ///
+  /// In en, this message translates to:
+  /// **'The file is damaged or is the wrong type of geo database.'**
+  String get geoInvalidFile;
+
+  /// No description provided for @geoOperationFailed.
+  ///
+  /// In en, this message translates to:
+  /// **'Could not complete the geo database operation.'**
+  String get geoOperationFailed;
+
+  /// No description provided for @geoReconnect.
+  ///
+  /// In en, this message translates to:
+  /// **'Applies after reconnecting.'**
+  String get geoReconnect;
+
+  /// No description provided for @geoMissingCodes.
+  ///
+  /// In en, this message translates to:
+  /// **'{count} geo codes used by your routes are missing. Examples: {codes}.'**
+  String geoMissingCodes(int count, String codes);
+
   /// No description provided for @appTitle.
   ///
   /// In en, this message translates to:
@@ -470,7 +596,7 @@ abstract class AppLocalizations {
   /// No description provided for @routingCheatSheetBody.
   ///
   /// In en, this message translates to:
-  /// **'A route reads “who → what → where”. In Custom sites each line is a domain, an IP, a geo tag or a link to a list, and where they go is the route’s own choice: direct, via VPN or blocked.\n\n## Domains\nvk.com — the domain itself and all its subdomains\nru — anything ending in .ru (a bare word, no dot)\n.example.com and *.example.com — the same as example.com\nfull:example.com — exactly this host, no subdomains\nregexp:… — a regex, if you really need to get fancy\n\n## IP addresses\n1.2.3.4 — a single address\n10.0.0.0/8 — a whole range (CIDR)\n\n## GeoIP: by country\ngeoip:ru — every Russian IP. Swap ru for any country: us, de, cn, ua, kz…\nPlus ready-made bundles: geoip:private (LAN), geoip:telegram, geoip:google.\nNeed it by country? This is the one, geoip knows them all.\n\n## GeoSite: ready-made lists\ngeosite:google, geosite:netflix, geosite:telegram, geosite:category-ads-all…\nThese aren\'t countries but service categories someone already put together for you.\nHardly any countries here (just geolocation-cn and geolocation-!cn), so by-country is really geoip\'s job.\n\n## On PC\nGeo works the same as on the phone. It just needs geoip.dat and geosite.dat sitting next to keqdroid.exe. A release build already has them there. If geo rules look ignored, check those two files first.\n\n## Order\nTop to bottom, as on the screen: blocking, specific apps, all apps. Among all apps, a new Direct route lands above Via VPN. You can change the order: press and hold a route, then drag it up or down. Your server always goes direct before anything else, or you would get a loop. Whatever matches no route follows the Everything else row.'**
+  /// **'A route reads “who → what → where”. In Custom sites each line is a domain, an IP, a geo tag or a link to a list, and where they go is the route’s own choice: direct, via VPN or blocked.\n\n## Domains\nvk.com — the domain itself and all its subdomains\nru — anything ending in .ru (a bare word, no dot)\n.example.com and *.example.com — the same as example.com\nfull:example.com — exactly this host, no subdomains\nregexp:… — a regex, if you really need to get fancy\n\n## IP addresses\n1.2.3.4 — a single address\n10.0.0.0/8 — a whole range (CIDR)\n\n## GeoIP: by country\ngeoip:ru — every Russian IP. Swap ru for any country: us, de, cn, ua, kz…\nPlus ready-made bundles: geoip:private (LAN), geoip:telegram, geoip:google.\nNeed it by country? This is the one, geoip knows them all.\n\n## GeoSite: ready-made lists\ngeosite:google, geosite:netflix, geosite:telegram, geosite:category-ads-all…\nThese aren\'t countries but service categories someone already put together for you.\nHardly any countries here (just geolocation-cn and geolocation-!cn), so by-country is really geoip\'s job.\n\n## Geo databases\nThe app includes geoip.dat and geosite.dat. Open Routing → Geo databases to check, import or update them.\n\n## Order\nTop to bottom, as on the screen: blocking, specific apps, all apps. Among all apps, a new Direct route lands above Via VPN. You can change the order: press and hold a route, then drag it up or down. Your server always goes direct before anything else, or you would get a loop. Whatever matches no route follows the Everything else row.'**
   String get routingCheatSheetBody;
 
   /// No description provided for @settingsRoutingItemCount.

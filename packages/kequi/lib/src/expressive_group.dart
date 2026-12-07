@@ -203,6 +203,7 @@ class ExpressiveActionTile extends StatelessWidget {
   final bool danger;
 
   final bool selected;
+  final bool enabled;
 
   const ExpressiveActionTile({
     super.key,
@@ -213,6 +214,7 @@ class ExpressiveActionTile extends StatelessWidget {
     this.accent = ExpressiveAccent.secondary,
     this.danger = false,
     this.selected = false,
+    this.enabled = true,
   });
 
   @override
@@ -239,7 +241,7 @@ class ExpressiveActionTile extends StatelessWidget {
     }
 
     return ExpressiveGroupTile(
-      onTap: onTap,
+      onTap: enabled ? onTap : null,
       color: selected ? scheme.secondaryContainer : null,
       child: Row(
         children: [
@@ -260,7 +262,9 @@ class ExpressiveActionTile extends StatelessWidget {
                       (selected
                               ? textTheme.emphasized(textTheme.titleMedium)
                               : textTheme.titleMedium)
-                          ?.copyWith(color: titleColor),
+                          ?.copyWith(
+                            color: enabled ? titleColor : theme.disabledColor,
+                          ),
                 ),
                 if (subtitle != null)
                   Text(

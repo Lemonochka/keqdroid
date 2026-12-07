@@ -33,7 +33,7 @@ class AppInternalsService {
     final android = await VpnNativeBridge.getNativeInternals();
     return AppInternals(
       cores: await _cachedCores(android),
-      geoBases: await _geoBases(),
+      geoBases: await geoBases(),
       session: await _session(settings, state, android),
       build: await _build(android),
       processExits: await _processExits(android),
@@ -171,7 +171,7 @@ class AppInternalsService {
     r'^(.*?)-(?:[\w.]+\.)?(\d{14})-([0-9a-f]{12})$',
   );
 
-  static Future<List<GeoBaseInfo>> _geoBases() async {
+  static Future<List<GeoBaseInfo>> geoBases() async {
     final dir = await GeoAssetService.geoDir();
     final index = await GeoAssetService.index();
     if (dir == null) {

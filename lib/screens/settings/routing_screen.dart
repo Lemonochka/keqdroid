@@ -649,6 +649,13 @@ class _RoutingScreenState extends ConsumerState<_RoutingScreen> {
             else
               profileCard(p),
         ],
+        if (Platform.isAndroid ||
+            Platform.isWindows ||
+            Platform.isLinux ||
+            Platform.isMacOS) ...[
+          const SizedBox(height: ExpressiveSpacing.large),
+          ExpressiveGroup(children: [_geoBasesTile(context)]),
+        ],
       ],
     );
   }

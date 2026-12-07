@@ -9,6 +9,79 @@ class AppLocalizationsZh extends AppLocalizations {
   AppLocalizationsZh([String locale = 'zh']) : super(locale);
 
   @override
+  String get geoBasesTitle => '地理数据库';
+
+  @override
+  String get geoImport => '导入文件';
+
+  @override
+  String get geoSourceAddress => '来源网址';
+
+  @override
+  String get geoSaveUrl => '保存网址';
+
+  @override
+  String get geoUpdating => '正在下载…';
+
+  @override
+  String get geoUpdateNow => '立即更新';
+
+  @override
+  String get geoReset => '恢复内置数据库';
+
+  @override
+  String get geoAutoUpdate => '自动更新';
+
+  @override
+  String get geoIntervalOff => '关闭';
+
+  @override
+  String geoIntervalHours(int count) {
+    return '$count 小时';
+  }
+
+  @override
+  String geoIntervalDays(int count) {
+    return '$count 天';
+  }
+
+  @override
+  String get geoSourceBundled => '内置';
+
+  @override
+  String get geoSourceFile => '导入的文件';
+
+  @override
+  String geoSourceUrl(String host) {
+    return '网址 · $host';
+  }
+
+  @override
+  String geoLastUpdated(String date) {
+    return '更新于 $date';
+  }
+
+  @override
+  String get geoInvalidUrl => '请输入有效的 HTTPS 网址。';
+
+  @override
+  String get geoTooLarge => '文件超过 128 MiB。';
+
+  @override
+  String get geoInvalidFile => '文件已损坏或地理数据库类型不符。';
+
+  @override
+  String get geoOperationFailed => '无法完成地理数据库操作。';
+
+  @override
+  String get geoReconnect => '重新连接后生效。';
+
+  @override
+  String geoMissingCodes(int count, String codes) {
+    return '路由使用的 $count 个地理代码不在数据库中。例如：$codes。';
+  }
+
+  @override
   String get appTitle => 'keqdroid';
 
   @override
@@ -206,7 +279,7 @@ class AppLocalizationsZh extends AppLocalizations {
   String get routingCheatSheetTitle => '怎么写规则';
 
   @override
-  String get routingCheatSheetBody => '路由读作“对象 → 内容 → 去向”。在“自定义网站”中，每一行写一个域名、IP、地理标签或列表链接，去向由路由本身选择：直连、代理或阻止。\n\n## 域名\nvk.com — 这个域名本身及其所有子域名\nru — 所有以 .ru 结尾的域名（只写这个词，不带点）\n.example.com 和 *.example.com — 与 example.com 相同\nfull:example.com — 只匹配这一个主机，不含子域名\nregexp:… — 正则表达式，确实需要复杂匹配时再用\n\n## IP 地址\n1.2.3.4 — 单个地址\n10.0.0.0/8 — 一整段地址（CIDR）\n\n## GeoIP：按国家\ngeoip:ru — 所有俄罗斯 IP。把 ru 换成任意国家代码：us、de、cn、ua、kz……\n另有现成的集合：geoip:private（局域网）、geoip:telegram、geoip:google。\n要按国家分流？就用它，geoip 认得所有国家。\n\n## GeoSite：现成的列表\ngeosite:google、geosite:netflix、geosite:telegram、geosite:category-ads-all……\n这些不是国家，而是别人已经整理好的服务分类。\n这里几乎没有国家（只有 geolocation-cn 和 geolocation-!cn），所以按国家还是要用 geoip。\n\n## 在电脑上\n地理规则和手机上一样生效。只需让 geoip.dat 和 geosite.dat 与 keqdroid.exe 放在同一目录，正式版里已经放好了。如果地理规则似乎没有生效，请先检查这两个文件。\n\n## 顺序\n与屏幕一致，从上到下：阻止、指定应用、所有应用。所有应用中，新建的直连路由排在代理路由之上。顺序可以调整：长按路由并上下拖动。您的服务器始终最先直连，否则会形成回环。不匹配任何路由的流量按“其他所有”这一行处理。';
+  String get routingCheatSheetBody => '路由读作“对象 → 内容 → 去向”。在“自定义网站”中，每一行写一个域名、IP、地理标签或列表链接，去向由路由本身选择：直连、代理或阻止。\n\n## 域名\nvk.com — 这个域名本身及其所有子域名\nru — 所有以 .ru 结尾的域名（只写这个词，不带点）\n.example.com 和 *.example.com — 与 example.com 相同\nfull:example.com — 只匹配这一个主机，不含子域名\nregexp:… — 正则表达式，确实需要复杂匹配时再用\n\n## IP 地址\n1.2.3.4 — 单个地址\n10.0.0.0/8 — 一整段地址（CIDR）\n\n## GeoIP：按国家\ngeoip:ru — 所有俄罗斯 IP。把 ru 换成任意国家代码：us、de、cn、ua、kz……\n另有现成的集合：geoip:private（局域网）、geoip:telegram、geoip:google。\n要按国家分流？就用它，geoip 认得所有国家。\n\n## GeoSite：现成的列表\ngeosite:google、geosite:netflix、geosite:telegram、geosite:category-ads-all……\n这些不是国家，而是别人已经整理好的服务分类。\n这里几乎没有国家（只有 geolocation-cn 和 geolocation-!cn），所以按国家还是要用 geoip。\n\n## 地理数据库\n应用已内置 geoip.dat 和 geosite.dat。打开“路由 → 地理数据库”即可查看、导入或更新。\n\n## 顺序\n与屏幕一致，从上到下：阻止、指定应用、所有应用。所有应用中，新建的直连路由排在代理路由之上。顺序可以调整：长按路由并上下拖动。您的服务器始终最先直连，否则会形成回环。不匹配任何路由的流量按“其他所有”这一行处理。';
 
   @override
   String settingsRoutingItemCount(int count) {

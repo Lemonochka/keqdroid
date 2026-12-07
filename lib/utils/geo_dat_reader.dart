@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:io';
 import 'dart:math' as math;
 import 'dart:typed_data';
@@ -11,6 +12,100 @@ class GeoDatReader {
   static const _headerWindow = 96;
   static const _entryTag = 0x0a;
   static const _maxCodeLength = 64;
+
+  static Future<void> validate(File file, GeoDatKind kind) => OffUiIsolate.run(
+    _validateSync,
+    (path: file.path, kind: kind),
+    debugName: 'validateGeoDat',
+  );
+
+  static void _validateSync(({String path, GeoDatKind kind}) input) {
+    final file = File(input.path).openSync();
+    try {
+      final length = file.lengthSync();
+      var hasEntries = false;
+      while (file.positionSync() < length) {
+        if (file.readByteSync() != _entryTag) _invalid();
+        final size = _strictVarint(file.readByteSync);
+        if (size <= 0 || size > length - file.positionSync()) _invalid();
+        final bytes = file.readSync(size);
+        if (bytes.length != size) _invalid();
+        var hasCode = false;
+        for (final field in _fields(bytes, strict: true)) {
+          if (field.number == 1) {
+            hasCode = _text(field).isNotEmpty;
+          } else if (field.number == 2) {
+            final item = field.bytes ?? _invalid();
+            if (input.kind == GeoDatKind.geoip) {
+              _validateCidr(item);
+            } else {
+              _validateDomain(item);
+            }
+            hasEntries = true;
+          }
+        }
+        if (!hasCode) _invalid();
+      }
+      if (!hasEntries) _invalid();
+    } finally {
+      file.closeSync();
+    }
+  }
+
+  static void _validateCidr(Uint8List bytes) {
+    var ipLength = 0;
+    var prefix = 0;
+    for (final field in _fields(bytes, strict: true)) {
+      if (field.number == 1) ipLength = (field.bytes ?? _invalid()).length;
+      if (field.number == 2) prefix = field.varint ?? _invalid();
+    }
+    if ((ipLength != 4 && ipLength != 16) ||
+        prefix < 0 ||
+        prefix > ipLength * 8) {
+      _invalid();
+    }
+  }
+
+  static void _validateDomain(Uint8List bytes) {
+    var value = '';
+    for (final field in _fields(bytes, strict: true)) {
+      switch (field.number) {
+        case 1:
+          final type = field.varint ?? _invalid();
+          if (type < 0 || type >= GeoDomainType.values.length) _invalid();
+        case 2:
+          value = _text(field);
+        case 3:
+          for (final attribute in _fields(
+            field.bytes ?? _invalid(),
+            strict: true,
+          )) {
+            if (attribute.number == 1) _text(attribute);
+            if ((attribute.number == 2 || attribute.number == 3) &&
+                attribute.varint == null) {
+              _invalid();
+            }
+          }
+      }
+    }
+    if (value.isEmpty) _invalid();
+  }
+
+  static String _text(_ProtoField field) =>
+      utf8.decode(field.bytes ?? _invalid());
+
+  static Never _invalid() => throw const FormatException('Invalid geo .dat');
+
+  static int _strictVarint(int Function() nextByte) {
+    var value = 0;
+    for (var shift = 0; shift <= 63; shift += 7) {
+      final byte = nextByte();
+      if (byte < 0 || (shift == 63 && byte > 1)) _invalid();
+      value |= (byte & 0x7f) << shift;
+      if (byte & 0x80 == 0) return value;
+    }
+    _invalid();
+  }
 
   static Future<List<GeoDatRecord>> records(File file) async {
     try {
@@ -175,32 +270,52 @@ class GeoDatReader {
     }
   }
 
-  static Iterable<_ProtoField> _fields(Uint8List bytes) sync* {
+  static Iterable<_ProtoField> _fields(
+    Uint8List bytes, {
+    bool strict = false,
+  }) sync* {
     var pos = 0;
+    int? read() {
+      if (strict) {
+        return _strictVarint(() => pos < bytes.length ? bytes[pos++] : -1);
+      }
+      final field = readVarint(bytes, pos);
+      if (field == null) return null;
+      pos += field.size;
+      return field.value;
+    }
+
     while (pos < bytes.length) {
-      final key = readVarint(bytes, pos);
+      final key = read();
       if (key == null) return;
-      pos += key.size;
-      final number = key.value >> 3;
-      final wire = key.value & 0x7;
+      final number = key >> 3;
+      if (strict && (number <= 0 || number > 0x1fffffff)) _invalid();
+      final wire = key & 0x7;
       switch (wire) {
         case 0:
-          final v = readVarint(bytes, pos);
+          final v = read();
           if (v == null) return;
-          pos += v.size;
-          yield _ProtoField(number: number, varint: v.value);
+          yield _ProtoField(number: number, varint: v);
         case 2:
-          final len = readVarint(bytes, pos);
+          final len = read();
           if (len == null) return;
-          pos += len.size;
-          if (len.value < 0 || len.value > bytes.length - pos) return;
-          final end = pos + len.value;
+          if (len < 0 || len > bytes.length - pos) {
+            if (strict) _invalid();
+            return;
+          }
+          final end = pos + len;
           yield _ProtoField(
             number: number,
             bytes: Uint8List.sublistView(bytes, pos, end),
           );
           pos = end;
+        case 1 || 5:
+          if (!strict) return;
+          pos += wire == 1 ? 8 : 4;
+          if (pos > bytes.length) _invalid();
+          yield _ProtoField(number: number);
         default:
+          if (strict) _invalid();
           return;
       }
     }
@@ -231,6 +346,13 @@ class GeoDatReader {
     }
     return null;
   }
+}
+
+enum GeoDatKind {
+  geoip,
+  geosite;
+
+  String get fileName => '$name.dat';
 }
 
 class GeoDatRecord {

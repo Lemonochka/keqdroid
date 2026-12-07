@@ -3,6 +3,7 @@ package com.keqdroid.keqdroid
 import android.content.Context
 import androidx.core.content.pm.PackageInfoCompat
 import java.io.File
+import org.json.JSONObject
 
 // Распаковка повторяется при каждой смене вшитой базы. Прежняя проверка, есть ли файл, оставляла первую копию
 // навсегда, и новые коды (geoip:telegram, geosite:refilter) молча выпадали. В штампе отпечаток распакованного,
@@ -23,6 +24,9 @@ object XrayGeoAssets {
         val assetManager = context.assets
         val stampFile = File(targetDir, stampName)
         val previous = readStamp(stampFile)
+        val custom = runCatching {
+            JSONObject(File(targetDir, "geo_custom.json").readText())
+        }.getOrNull()
         val current = mutableMapOf<String, String>()
 
         for ((name, asset) in geoFiles) {
@@ -30,6 +34,11 @@ object XrayGeoAssets {
             val assetKey = "$flutterAssetsDir/$asset"
             val fingerprint = fingerprint(context, assetKey)
             current[name] = fingerprint
+
+            val source = custom?.optJSONObject(name)?.optString("source")
+            if (out.isFile && (source == "file" || source == "url")) {
+                continue
+            }
 
             if (geoUpToDate(out.lengthIfExists(), previous[name], fingerprint)) {
                 continue

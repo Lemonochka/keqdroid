@@ -9,6 +9,79 @@ class AppLocalizationsEn extends AppLocalizations {
   AppLocalizationsEn([String locale = 'en']) : super(locale);
 
   @override
+  String get geoBasesTitle => 'Geo databases';
+
+  @override
+  String get geoImport => 'Import file';
+
+  @override
+  String get geoSourceAddress => 'Source URL';
+
+  @override
+  String get geoSaveUrl => 'Save URL';
+
+  @override
+  String get geoUpdating => 'Downloading…';
+
+  @override
+  String get geoUpdateNow => 'Update now';
+
+  @override
+  String get geoReset => 'Restore bundled database';
+
+  @override
+  String get geoAutoUpdate => 'Auto-update';
+
+  @override
+  String get geoIntervalOff => 'Off';
+
+  @override
+  String geoIntervalHours(int count) {
+    return '$count h';
+  }
+
+  @override
+  String geoIntervalDays(int count) {
+    return '$count days';
+  }
+
+  @override
+  String get geoSourceBundled => 'Bundled';
+
+  @override
+  String get geoSourceFile => 'Imported file';
+
+  @override
+  String geoSourceUrl(String host) {
+    return 'URL · $host';
+  }
+
+  @override
+  String geoLastUpdated(String date) {
+    return 'Updated $date';
+  }
+
+  @override
+  String get geoInvalidUrl => 'Enter a valid HTTPS URL.';
+
+  @override
+  String get geoTooLarge => 'The file exceeds 128 MiB.';
+
+  @override
+  String get geoInvalidFile => 'The file is damaged or is the wrong type of geo database.';
+
+  @override
+  String get geoOperationFailed => 'Could not complete the geo database operation.';
+
+  @override
+  String get geoReconnect => 'Applies after reconnecting.';
+
+  @override
+  String geoMissingCodes(int count, String codes) {
+    return '$count geo codes used by your routes are missing. Examples: $codes.';
+  }
+
+  @override
   String get appTitle => 'keqdroid';
 
   @override
@@ -206,7 +279,7 @@ class AppLocalizationsEn extends AppLocalizations {
   String get routingCheatSheetTitle => 'How to write rules';
 
   @override
-  String get routingCheatSheetBody => 'A route reads “who → what → where”. In Custom sites each line is a domain, an IP, a geo tag or a link to a list, and where they go is the route’s own choice: direct, via VPN or blocked.\n\n## Domains\nvk.com — the domain itself and all its subdomains\nru — anything ending in .ru (a bare word, no dot)\n.example.com and *.example.com — the same as example.com\nfull:example.com — exactly this host, no subdomains\nregexp:… — a regex, if you really need to get fancy\n\n## IP addresses\n1.2.3.4 — a single address\n10.0.0.0/8 — a whole range (CIDR)\n\n## GeoIP: by country\ngeoip:ru — every Russian IP. Swap ru for any country: us, de, cn, ua, kz…\nPlus ready-made bundles: geoip:private (LAN), geoip:telegram, geoip:google.\nNeed it by country? This is the one, geoip knows them all.\n\n## GeoSite: ready-made lists\ngeosite:google, geosite:netflix, geosite:telegram, geosite:category-ads-all…\nThese aren\'t countries but service categories someone already put together for you.\nHardly any countries here (just geolocation-cn and geolocation-!cn), so by-country is really geoip\'s job.\n\n## On PC\nGeo works the same as on the phone. It just needs geoip.dat and geosite.dat sitting next to keqdroid.exe. A release build already has them there. If geo rules look ignored, check those two files first.\n\n## Order\nTop to bottom, as on the screen: blocking, specific apps, all apps. Among all apps, a new Direct route lands above Via VPN. You can change the order: press and hold a route, then drag it up or down. Your server always goes direct before anything else, or you would get a loop. Whatever matches no route follows the Everything else row.';
+  String get routingCheatSheetBody => 'A route reads “who → what → where”. In Custom sites each line is a domain, an IP, a geo tag or a link to a list, and where they go is the route’s own choice: direct, via VPN or blocked.\n\n## Domains\nvk.com — the domain itself and all its subdomains\nru — anything ending in .ru (a bare word, no dot)\n.example.com and *.example.com — the same as example.com\nfull:example.com — exactly this host, no subdomains\nregexp:… — a regex, if you really need to get fancy\n\n## IP addresses\n1.2.3.4 — a single address\n10.0.0.0/8 — a whole range (CIDR)\n\n## GeoIP: by country\ngeoip:ru — every Russian IP. Swap ru for any country: us, de, cn, ua, kz…\nPlus ready-made bundles: geoip:private (LAN), geoip:telegram, geoip:google.\nNeed it by country? This is the one, geoip knows them all.\n\n## GeoSite: ready-made lists\ngeosite:google, geosite:netflix, geosite:telegram, geosite:category-ads-all…\nThese aren\'t countries but service categories someone already put together for you.\nHardly any countries here (just geolocation-cn and geolocation-!cn), so by-country is really geoip\'s job.\n\n## Geo databases\nThe app includes geoip.dat and geosite.dat. Open Routing → Geo databases to check, import or update them.\n\n## Order\nTop to bottom, as on the screen: blocking, specific apps, all apps. Among all apps, a new Direct route lands above Via VPN. You can change the order: press and hold a route, then drag it up or down. Your server always goes direct before anything else, or you would get a loop. Whatever matches no route follows the Everything else row.';
 
   @override
   String settingsRoutingItemCount(int count) {

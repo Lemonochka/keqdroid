@@ -9,6 +9,87 @@ class AppLocalizationsRu extends AppLocalizations {
   AppLocalizationsRu([String locale = 'ru']) : super(locale);
 
   @override
+  String get geoBasesTitle => 'Геобазы';
+
+  @override
+  String get geoImport => 'Импортировать файл';
+
+  @override
+  String get geoSourceAddress => 'URL источника';
+
+  @override
+  String get geoSaveUrl => 'Сохранить URL';
+
+  @override
+  String get geoUpdating => 'Загрузка…';
+
+  @override
+  String get geoUpdateNow => 'Обновить сейчас';
+
+  @override
+  String get geoReset => 'Вернуть встроенную';
+
+  @override
+  String get geoAutoUpdate => 'Автообновление';
+
+  @override
+  String get geoIntervalOff => 'Выкл';
+
+  @override
+  String geoIntervalHours(int count) {
+    return '$count ч';
+  }
+
+  @override
+  String geoIntervalDays(int count) {
+    String _temp0 = intl.Intl.pluralLogic(
+      count,
+      locale: localeName,
+      other: '$count дня',
+      many: '$count дней',
+      few: '$count дня',
+      one: '$count день',
+    );
+    return '$_temp0';
+  }
+
+  @override
+  String get geoSourceBundled => 'Встроенная';
+
+  @override
+  String get geoSourceFile => 'Из файла';
+
+  @override
+  String geoSourceUrl(String host) {
+    return 'URL · $host';
+  }
+
+  @override
+  String geoLastUpdated(String date) {
+    return 'Обновлено $date';
+  }
+
+  @override
+  String get geoInvalidUrl => 'Введите корректный URL с HTTPS.';
+
+  @override
+  String get geoTooLarge => 'Размер файла превышает 128 МиБ.';
+
+  @override
+  String get geoInvalidFile => 'Файл повреждён или содержит базу другого типа.';
+
+  @override
+  String get geoOperationFailed => 'Не удалось выполнить операцию с геобазой.';
+
+  @override
+  String get geoReconnect => 'Применится после переподключения.';
+
+  @override
+  String geoMissingCodes(int count, String codes) {
+    return 'В базах отсутствуют геокоды из ваших маршрутов ($count). Например, $codes.';
+  }
+
+  @override
   String get appTitle => 'keqdroid';
 
   @override
@@ -206,7 +287,7 @@ class AppLocalizationsRu extends AppLocalizations {
   String get routingCheatSheetTitle => 'Как писать правила';
 
   @override
-  String get routingCheatSheetBody => 'Маршрут читается как «кто → что → куда». В «Своих сайтах» каждая строка — домен, IP, гео-метка или ссылка на список, а куда они пойдут, выбирает сам маршрут: напрямую, через VPN или в блок.\n\n## Домены\nvk.com — сам домен и все его поддомены\nru — всё, что оканчивается на .ru (просто слово без точки)\n.example.com и *.example.com — то же, что example.com\nfull:example.com — ровно этот адрес, без поддоменов\nregexp:… — если совсем надо, можно регуляркой\n\n## IP-адреса\n1.2.3.4 — один адрес\n10.0.0.0/8 — целый диапазон (CIDR)\n\n## GeoIP: по стране\ngeoip:ru — все российские IP. Вместо ru любая страна: us, de, cn, ua, kz…\nПлюс готовые пачки: geoip:private (локалка), geoip:telegram, geoip:google.\nНужно «по стране»? Это сюда, geoip знает все.\n\n## GeoSite: готовые списки\ngeosite:google, geosite:netflix, geosite:telegram, geosite:category-ads-all…\nЭто не страны, а категории сервисов, которые уже собрали за вас.\nСтран тут почти нет (только geolocation-cn и geolocation-!cn), так что «по стране» всё-таки geoip.\n\n## На ПК\nГео работает так же, как на телефоне. Нужно лишь, чтобы рядом с keqdroid.exe лежали geoip.dat и geosite.dat. В релизе они уже там. Если гео-правила будто не работают, первым делом проверьте эти два файла.\n\n## Порядок\nКак на экране, сверху вниз: блокировка, отдельные приложения, все приложения. У всех приложений новый маршрут «Напрямую» встаёт выше «Через VPN». Порядок можно менять: зажмите маршрут и перетащите его выше или ниже. Ваш сервер всегда идёт напрямую раньше всего, иначе будет петля. Всё, что не подошло ни под один маршрут, идёт по строке «Всё остальное».';
+  String get routingCheatSheetBody => 'Маршрут читается как «кто → что → куда». В «Своих сайтах» каждая строка — домен, IP, гео-метка или ссылка на список, а куда они пойдут, выбирает сам маршрут: напрямую, через VPN или в блок.\n\n## Домены\nvk.com — сам домен и все его поддомены\nru — всё, что оканчивается на .ru (просто слово без точки)\n.example.com и *.example.com — то же, что example.com\nfull:example.com — ровно этот адрес, без поддоменов\nregexp:… — если совсем надо, можно регуляркой\n\n## IP-адреса\n1.2.3.4 — один адрес\n10.0.0.0/8 — целый диапазон (CIDR)\n\n## GeoIP: по стране\ngeoip:ru — все российские IP. Вместо ru любая страна: us, de, cn, ua, kz…\nПлюс готовые пачки: geoip:private (локалка), geoip:telegram, geoip:google.\nНужно «по стране»? Это сюда, geoip знает все.\n\n## GeoSite: готовые списки\ngeosite:google, geosite:netflix, geosite:telegram, geosite:category-ads-all…\nЭто не страны, а категории сервисов, которые уже собрали за вас.\nСтран тут почти нет (только geolocation-cn и geolocation-!cn), так что «по стране» всё-таки geoip.\n\n## Геобазы\nВ приложение уже входят geoip.dat и geosite.dat. Чтобы проверить, импортировать или обновить их, откройте «Маршрутизация → Геобазы».\n\n## Порядок\nКак на экране, сверху вниз: блокировка, отдельные приложения, все приложения. У всех приложений новый маршрут «Напрямую» встаёт выше «Через VPN». Порядок можно менять: зажмите маршрут и перетащите его выше или ниже. Ваш сервер всегда идёт напрямую раньше всего, иначе будет петля. Всё, что не подошло ни под один маршрут, идёт по строке «Всё остальное».';
 
   @override
   String settingsRoutingItemCount(int count) {
