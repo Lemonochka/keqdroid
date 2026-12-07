@@ -120,6 +120,8 @@ The tray icon menu shows the selected server and lets you connect or disconnect,
 
 On Linux, hotkeys work system-wide and from the tray on X11 and on Wayland desktops that support the Global Shortcuts portal (KDE, GNOME, Hyprland; on Wayland the system confirms each shortcut in its own dialog). Under XWayland or in Wayland sessions without that portal, they work only while the app window has focus.
 
+System colors and light/dark mode update live on Android, Windows, macOS and Linux until you pin a mode in “Appearance”. On Linux, colors are read from standard GTK CSS files (`gtk-4.0/gtk.css` or `gtk-3.0/gtk.css`, including `@import` and `@media (prefers-color-scheme)`), falling back to the `org.freedesktop.appearance` XDG portal when no CSS file is present. Turning off “Use system accent colors” stops all file and platform watchers.
+
 ## macOS
 
 macOS 13 or newer. Download the DMG for your processor: `arm64` for Apple Silicon or `x86_64` for Intel. Open the disk image and drag keqdroid into Applications.

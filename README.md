@@ -53,7 +53,7 @@ Each release includes `SHA256SUMS` with the hash of every file and `SHA256SUMS.s
 
 **Application**
 
-- Light and dark themes, color presets and Material You on Android
+- Light and dark themes, color presets, and live system colors (Material You on Android, GTK CSS and XDG portal on Linux, system accent on Windows and macOS)
 - Interface scale from 70% to 140%; adaptive layout for tablets and landscape
 - Encrypted backups of settings, servers and subscriptions, and transfer to another device by QR code
 - Local proxy sharing over LAN
