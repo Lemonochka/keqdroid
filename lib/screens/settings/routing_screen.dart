@@ -72,6 +72,16 @@ List<AppInfo> _installedForLabels(WidgetRef ref, List<TrafficRoute> routes) {
   return ref.watch(installedAppsProvider(true)).value ?? const [];
 }
 
+@visibleForTesting
+String? routeAppIconPath(String entry) {
+  if (!isProcessPathEntry(entry)) return null;
+  final match = RegExp(
+    r'^(.+?\.app)/Contents/',
+    caseSensitive: false,
+  ).firstMatch(entry);
+  return match != null ? match.group(1)! : entry;
+}
+
 Widget _appsBadge(
   List<String> apps,
   AppIconCache cache, [
@@ -79,7 +89,7 @@ Widget _appsBadge(
 ]) => AppIconView(
   iconBase64: _installedApp(apps.first, installed)?.iconBase64,
   appName: _appLabel(apps.first, installed),
-  iconPath: isProcessPathEntry(apps.first) ? apps.first : null,
+  iconPath: routeAppIconPath(apps.first),
   cache: cache,
 );
 

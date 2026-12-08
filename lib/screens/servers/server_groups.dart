@@ -603,245 +603,270 @@ class _ServerGroupHeader extends ConsumerWidget {
           child: SizedBox(
             height: _subCardRowHeight,
             child: Center(
-              child: Padding(
-                padding: const EdgeInsets.fromLTRB(16, 0, 14, 0),
-                child: Row(
-                  crossAxisAlignment: CrossAxisAlignment.center,
-                  children: [
-                    Expanded(
-                      child: MergeSemantics(
-                        child: GestureDetector(
-                          behavior: HitTestBehavior.opaque,
-                          onTap: toggleFold,
-                          onLongPress: () {
-                            HapticFeedback.mediumImpact();
-                            _serverGroupSortMenu(
-                              ref,
-                              context,
-                              collapseKey,
-                              sortMode,
-                            );
-                          },
-                          child: Row(
-                            crossAxisAlignment: CrossAxisAlignment.center,
-                            children: [
-                              TvTappable(
-                                onTap: toggleFold,
-                                radius: BorderRadius.circular(
-                                  _subCardHeaderIconSize / 2,
-                                ),
-                                child: SizedBox(
-                                  width: _subCardHeaderIconSize,
-                                  height: _subCardHeaderIconSize,
-                                  child: Center(
-                                    child: AnimatedRotation(
-                                      turns: collapsed ? -0.25 : 0,
-                                      duration: ExpressiveMotion.durationFast,
-                                      curve: ExpressiveMotion.emphasized,
-                                      child: Builder(
-                                        builder: (context) => Icon(
-                                          Icons.expand_more_rounded,
-                                          size: ExpressiveIconSize.medium,
-                                          color:
-                                              TvFocusHighlight.containerOf(
-                                                    context,
-                                                  ) !=
-                                                  null
-                                              ? Theme.of(
-                                                  context,
-                                                ).colorScheme.onSurface
-                                              : textLightColor,
+              child: LayoutBuilder(
+                builder: (context, box) {
+                  final compact = box.maxWidth < 300;
+                  return Padding(
+                    padding: compact
+                        ? const EdgeInsets.fromLTRB(8, 0, 8, 0)
+                        : const EdgeInsets.fromLTRB(16, 0, 14, 0),
+                    child: Row(
+                      crossAxisAlignment: CrossAxisAlignment.center,
+                      children: [
+                        Expanded(
+                          child: MergeSemantics(
+                            child: GestureDetector(
+                              behavior: HitTestBehavior.opaque,
+                              onTap: toggleFold,
+                              onLongPress: () {
+                                HapticFeedback.mediumImpact();
+                                _serverGroupSortMenu(
+                                  ref,
+                                  context,
+                                  collapseKey,
+                                  sortMode,
+                                );
+                              },
+                              child: Row(
+                                crossAxisAlignment: CrossAxisAlignment.center,
+                                children: [
+                                  TvTappable(
+                                    onTap: toggleFold,
+                                    radius: BorderRadius.circular(
+                                      _subCardHeaderIconSize / 2,
+                                    ),
+                                    child: SizedBox(
+                                      width: _subCardHeaderIconSize,
+                                      height: _subCardHeaderIconSize,
+                                      child: Center(
+                                        child: AnimatedRotation(
+                                          turns: collapsed ? -0.25 : 0,
+                                          duration:
+                                              ExpressiveMotion.durationFast,
+                                          curve: ExpressiveMotion.emphasized,
+                                          child: Builder(
+                                            builder: (context) => Icon(
+                                              Icons.expand_more_rounded,
+                                              size: ExpressiveIconSize.medium,
+                                              color:
+                                                  TvFocusHighlight.containerOf(
+                                                        context,
+                                                      ) !=
+                                                      null
+                                                  ? Theme.of(
+                                                      context,
+                                                    ).colorScheme.onSurface
+                                                  : textLightColor,
+                                            ),
+                                          ),
                                         ),
                                       ),
                                     ),
                                   ),
+                                  SizedBox(
+                                    width: compact
+                                        ? ExpressiveSpacing.extraSmall
+                                        : ExpressiveSpacing.small,
+                                  ),
+                                  Expanded(
+                                    child: Text(
+                                      title,
+                                      style: Theme.of(context)
+                                          .textTheme
+                                          .titleSmall
+                                          ?.copyWith(color: textLightColor),
+                                      textDirection: contentDirection(
+                                        title,
+                                        fallback: Directionality.of(context),
+                                      ),
+                                      textAlign: uiStartAlign(context),
+                                      maxLines: 2,
+                                      overflow: TextOverflow.ellipsis,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ),
+                        ),
+
+                        Padding(
+                          padding: EdgeInsetsDirectional.only(
+                            start: compact
+                                ? ExpressiveSpacing.extraSmall
+                                : ExpressiveSpacing.small,
+                          ),
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              if (!compact &&
+                                  sub != null &&
+                                  sub.autoUpdate) ...[
+                                TvFocusHighlight(
+                                  radius: BorderRadius.circular(
+                                    ExpressiveShape.full,
+                                  ),
+                                  child: Builder(
+                                    builder: (context) {
+                                      final focusFill =
+                                          TvFocusHighlight.containerOf(context);
+                                      return Material(
+                                        color:
+                                            focusFill ??
+                                            accentColor.withValues(alpha: 0.18),
+                                        shape: ExpressiveShape.border(
+                                          ExpressiveShape.full,
+                                        ),
+                                        child: InkWell(
+                                          onTap: () => showUpdateIntervalSheet(
+                                            context,
+                                            ref,
+                                            sub,
+                                          ),
+                                          customBorder: ExpressiveShape.border(
+                                            ExpressiveShape.full,
+                                          ),
+                                          child: Padding(
+                                            padding: const EdgeInsets.symmetric(
+                                              horizontal:
+                                                  ExpressiveSpacing.small,
+                                              vertical:
+                                                  ExpressiveSpacing.extraSmall,
+                                            ),
+                                            child: Text(
+                                              context.l10n
+                                                  .subscriptionsIntervalShort(
+                                                    sub.updateIntervalHours,
+                                                  ),
+                                              style: Theme.of(context)
+                                                  .textTheme
+                                                  .labelSmall
+                                                  ?.copyWith(
+                                                    color: focusFill != null
+                                                        ? Theme.of(
+                                                            context,
+                                                          ).colorScheme.onSurface
+                                                        : accentColor,
+                                                  ),
+                                            ),
+                                          ),
+                                        ),
+                                      );
+                                    },
+                                  ),
+                                ),
+                                const SizedBox(
+                                  width: _subCardHeaderIntervalGap,
+                                ),
+                              ],
+                              _subCardHeaderIconButton(
+                                context,
+                                tooltip: AppLocalizations.of(
+                                  context,
+                                )!.serversSortTitle,
+                                onPressed: () => _serverGroupSortMenu(
+                                  ref,
+                                  context,
+                                  collapseKey,
+                                  sortMode,
+                                ),
+                                color: sortMode == ServerSortMode.defaultOrder
+                                    ? textLightColor
+                                    : accentColor,
+                                icon: SeasonalIcon(
+                                  sortMode == ServerSortMode.defaultOrder
+                                      ? Icons.sort_rounded
+                                      : sortMode.icon,
+                                  size: ExpressiveIconSize.medium,
                                 ),
                               ),
-                              const SizedBox(width: ExpressiveSpacing.small),
-                              Expanded(
-                                child: Text(
-                                  title,
-                                  style: Theme.of(context).textTheme.titleSmall
-                                      ?.copyWith(color: textLightColor),
-                                  textDirection: contentDirection(
-                                    title,
-                                    fallback: Directionality.of(context),
-                                  ),
-                                  textAlign: uiStartAlign(context),
-                                  maxLines: 2,
-                                  overflow: TextOverflow.ellipsis,
+                              SizedBox(
+                                width: compact ? 2 : _subCardHeaderActionGap,
+                              ),
+                              if (onRefresh != null) ...[
+                                _subCardHeaderIconButton(
+                                  context,
+                                  tooltip: AppLocalizations.of(
+                                    context,
+                                  )!.serversRefreshSubscription,
+                                  color: hasRefreshError
+                                      ? AppTheme.red(context)
+                                      : textLightColor,
+                                  onPressed: isRefreshing
+                                      ? null
+                                      : () async {
+                                          try {
+                                            await onRefresh!.call();
+                                          } catch (e) {
+                                            if (!context.mounted) return;
+                                            AppSnack.of(context).showSnackBar(
+                                              SnackBar(
+                                                content: Text(
+                                                  _shortError(e, context),
+                                                ),
+                                                backgroundColor: AppTheme.red(
+                                                  context,
+                                                ),
+                                              ),
+                                            );
+                                          }
+                                        },
+                                  icon: isRefreshing
+                                      ? ShapeLoadingIndicator(
+                                          size: ExpressiveIconSize.medium,
+                                          color: accentColor,
+                                        )
+                                      : const SeasonalIcon(
+                                          Icons.refresh_rounded,
+                                          size: ExpressiveIconSize.medium,
+                                        ),
                                 ),
+                                SizedBox(
+                                  width: compact ? 2 : _subCardHeaderActionGap,
+                                ),
+                              ],
+                              _subCardHeaderIconButton(
+                                context,
+                                tooltip: AppLocalizations.of(
+                                  context,
+                                )!.serversPingAll,
+                                color: textLightColor,
+                                onPressed: isPingingAll
+                                    ? null
+                                    : () async {
+                                        try {
+                                          await onPingAll();
+                                        } catch (e) {
+                                          if (!context.mounted) return;
+                                          AppSnack.of(context).showSnackBar(
+                                            SnackBar(
+                                              content: Text(
+                                                _shortError(e, context),
+                                              ),
+                                              backgroundColor: AppTheme.red(
+                                                context,
+                                              ),
+                                            ),
+                                          );
+                                        }
+                                      },
+                                icon: isPingingAll
+                                    ? ShapeLoadingIndicator(
+                                        size: ExpressiveIconSize.medium,
+                                        color: accentColor,
+                                      )
+                                    : const SeasonalIcon(
+                                        Icons.network_ping_rounded,
+                                        size: ExpressiveIconSize.medium,
+                                      ),
                               ),
                             ],
                           ),
                         ),
-                      ),
+                      ],
                     ),
-
-                    Padding(
-                      padding: const EdgeInsetsDirectional.only(
-                        start: ExpressiveSpacing.small,
-                      ),
-                      child: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          if (sub != null && sub.autoUpdate) ...[
-                            TvFocusHighlight(
-                              radius: BorderRadius.circular(
-                                ExpressiveShape.full,
-                              ),
-                              child: Builder(
-                                builder: (context) {
-                                  final focusFill =
-                                      TvFocusHighlight.containerOf(context);
-                                  return Material(
-                                    color:
-                                        focusFill ??
-                                        accentColor.withValues(alpha: 0.18),
-                                    shape: ExpressiveShape.border(
-                                      ExpressiveShape.full,
-                                    ),
-                                    child: InkWell(
-                                      onTap: () => showUpdateIntervalSheet(
-                                        context,
-                                        ref,
-                                        sub,
-                                      ),
-                                      customBorder: ExpressiveShape.border(
-                                        ExpressiveShape.full,
-                                      ),
-                                      child: Padding(
-                                        padding: const EdgeInsets.symmetric(
-                                          horizontal: ExpressiveSpacing.small,
-                                          vertical:
-                                              ExpressiveSpacing.extraSmall,
-                                        ),
-                                        child: Text(
-                                          context.l10n
-                                              .subscriptionsIntervalShort(
-                                                sub.updateIntervalHours,
-                                              ),
-                                          style: Theme.of(context)
-                                              .textTheme
-                                              .labelSmall
-                                              ?.copyWith(
-                                                color: focusFill != null
-                                                    ? Theme.of(
-                                                        context,
-                                                      ).colorScheme.onSurface
-                                                    : accentColor,
-                                              ),
-                                        ),
-                                      ),
-                                    ),
-                                  );
-                                },
-                              ),
-                            ),
-                            const SizedBox(width: _subCardHeaderIntervalGap),
-                          ],
-                          _subCardHeaderIconButton(
-                            context,
-                            tooltip: AppLocalizations.of(
-                              context,
-                            )!.serversSortTitle,
-                            onPressed: () => _serverGroupSortMenu(
-                              ref,
-                              context,
-                              collapseKey,
-                              sortMode,
-                            ),
-                            color: sortMode == ServerSortMode.defaultOrder
-                                ? textLightColor
-                                : accentColor,
-                            icon: SeasonalIcon(
-                              sortMode == ServerSortMode.defaultOrder
-                                  ? Icons.sort_rounded
-                                  : sortMode.icon,
-                              size: ExpressiveIconSize.medium,
-                            ),
-                          ),
-                          const SizedBox(width: _subCardHeaderActionGap),
-                          if (onRefresh != null) ...[
-                            _subCardHeaderIconButton(
-                              context,
-                              tooltip: AppLocalizations.of(
-                                context,
-                              )!.serversRefreshSubscription,
-                              color: hasRefreshError
-                                  ? AppTheme.red(context)
-                                  : textLightColor,
-                              onPressed: isRefreshing
-                                  ? null
-                                  : () async {
-                                      try {
-                                        await onRefresh!.call();
-                                      } catch (e) {
-                                        if (!context.mounted) return;
-                                        AppSnack.of(context).showSnackBar(
-                                          SnackBar(
-                                            content: Text(
-                                              _shortError(e, context),
-                                            ),
-                                            backgroundColor: AppTheme.red(
-                                              context,
-                                            ),
-                                          ),
-                                        );
-                                      }
-                                    },
-                              icon: isRefreshing
-                                  ? ShapeLoadingIndicator(
-                                      size: ExpressiveIconSize.medium,
-                                      color: accentColor,
-                                    )
-                                  : const SeasonalIcon(
-                                      Icons.refresh_rounded,
-                                      size: ExpressiveIconSize.medium,
-                                    ),
-                            ),
-                            const SizedBox(width: _subCardHeaderActionGap),
-                          ],
-                          _subCardHeaderIconButton(
-                            context,
-                            tooltip: AppLocalizations.of(
-                              context,
-                            )!.serversPingAll,
-                            color: textLightColor,
-                            onPressed: isPingingAll
-                                ? null
-                                : () async {
-                                    try {
-                                      await onPingAll();
-                                    } catch (e) {
-                                      if (!context.mounted) return;
-                                      AppSnack.of(context).showSnackBar(
-                                        SnackBar(
-                                          content: Text(
-                                            _shortError(e, context),
-                                          ),
-                                          backgroundColor: AppTheme.red(
-                                            context,
-                                          ),
-                                        ),
-                                      );
-                                    }
-                                  },
-                            icon: isPingingAll
-                                ? ShapeLoadingIndicator(
-                                    size: ExpressiveIconSize.medium,
-                                    color: accentColor,
-                                  )
-                                : const SeasonalIcon(
-                                    Icons.network_ping_rounded,
-                                    size: ExpressiveIconSize.medium,
-                                  ),
-                          ),
-                        ],
-                      ),
-                    ),
-                  ],
-                ),
+                  );
+                },
               ),
             ),
           ),

@@ -1,7 +1,7 @@
 import 'dart:async';
 import 'dart:io';
 
-import 'package:flutter/foundation.dart' show mapEquals;
+import 'package:flutter/foundation.dart' show defaultTargetPlatform, mapEquals;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -619,16 +619,30 @@ class _DesktopHomeScreenState extends ConsumerState<DesktopHomeScreen>
       unawaited(LinuxBackgroundService.instance.quit());
       return true;
     }
-    final mod =
-        HardwareKeyboard.instance.isControlPressed ||
-        HardwareKeyboard.instance.isMetaPressed;
-    if (!mod || event.physicalKey != PhysicalKeyboardKey.keyV) return false;
+    final hk = HardwareKeyboard.instance;
+    final primaryMod = defaultTargetPlatform == TargetPlatform.macOS
+        ? hk.isMetaPressed && !hk.isControlPressed
+        : hk.isControlPressed && !hk.isMetaPressed;
+    if (!primaryMod ||
+        hk.isAltPressed ||
+        hk.isShiftPressed ||
+        hk.isLogicalKeyPressed(LogicalKeyboardKey.altGraph) ||
+        event.physicalKey != PhysicalKeyboardKey.keyV ||
+        HotkeyService.captureMode ||
+        HotkeyService.isBound(event.physicalKey, hk)) {
+      return false;
+    }
     // поверх вкладки что-то открыто, Ctrl+V принадлежит ему: иначе подписка добавлялась мимо открытой формы
     final route = ModalRoute.of(context);
     if (route != null && !route.isCurrent) return false;
-    if (FocusManager.instance.primaryFocus?.context?.widget is EditableText) {
-      return false;
-    }
+    // EditableText вешает FocusNode на внутренний Focus, а не на сам EditableText
+    final focusCtx = FocusManager.instance.primaryFocus?.context;
+    final editable = focusCtx == null
+        ? null
+        : focusCtx.widget is EditableText
+        ? focusCtx.widget as EditableText
+        : focusCtx.findAncestorWidgetOfExactType<EditableText>();
+    if (editable != null && !editable.readOnly) return false;
     switch (_index) {
       case 0:
         pasteLinksFromClipboard(context, ref);

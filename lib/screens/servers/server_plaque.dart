@@ -214,6 +214,7 @@ class _StatusServerPlaque extends StatelessWidget {
       _ => l10n.trayStatusDisconnected,
     };
     final direction = Directionality.of(context);
+    final compact = MediaQuery.sizeOf(context).width < 360;
     return Padding(
       padding: const EdgeInsets.symmetric(
         vertical: ExpressiveSpacing.extraSmall,
@@ -223,36 +224,42 @@ class _StatusServerPlaque extends StatelessWidget {
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            _plaqueSegment(
-              color: connected
-                  ? scheme.secondaryContainer
-                  : scheme.surfaceContainerHighest,
-              radius: const BorderRadiusDirectional.horizontal(
-                start: _plaqueOuter,
-                end: _plaqueInner,
-              ).resolve(direction),
-              padding: const EdgeInsetsDirectional.only(start: 16, end: 12),
-              // ширина под новую подпись подпружинивает, а не прыгает, и ряд за ней не дёргается
-              child: AnimatedSize(
-                duration: _plaqueSpringDuration,
-                curve: _plaqueSpring,
-                alignment: AlignmentDirectional.centerStart,
-                child: AnimatedSwitcher(
-                  duration: ExpressiveMotion.durationFast,
-                  layoutBuilder: (current, previous) => Stack(
-                    alignment: AlignmentDirectional.centerStart,
-                    children: [...previous, ?current],
-                  ),
-                  child: Text(
-                    label,
-                    key: ValueKey(label),
-                    style: textTheme
-                        .emphasized(textTheme.labelLarge)
-                        ?.copyWith(
-                          color: connected
-                              ? scheme.onSecondaryContainer
-                              : AppTheme.textLight(context),
-                        ),
+            Flexible(
+              child: _plaqueSegment(
+                color: connected
+                    ? scheme.secondaryContainer
+                    : scheme.surfaceContainerHighest,
+                radius: const BorderRadiusDirectional.horizontal(
+                  start: _plaqueOuter,
+                  end: _plaqueInner,
+                ).resolve(direction),
+                padding: compact
+                    ? const EdgeInsetsDirectional.only(start: 10, end: 8)
+                    : const EdgeInsetsDirectional.only(start: 16, end: 12),
+                // ширина под новую подпись подпружинивает, а не прыгает, и ряд за ней не дёргается
+                child: AnimatedSize(
+                  duration: _plaqueSpringDuration,
+                  curve: _plaqueSpring,
+                  alignment: AlignmentDirectional.centerStart,
+                  child: AnimatedSwitcher(
+                    duration: ExpressiveMotion.durationFast,
+                    layoutBuilder: (current, previous) => Stack(
+                      alignment: AlignmentDirectional.centerStart,
+                      children: [...previous, ?current],
+                    ),
+                    child: Text(
+                      label,
+                      key: ValueKey(label),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: textTheme
+                          .emphasized(textTheme.labelLarge)
+                          ?.copyWith(
+                            color: connected
+                                ? scheme.onSecondaryContainer
+                                : AppTheme.textLight(context),
+                          ),
+                    ),
                   ),
                 ),
               ),
@@ -330,7 +337,9 @@ class _HeaderLiquid extends ConsumerWidget {
             }),
           )
         : null;
-    final showTraffic = settings.showTrafficStats || settings.showTrafficSplit;
+    final isMihomo = ref.watch(activeVpnBackendProvider) == VpnBackend.mihomo;
+    final showTraffic =
+        settings.showTrafficStats || (settings.showTrafficSplit && isMihomo);
     // вода идёт за трафиком и при скрытом счётчике: скорость приходит всегда
     final bytesPerSec = ref.watch(
       vpnStateProvider.select((s) {

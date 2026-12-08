@@ -86,8 +86,12 @@ Future<Uint8List?> _subscriptionQrPng(GlobalKey qrKey) async {
       qrKey.currentContext?.findRenderObject() as RenderRepaintBoundary?;
   if (boundary == null) return null;
   final image = await boundary.toImage(pixelRatio: 3.0);
-  final byteData = await image.toByteData(format: ui.ImageByteFormat.png);
-  return byteData?.buffer.asUint8List();
+  try {
+    final byteData = await image.toByteData(format: ui.ImageByteFormat.png);
+    return byteData?.buffer.asUint8List();
+  } finally {
+    image.dispose();
+  }
 }
 
 String _subscriptionQrFileName(String subscriptionName) {

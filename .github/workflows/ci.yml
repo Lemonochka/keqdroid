@@ -84,5 +84,12 @@ jobs:
           flutter-version: ${{ env.FLUTTER_VERSION }}
           channel: stable
           cache: true
+      - run: flutter pub get
+      - run: flutter test
+      - name: Run kequi package tests
+        working-directory: packages/kequi
+        run: |
+          flutter pub get
+          flutter test
       # A fork PR has no release secrets; the script then uses the public dev key.
       - run: bash tool/package_macos.sh all

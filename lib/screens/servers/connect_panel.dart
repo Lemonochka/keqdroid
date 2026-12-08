@@ -37,12 +37,14 @@ class _ModernConnectPanel extends ConsumerWidget {
     final exitLookup = ref.watch(exitIpProvider);
     final exit = exitLookup.isLoading ? null : exitLookup.value;
     final halloween = ref.watch(halloweenActiveProvider);
-    final (showTraffic, showSplit, showTime) = ref.watch(
+    final isMihomo = ref.watch(activeVpnBackendProvider) == VpnBackend.mihomo;
+    final (showTraffic, rawShowSplit, showTime) = ref.watch(
       settingsNotifierProvider.select((async) {
         final s = async.value ?? const AppSettings();
         return (s.showTrafficStats, s.showTrafficSplit, s.showConnectionTime);
       }),
     );
+    final showSplit = rawShowSplit && isMihomo;
     // боком три показателя трафика встают сеткой 2 на 2: время занимает пустую четвёртую ячейку
     final timeInStats =
         WindowBreakpoints.isExpandedMobile(context) &&
@@ -146,6 +148,21 @@ class _ModernConnectPanel extends ConsumerWidget {
                             ExpressiveSpacing.large -
                             ExpressiveSpacing.medium;
                         if (beside < _minPlaqueWidth) {
+                          if (beside < 96) {
+                            return Column(
+                              mainAxisSize: MainAxisSize.min,
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                server,
+                                uptime,
+                                const SizedBox(height: ExpressiveSpacing.small),
+                                Align(
+                                  alignment: AlignmentDirectional.centerEnd,
+                                  child: buttonBox,
+                                ),
+                              ],
+                            );
+                          }
                           // плашка над кнопкой, а не между кнопкой и трафиком: капля течёт из кнопки вниз
                           return Column(
                             mainAxisSize: MainAxisSize.min,
@@ -250,11 +267,15 @@ class _UptimeLine extends ConsumerWidget {
               color: color,
             ),
             const SizedBox(width: 6),
-            Text(
-              ltrIsolate(uptime),
-              style: textTheme.labelLarge?.copyWith(
-                color: color,
-                fontFeatures: const [FontFeature.tabularFigures()],
+            Flexible(
+              child: Text(
+                ltrIsolate(uptime),
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: textTheme.labelLarge?.copyWith(
+                  color: color,
+                  fontFeatures: const [FontFeature.tabularFigures()],
+                ),
               ),
             ),
           ],

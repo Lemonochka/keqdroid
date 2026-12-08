@@ -4,6 +4,9 @@ import 'package:flutter/material.dart';
 import '../core/exceptions.dart';
 import 'package:keqdroid/l10n/app_localizations.dart';
 
+export '../ui/desktop/desktop_connection_mode.dart'
+    show DesktopModeDeps, applyDesktopConnectionMode;
+
 enum UiErrorKind { permission, network, config, auth, providerConfig, unknown }
 
 enum UiErrorCode {
@@ -44,12 +47,23 @@ class UiErrorMessage {
   String get full => '$title\n$message\nAction: $action';
 }
 
-UiErrorMessage explainError(Object error) {
+UiErrorMessage explainError(Object error, {bool? isAndroid}) {
   final raw = error.toString();
   final msg = raw.toLowerCase();
 
   // раньше текстовых веток: разбор по типу
   if (error is FileDialogUnavailableException) {
+    if (isAndroid ?? Platform.isAndroid) {
+      return const UiErrorMessage(
+        kind: UiErrorKind.config,
+        code: UiErrorCode.fileDialogUnavailable,
+        title: 'File Dialog Unavailable',
+        message: 'This device has no system file picker.',
+        action:
+            'Send a subscription or backup via "Receive from phone", or paste '
+            'a link from the clipboard.',
+      );
+    }
     return const UiErrorMessage(
       kind: UiErrorKind.config,
       code: UiErrorCode.fileDialogUnavailable,
@@ -259,8 +273,12 @@ UiErrorMessage explainError(Object error) {
   );
 }
 
-UiErrorMessage explainErrorLocalized(Object error, AppLocalizations l10n) {
-  final base = explainError(error);
+UiErrorMessage explainErrorLocalized(
+  Object error,
+  AppLocalizations l10n, {
+  bool? isAndroid,
+}) {
+  final base = explainError(error, isAndroid: isAndroid);
   // заголовок по коду, а не по виду: видов шесть на одиннадцать кодов
   final title = switch (base.code) {
     UiErrorCode.tunAdmin => l10n.errorTunAdminTitle,
@@ -336,10 +354,12 @@ UiErrorMessage explainErrorLocalized(Object error, AppLocalizations l10n) {
       l10n.errorSubInsecureHttpAction,
     ),
     UiErrorCode.network => (l10n.errorNetworkMessage, l10n.errorNetworkAction),
-    UiErrorCode.fileDialogUnavailable => (
-      l10n.errorFileDialogMessage,
-      l10n.errorFileDialogAction,
-    ),
+    UiErrorCode.fileDialogUnavailable => (isAndroid ?? Platform.isAndroid)
+        ? (
+            l10n.errorFileDialogAndroidMessage,
+            l10n.errorFileDialogAndroidAction,
+          )
+        : (l10n.errorFileDialogMessage, l10n.errorFileDialogAction),
     UiErrorCode.unknown => (base.message, l10n.errorUnknownAction),
   };
   return UiErrorMessage(

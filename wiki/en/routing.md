@@ -75,7 +75,7 @@ Separate entries with commas, spaces or new lines.
 | `full:vk.com` | only vk.com, no subdomains |
 | `regexp:…` | names matching a regular expression |
 | `geosite:google` | a ready-made list of a service's domains |
-| `1.2.3.4` | a single address |
+| `1.2.3.4`, `2001:db8::1` | a single IPv4 or IPv6 address (brackets `[…]` work too) |
 | `10.0.0.0/8` | a subnet |
 | `geoip:de` | a country's addresses |
 

@@ -590,6 +590,27 @@ class _InternalsRow extends StatelessWidget {
   }
 }
 
+bool _isCoreForcedByFormat(WidgetRef ref) {
+  final server = ref.read(serversProvider).activeServer;
+  if (server == null) return false;
+  final sub = server.subscriptionId;
+  final viaTemplate =
+      sub != null &&
+      ref.read(subscriptionTemplateProvider(sub))?.nodeFor(server) != null;
+  if (viaTemplate) return true;
+  final onXray = serverBackendChoice(
+    server,
+    preference: AppSettings.vpnCoreXray,
+    viaTemplate: false,
+  ).backend;
+  final onMihomo = serverBackendChoice(
+    server,
+    preference: AppSettings.vpnCoreMihomo,
+    viaTemplate: false,
+  ).backend;
+  return onXray == onMihomo;
+}
+
 VpnCoreSkip? _coreMismatch(WidgetRef ref) {
   final server = ref.watch(serversProvider.select((s) => s.activeServer));
   if (server == null) return null;
@@ -863,6 +884,19 @@ class _TunnelModeTile extends ConsumerWidget {
       if (selected) return;
       final settings = await ref.read(settingsNotifierProvider.future);
       if (!context.mounted) return;
+      if (PlatformBootstrap.isDesktop &&
+          (Platform.isWindows || Platform.isLinux || Platform.isMacOS)) {
+        final effectiveSettings = settings.connectionModeChosen
+            ? settings
+            : settings.copyWith(connectionMode: current.storageValue);
+        await applyDesktopConnectionMode(
+          context,
+          DesktopModeDeps.of(ref),
+          effectiveSettings,
+          mode,
+        );
+        return;
+      }
       await ref
           .read(settingsNotifierProvider.notifier)
           .save(
@@ -871,6 +905,24 @@ class _TunnelModeTile extends ConsumerWidget {
               connectionModeChosen: true,
             ),
           );
+      if (!context.mounted) return;
+      final VpnState? currentVpn = ref.read(vpnStateProvider).value;
+      final VpnState resolvedVpn =
+          currentVpn ?? await ref.read(vpnStateProvider.future);
+      if (!context.mounted) return;
+      final status = resolvedVpn.status;
+      if (!_isCoreForcedByFormat(ref) &&
+          (status == VpnStatus.connected || status == VpnStatus.connecting)) {
+        try {
+          await ref.read(vpnStateProvider.notifier).reconnectToActiveServer();
+        } catch (e) {
+          if (context.mounted) {
+            AppSnack.of(
+              context,
+            ).showSnackBar(SnackBar(content: Text(friendlyError(e, context))));
+          }
+        }
+      }
     }
 
     return ExpressiveGroupTile(
@@ -958,6 +1010,24 @@ class _SelectableCoreTile extends ConsumerWidget {
       await ref
           .read(settingsNotifierProvider.notifier)
           .save(settings.copyWith(vpnCore: value));
+      if (!context.mounted) return;
+      final VpnState? currentVpn = ref.read(vpnStateProvider).value;
+      final VpnState resolvedVpn =
+          currentVpn ?? await ref.read(vpnStateProvider.future);
+      if (!context.mounted) return;
+      final status = resolvedVpn.status;
+      if (!_isCoreForcedByFormat(ref) &&
+          (status == VpnStatus.connected || status == VpnStatus.connecting)) {
+        try {
+          await ref.read(vpnStateProvider.notifier).reconnectToActiveServer();
+        } catch (e) {
+          if (context.mounted) {
+            AppSnack.of(
+              context,
+            ).showSnackBar(SnackBar(content: Text(friendlyError(e, context))));
+          }
+        }
+      }
     }
 
     return _CoreTile(

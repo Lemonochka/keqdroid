@@ -206,7 +206,7 @@ class AppLocalizationsZh extends AppLocalizations {
   String get routingCheatSheetTitle => '怎么写规则';
 
   @override
-  String get routingCheatSheetBody => '路由读作“对象 → 内容 → 去向”。在“自定义网站”中，每一行写一个域名、IP、地理标签或列表链接，去向由路由本身选择：直连、代理或阻止。\n\n## 域名\nvk.com — 这个域名本身及其所有子域名\nru — 所有以 .ru 结尾的域名（只写这个词，不带点）\n.example.com 和 *.example.com — 与 example.com 相同\nfull:example.com — 只匹配这一个主机，不含子域名\nregexp:… — 正则表达式，确实需要复杂匹配时再用\n\n## IP 地址\n1.2.3.4 — 单个地址\n10.0.0.0/8 — 一整段地址（CIDR）\n\n## GeoIP：按国家\ngeoip:ru — 所有俄罗斯 IP。把 ru 换成任意国家代码：us、de、cn、ua、kz……\n另有现成的集合：geoip:private（局域网）、geoip:telegram、geoip:google。\n要按国家分流？就用它，geoip 认得所有国家。\n\n## GeoSite：现成的列表\ngeosite:google、geosite:netflix、geosite:telegram、geosite:category-ads-all……\n这些不是国家，而是别人已经整理好的服务分类。\n这里几乎没有国家（只有 geolocation-cn 和 geolocation-!cn），所以按国家还是要用 geoip。\n\n## 在电脑上\n地理规则和手机上一样生效。只需让 geoip.dat 和 geosite.dat 与 keqdroid.exe 放在同一目录，正式版里已经放好了。如果地理规则似乎没有生效，请先检查这两个文件。\n\n## 顺序\n与屏幕一致，从上到下：阻止、指定应用、所有应用。所有应用中，新建的直连路由排在代理路由之上。顺序可以调整：长按路由并上下拖动。您的服务器始终最先直连，否则会形成回环。不匹配任何路由的流量按“其他所有”这一行处理。';
+  String get routingCheatSheetBody => '路由读作“对象 → 内容 → 去向”。在“自定义网站”中，每一行写一个域名、IP、地理标签或列表链接，去向由路由本身选择：直连、代理或阻止。\n\n## 域名\nvk.com — 这个域名本身及其所有子域名\nru — 所有以 .ru 结尾的域名（只写这个词，不带点）\n.example.com 和 *.example.com — 与 example.com 相同\nfull:example.com — 只匹配这一个主机，不含子域名\nregexp:… — 正则表达式，确实需要复杂匹配时再用\n\n## IP 地址\n1.2.3.4 或 2001:db8::1 — 单个地址\n10.0.0.0/8 — 一整段地址（CIDR）\n\n## GeoIP：按国家\ngeoip:ru — 所有俄罗斯 IP。另有现成的列表：geoip:private（局域网）、geoip:telegram、geoip:refilter。\nAndroid 默认内置精简版数据库（ru、ir、cn、private、telegram、refilter）。如需使用其他国家代码（如 geoip:de 或 geoip:us），请在“关于” → “下载完整数据库”中下载完整数据库。电脑版已直接内置完整数据库。\n\n## GeoSite：现成的列表\ngeosite:google、geosite:netflix、geosite:telegram、geosite:category-ads-all……\n这些不是国家，而是别人已经整理好的服务分类。\n这里几乎没有国家（只有 geolocation-cn 和 geolocation-!cn），所以按国家还是要用 geoip。\n\n## 顺序\n与屏幕一致，从上到下：阻止、指定应用、所有应用。所有应用中，新建的直连路由排在代理路由之上。顺序可以调整：长按路由并上下拖动。您的服务器始终最先直连，否则会形成回环。不匹配任何路由的流量按“其他所有”这一行处理。';
 
   @override
   String settingsRoutingItemCount(int count) {
@@ -2199,6 +2199,12 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get errorFileDialogAction => '请安装 xdg-desktop-portal-gtk（或 zenity），或直接粘贴配置文本代替选择文件。';
+
+  @override
+  String get errorFileDialogAndroidMessage => '此设备没有系统文件选择器。';
+
+  @override
+  String get errorFileDialogAndroidAction => '请通过“从手机接收”发送订阅或备份，或直接从剪贴板粘贴链接。';
 
   @override
   String get errorTunAdminTitle => '需要授权';

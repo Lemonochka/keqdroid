@@ -1,6 +1,6 @@
 # Xray or mihomo
 
-Servers in keqdroid run on one of two cores, Xray or mihomo. Choose one in “Advanced” → “Core settings” → “Cores”. Xray is the default. Your choice takes effect on the next connection. If only one core supports a server, the app uses that core and explains why in “Core settings”.
+Servers in keqdroid run on one of two cores, Xray or mihomo. Choose one in “Advanced” → “Core settings” → “Cores”. Xray is the default. If you are already connected, the connection restarts on the chosen core right away. If only one core supports a server, the app uses that core and explains why in “Core settings”.
 
 ## Why the choice sometimes has no effect
 
@@ -12,7 +12,7 @@ A core silently skips settings it doesn't know and doesn't report an error. For 
 | `tuic://`, `anytls://`, `ssr://`, `mierus://` | mihomo |
 | Shadowsocks with a plugin or UDP-over-TCP | mihomo |
 | VLESS and VMess on the HTTP/2 transport | mihomo, Xray no longer supports it |
-| plaintext VLESS or Trojan to a public address, unencrypted VMess (`none`, `zero`) | mihomo, Xray refuses such connections |
+| plaintext VLESS to a public address, VMess without encryption (`none`, `zero`), with `alterId > 0`, or `aes-128-cfb` | mihomo, Xray refuses such connections |
 | mKCP | Xray |
 | VMess and Trojan on XHTTP | Xray |
 | a link with finalmask (`fm=`, as 3X-UI produces), `pqv=`, or multiple values in `pcs=` / `vcn=` | Xray |

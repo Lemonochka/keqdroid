@@ -178,6 +178,7 @@ class _ConnectedStatusChipState extends State<ConnectedStatusChip> {
           )
         : fallback;
     final inset = leading != null ? 4.0 : 0.0;
+    final compact = MediaQuery.sizeOf(context).width < 360;
     return Tooltip(
       message: revealed ? l10n.exitIpLabel : l10n.serversJumpToActive,
       waitDuration: const Duration(milliseconds: 600),
@@ -205,9 +206,9 @@ class _ConnectedStatusChipState extends State<ConnectedStatusChip> {
                   heightFactor: 1,
                   child: Padding(
                     padding: EdgeInsetsDirectional.fromSTEB(
-                      leading != null ? 6 : 16,
+                      leading != null ? 6 : (compact ? 10 : 16),
                       widget.verticalPadding - inset,
-                      16,
+                      compact ? 8 : 16,
                       widget.verticalPadding - inset,
                     ),
                     child: leading == null
@@ -216,7 +217,7 @@ class _ConnectedStatusChipState extends State<ConnectedStatusChip> {
                             mainAxisSize: MainAxisSize.min,
                             children: [
                               leading,
-                              const SizedBox(width: 6),
+                              SizedBox(width: compact ? 4 : 6),
                               Flexible(child: swapped),
                             ],
                           ),

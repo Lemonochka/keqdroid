@@ -43,18 +43,24 @@ class ExpressiveConnectedButtons<T> extends StatelessWidget {
   // и форма возвращается рывком
   static double _pillCorner(double height) => height / 2;
 
-  static BorderRadius _restRadius(int index, int count, double height) {
+  static BorderRadius _restRadius(
+    int index,
+    int count,
+    double height,
+    TextDirection direction,
+  ) {
     final outer = Radius.circular(_pillCorner(height));
     const inner = Radius.circular(_innerCorner);
-    return BorderRadius.horizontal(
-      left: index == 0 ? outer : inner,
-      right: index == count - 1 ? outer : inner,
-    );
+    return BorderRadiusDirectional.horizontal(
+      start: index == 0 ? outer : inner,
+      end: index == count - 1 ? outer : inner,
+    ).resolve(direction);
   }
 
   @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
+    final direction = Directionality.of(context);
     return SizedBox(
       height: height,
       child: Row(
@@ -65,7 +71,7 @@ class ExpressiveConnectedButtons<T> extends StatelessWidget {
               child: _Segment(
                 segment: segments[i],
                 selected: segments[i].value == selected,
-                radius: _restRadius(i, segments.length, height),
+                radius: _restRadius(i, segments.length, height, direction),
                 pillCorner: _pillCorner(height),
                 scheme: scheme,
                 onTap: () {

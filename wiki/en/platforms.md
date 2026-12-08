@@ -141,7 +141,7 @@ The “Settings” tab has “Backup & restore”. It saves four sections to a f
 | Section | What's inside |
 |---|---|
 | Split Tunneling | the app lists |
-| Subscriptions | subscriptions along with their card images |
+| Subscriptions | subscriptions along with their card images and mihomo group templates |
 | Servers (and active server) | servers and which one is selected |
 | App settings | routes, routing profiles, core, DNS, ping, appearance and language settings |
 

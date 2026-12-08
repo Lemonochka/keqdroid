@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:kequi/kequi.dart' show KequiCoverImage;
 
+import '../platform/platform_bootstrap.dart';
 import '../shared/ui/card_art.dart';
 import '../shared/ui/card_video_view.dart';
 import '../shared/ui/smooth_fade.dart';
@@ -200,16 +201,98 @@ class _ImageBackground extends StatelessWidget {
     return Stack(
       fit: StackFit.expand,
       children: [
-        Image(
-          image: SubscriptionCardTheme.coverImage(
-            asset,
-            maxDimension: maxDimension,
-          ),
-          fit: BoxFit.cover,
-          errorBuilder: (_, _, _) => const SizedBox.shrink(),
-        ),
+        _ViewportAwareCoverImage(asset: asset, maxDimension: maxDimension),
         over,
       ],
+    );
+  }
+}
+
+class _ViewportAwareCoverImage extends StatefulWidget {
+  const _ViewportAwareCoverImage({
+    required this.asset,
+    required this.maxDimension,
+  });
+
+  final String asset;
+  final int maxDimension;
+
+  @override
+  State<_ViewportAwareCoverImage> createState() =>
+      _ViewportAwareCoverImageState();
+}
+
+class _ViewportAwareCoverImageState extends State<_ViewportAwareCoverImage> {
+  ScrollableState? _scrollable;
+  bool _inView = true;
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final scrollable = PlatformBootstrap.isDesktop
+        ? Scrollable.maybeOf(context)
+        : null;
+    if (scrollable != _scrollable) {
+      _scrollable?.position.removeListener(_checkView);
+      _scrollable = scrollable?..position.addListener(_checkView);
+    }
+    if (scrollable != null) {
+      WidgetsBinding.instance.addPostFrameCallback((_) => _checkView());
+    } else {
+      _inView = true;
+    }
+  }
+
+  @override
+  void didUpdateWidget(_ViewportAwareCoverImage oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (_scrollable != null) {
+      WidgetsBinding.instance.addPostFrameCallback((_) => _checkView());
+    }
+  }
+
+  @override
+  void dispose() {
+    _scrollable?.position.removeListener(_checkView);
+    super.dispose();
+  }
+
+  void _checkView() {
+    if (!mounted) return;
+    final box = context.findRenderObject();
+    final viewport = _scrollable?.context.findRenderObject();
+    var inView = true;
+    if (box is RenderBox &&
+        viewport is RenderBox &&
+        box.attached &&
+        box.hasSize &&
+        viewport.hasSize) {
+      final rect = MatrixUtils.transformRect(
+        box.getTransformTo(viewport),
+        Offset.zero & box.size,
+      );
+      inView = rect.overlaps(Offset.zero & viewport.size);
+    }
+    if (inView != _inView) {
+      setState(() => _inView = inView);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final enabled =
+        TickerMode.valuesOf(context).enabled &&
+        (!PlatformBootstrap.isDesktop || _inView);
+    return TickerMode(
+      enabled: enabled,
+      child: Image(
+        image: SubscriptionCardTheme.coverImage(
+          widget.asset,
+          maxDimension: widget.maxDimension,
+        ),
+        fit: BoxFit.cover,
+        errorBuilder: (_, _, _) => const SizedBox.shrink(),
+      ),
     );
   }
 }

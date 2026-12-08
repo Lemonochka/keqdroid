@@ -68,7 +68,7 @@ A CDN hands out the node closest to whoever asks. If you resolve a “Direct” 
 
 If your server is set by name, the app resolves its address before starting the connection: it checks your `hosts` entries from settings first, then queries IP-based DoH (from your DNS settings, or Cloudflare and Google at `1.1.1.1` and `8.8.8.8`), and falls back to system DNS only if DoH is unreachable or `localhost` is configured.
 
-Before the tunnel is up, this query goes out directly. Once the VPN is connected, server addresses for HTTP ping, speed tests, and Auto checks are resolved over DoH inside the active tunnel and never bypass the VPN. When switching servers in place on mihomo, the DoH lookup also tries the active tunnel first and falls back to direct DoH only if the previous server can no longer carry traffic.
+Before the tunnel is up, this query goes out directly. Once connected (in VPN or Proxy mode), server addresses for server checks, speed tests, and Auto checks are resolved over DoH inside the active tunnel and never bypass it. When switching servers in place on mihomo, the DoH lookup also tries the active tunnel first and falls back to direct DoH only if the previous server can no longer carry traffic.
 
 A DoH answer is cached in memory for the minimum TTL across the response records (including any CNAME chain), capped at 60 seconds. Answers with a TTL of `0` are not cached.
 
@@ -80,7 +80,7 @@ One address per line, or several separated by commas.
 |---|---|---|
 | `https://dns.example/dns-query` | DoH | DoH |
 | `tls://1.1.1.1` | no | DoT |
-| `quic://dns.example` | DoQ, always direct | DoQ |
+| `quic://dns.example`, `doq://dns.example` | DoQ, always direct | DoQ |
 | `9.9.9.9`, `udp://9.9.9.9` | plain DNS | plain DNS |
 | `tcp://9.9.9.9` | plain DNS over TCP | plain DNS over TCP |
 | `localhost` | system DNS | system DNS |

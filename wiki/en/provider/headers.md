@@ -60,7 +60,7 @@ If the header is missing, the app looks for traffic and a date in server names, 
 | `profile-update-interval` | how often to update the subscription, in hours |
 
 - The name from `profile-title` is used only if the user hasn't named the subscription themselves.
-- `profile-title` and `announce` can be sent in base64, with or without the `base64:` prefix.
+- `profile-title` and `announce` can be sent in base64 (with or without the `base64:` prefix) or percent-encoded (`%XX`).
 - The update interval is taken only on the first download, after that only the user changes it. Without this header the subscription updates every 12 hours.
 - Button links are accepted only with `http` and `https`.
 
@@ -88,13 +88,13 @@ With `notification-subs-expire: 1`, a notification arrives once a day during the
 
 `routing` accepts a link in Happ format (`happ://routing/add/…`, as well as `incy://` and `keqdroid://`), a Happ profile JSON or Xray rules, as is or in base64. The format is described on the [Links](/en/provider/links#routing-profile) page.
 
-From Xray rules, only domain and address rules with the `direct`, `proxy` or `block` target are used. A rule with a port, protocol or process is skipped entirely, because without those conditions it would match more than intended.
+From Xray rules, only domain rules or address rules with the `direct`, `proxy` or `block` target are used. A rule with a port, protocol, process, or both a domain and an address at once is skipped entirely, because without those conditions it would match more than intended.
 
 The user can view the provider's profile but not edit it. If the user has turned on “Rules” in “Ignore from provider”, the profile is not accepted.
 
 ### Remnawave device limit
 
-If the panel responds with `x-hwid-active: true` together with `x-hwid-max-devices-reached: true` (`x-hwid-limit: true`) or `x-hwid-not-supported: true`, or sends `x-device-error: limit_reached`, the user sees a clear error: the device limit is reached or the client is not supported.
+If the panel responds with `x-hwid-max-devices-reached: true` (`x-hwid-limit: true`), `x-hwid-not-supported: true`, or `x-device-error: limit_reached`, the user sees a clear error: the device limit is reached or the client is not supported.
 
 ## Lines in the subscription body
 
@@ -110,7 +110,7 @@ If the panel responds with `x-hwid-active: true` together with `x-hwid-max-devic
 #notification-subs-expire 1
 ```
 
-Fields from “Subscription card” and “Moving and fallback address” prefixed with `#` (separated from the value by a space or `: `), as well as a `happ://routing/...` link, also work in the subscription body, including inside base64, and take priority over HTTP headers.
+`#subscription-userinfo`, fields from “Subscription card” and “Moving and fallback address” prefixed with `#` (separated from the value by a space or `: `), as well as a `happ://routing/...` link, also work in the subscription body, including inside base64, and take priority over HTTP headers.
 
 ## What the body can contain
 

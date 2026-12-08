@@ -71,6 +71,7 @@ import '../services/tv_handoff.dart';
 import '../services/vpn_engine.dart';
 import '../platform/platform_bootstrap.dart';
 import '../platform/vpn_native_bridge.dart';
+import '../tunnel/vpn_backend.dart';
 import '../ui/responsive/desktop_page_layout.dart';
 import '../ui/responsive/window_breakpoints.dart';
 import '../utils/clipboard_import.dart';
@@ -189,11 +190,14 @@ class _ConnectHeader extends ConsumerWidget {
         vpnStatus == VpnStatus.connected && !serverSwitchInProgress;
     final isConnecting =
         serverSwitchInProgress || vpnStatus == VpnStatus.connecting;
+    final isMihomo = ref.watch(activeVpnBackendProvider) == VpnBackend.mihomo;
     // по нему, а не по пустой строке внутри: включённая в настройках статистика тоже выплывает
     final hasStats = ref.watch(
       settingsNotifierProvider.select((async) {
         final s = async.value ?? const AppSettings();
-        return s.showTrafficStats || s.showTrafficSplit || s.showConnectionTime;
+        return s.showTrafficStats ||
+            (s.showTrafficSplit && isMihomo) ||
+            s.showConnectionTime;
       }),
     );
 
@@ -781,11 +785,23 @@ class _ServersTabState extends ConsumerState<ServersTab>
       );
     }
 
-    Widget body = Column(
-      children: [
-        header,
-        Expanded(child: listArea),
-      ],
+    Widget body = LayoutBuilder(
+      builder: (context, box) {
+        final cappedHeader = box.maxHeight < 460
+            ? ConstrainedBox(
+                constraints: BoxConstraints(
+                  maxHeight: max(0.0, box.maxHeight - 96),
+                ),
+                child: SingleChildScrollView(child: header),
+              )
+            : header;
+        return Column(
+          children: [
+            cappedHeader,
+            Expanded(child: listArea),
+          ],
+        );
+      },
     );
 
     if (isDesktop) {

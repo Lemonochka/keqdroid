@@ -11,6 +11,7 @@ import '../../shared/ui/expressive.dart';
 import '../../shared/ui/expressive_button_group.dart';
 import '../../shared/ui/halloween/halloween_icons.dart';
 import '../../tunnel/connection_mode.dart';
+import '../../tunnel/tunnel_state.dart';
 import 'desktop_connection_mode.dart';
 import 'sidebar_group_nav.dart';
 
@@ -491,10 +492,31 @@ class _Destination extends StatelessWidget {
     final cs = Theme.of(context).colorScheme;
     final tt = Theme.of(context).textTheme;
     final ec = expand;
+    final baseSize = labelStyle?.fontSize ?? 14;
+    final animatingSize = ec > 0 && ec < 1;
     final style = (selected ? tt.emphasized(labelStyle) : labelStyle)?.copyWith(
       color: selected ? cs.onSurface : cs.onSurfaceVariant,
-      fontSize: _lerp(12, labelStyle?.fontSize ?? 14, ec),
+      fontSize: !animatingSize && ec == 0 ? 12 : baseSize,
     );
+    final labelAlign = Alignment.lerp(
+      Alignment.topCenter,
+      AlignmentDirectional.topStart.resolve(Directionality.of(context)),
+      ec,
+    )!;
+    Widget labelWidget = Text(
+      label,
+      maxLines: 1,
+      softWrap: false,
+      overflow: TextOverflow.visible,
+      style: style,
+    );
+    if (animatingSize) {
+      labelWidget = Transform.scale(
+        scale: _lerp(12, baseSize, ec) / baseSize,
+        alignment: labelAlign,
+        child: labelWidget,
+      );
+    }
     final iconTop = _lerp(8, height / 2 - 12, ec);
     return Semantics(
       selected: selected,
@@ -528,22 +550,7 @@ class _Destination extends StatelessWidget {
               start: _lerp(0, 72, ec),
               end: _lerp(0, 12, ec),
               top: _lerp(42, height / 2 - 10, ec),
-              child: Align(
-                alignment: Alignment.lerp(
-                  Alignment.topCenter,
-                  AlignmentDirectional.topStart.resolve(
-                    Directionality.of(context),
-                  ),
-                  ec,
-                )!,
-                child: Text(
-                  label,
-                  maxLines: 1,
-                  softWrap: false,
-                  overflow: TextOverflow.visible,
-                  style: style,
-                ),
-              ),
+              child: Align(alignment: labelAlign, child: labelWidget),
             ),
           ],
         ),
@@ -559,7 +566,14 @@ class _ConnectionModeMenuButton extends ConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) {
     final settings =
         ref.watch(settingsNotifierProvider).value ?? const AppSettings();
-    final mode = settings.connectionModeEnum;
+    final activeMode = ref.watch(
+      vpnStateProvider.select(
+        (a) => a.value?.status == VpnStatus.connected
+            ? a.value?.activeMode
+            : null,
+      ),
+    );
+    final mode = activeMode ?? settings.connectionModeEnum;
 
     return PopupMenuButton<ConnectionMode>(
       tooltip: AppLocalizations.of(context)!.desktopConnectionMode,
@@ -596,7 +610,14 @@ class _ConnectionModeChip extends ConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) {
     final settings =
         ref.watch(settingsNotifierProvider).value ?? const AppSettings();
-    final mode = settings.connectionModeEnum;
+    final activeMode = ref.watch(
+      vpnStateProvider.select(
+        (a) => a.value?.status == VpnStatus.connected
+            ? a.value?.activeMode
+            : null,
+      ),
+    );
+    final mode = activeMode ?? settings.connectionModeEnum;
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,

@@ -154,4 +154,27 @@ void main() {
     expect(tester.takeException(), isNull);
     expect(find.text(_ru.behaviourEveryWeek), findsOneWidget);
   });
+
+  testWidgets('на ПК Android-переключатели уведомлений скрыты', (tester) async {
+    PlatformBootstrap.debugIsDesktopOverride = true;
+    await _pump(tester, behaviourSettingsScreenForTest());
+    expect(find.text(_ru.behaviourUpdatesSection), findsOneWidget);
+    expect(find.text(_ru.behaviourUpdatePrompt), findsOneWidget);
+    expect(
+      find.text(_ru.appearanceNotifSectionTitle, skipOffstage: false),
+      findsNothing,
+    );
+    expect(
+      find.text(_ru.appearanceNotifSpeedTitle, skipOffstage: false),
+      findsNothing,
+    );
+    expect(
+      find.text(_ru.appearanceNotifUptimeTitle, skipOffstage: false),
+      findsNothing,
+    );
+    expect(
+      find.text(_ru.appearanceNotifSubUpdatesTitle, skipOffstage: false),
+      findsNothing,
+    );
+  });
 }

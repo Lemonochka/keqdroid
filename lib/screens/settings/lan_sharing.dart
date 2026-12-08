@@ -1,5 +1,9 @@
 part of '../settings_tab.dart';
 
+@visibleForTesting
+Widget lanSharingCardForTest(AsyncValue<AppSettings> settingsAsync) =>
+    _LanSharingCard(settingsAsync: settingsAsync);
+
 class _LanSharingCard extends ConsumerStatefulWidget {
   final AsyncValue<AppSettings> settingsAsync;
   const _LanSharingCard({required this.settingsAsync});
@@ -250,11 +254,16 @@ class _LanSharingCardState extends ConsumerState<_LanSharingCard> {
                     l10n.settingsSocks5PortLabel,
                     _socksCtrl,
                     (v) {
+                      if (isConnected) {
+                        _socksCtrl.text = settings.lanSocksPort.toString();
+                        return;
+                      }
                       final port = int.tryParse(v);
                       if (port != null && port > 0 && port < 65536) {
                         _saveSettings(settings, socksPort: port);
                       }
                     },
+                    enabled: !isConnected,
                   ),
                 ),
                 const SizedBox(width: 12),
@@ -264,11 +273,16 @@ class _LanSharingCardState extends ConsumerState<_LanSharingCard> {
                     l10n.settingsHttpPortLabel,
                     _httpCtrl,
                     (v) {
+                      if (isConnected) {
+                        _httpCtrl.text = settings.lanHttpPort.toString();
+                        return;
+                      }
                       final port = int.tryParse(v);
                       if (port != null && port > 0 && port < 65536) {
                         _saveSettings(settings, httpPort: port);
                       }
                     },
+                    enabled: !isConnected,
                   ),
                 ),
               ],
@@ -281,7 +295,14 @@ class _LanSharingCardState extends ConsumerState<_LanSharingCard> {
                     context,
                     l10n.settingsLanUsernameLabel,
                     _userCtrl,
-                    (v) => _saveSettings(settings, username: v.trim()),
+                    (v) {
+                      if (isConnected) {
+                        _userCtrl.text = settings.lanUsername;
+                        return;
+                      }
+                      _saveSettings(settings, username: v.trim());
+                    },
+                    enabled: !isConnected,
                   ),
                 ),
                 const SizedBox(width: 12),
@@ -290,7 +311,14 @@ class _LanSharingCardState extends ConsumerState<_LanSharingCard> {
                     context,
                     l10n.settingsLanPasswordLabel,
                     _passCtrl,
-                    (v) => _saveSettings(settings, password: v),
+                    (v) {
+                      if (isConnected) {
+                        _passCtrl.text = settings.lanPassword;
+                        return;
+                      }
+                      _saveSettings(settings, password: v);
+                    },
+                    enabled: !isConnected,
                     obscurable: true,
                   ),
                 ),
@@ -369,15 +397,18 @@ class _LanSharingCardState extends ConsumerState<_LanSharingCard> {
     String label,
     TextEditingController ctrl,
     ValueChanged<String> onSubmit, {
+    required bool enabled,
     bool obscurable = false,
   }) {
     return CommitOnBlur(
       controller: ctrl,
       onCommit: onSubmit,
       builder: (focus, commit) => TvTextField(
+        enabled: enabled,
         builder: (ctx, canRequestFocus) => TextField(
           controller: ctrl,
           canRequestFocus: canRequestFocus,
+          enabled: enabled,
           textDirection: technicalInputDirection,
           obscureText: obscurable && !_lanPassVisible,
           style: Theme.of(
@@ -435,15 +466,18 @@ class _LanSharingCardState extends ConsumerState<_LanSharingCard> {
     BuildContext context,
     String label,
     TextEditingController ctrl,
-    ValueChanged<String> onSubmit,
-  ) {
+    ValueChanged<String> onSubmit, {
+    required bool enabled,
+  }) {
     return CommitOnBlur(
       controller: ctrl,
       onCommit: onSubmit,
       builder: (focus, commit) => TvTextField(
+        enabled: enabled,
         builder: (ctx, canRequestFocus) => TextField(
           controller: ctrl,
           canRequestFocus: canRequestFocus,
+          enabled: enabled,
           textDirection: technicalInputDirection,
           keyboardType: TextInputType.number,
           style: Theme.of(

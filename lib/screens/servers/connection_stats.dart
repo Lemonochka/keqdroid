@@ -35,12 +35,14 @@ class _ConnectionStats extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    final (showTraffic, timeSetting, showSplit) = ref.watch(
+    final isMihomo = ref.watch(activeVpnBackendProvider) == VpnBackend.mihomo;
+    final (showTraffic, timeSetting, rawShowSplit) = ref.watch(
       settingsNotifierProvider.select((async) {
         final s = async.value ?? const AppSettings();
         return (s.showTrafficStats, s.showConnectionTime, s.showTrafficSplit);
       }),
     );
+    final showSplit = rawShowSplit && isMihomo;
     final showTime = withTime && timeSetting;
     final showAnyTraffic = showTraffic || showSplit;
     if (!showAnyTraffic && !showTime) return const SizedBox.shrink();

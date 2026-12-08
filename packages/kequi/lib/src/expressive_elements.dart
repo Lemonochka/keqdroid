@@ -104,6 +104,30 @@ class ExpressiveNotice extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
+    final textWidget = Text(
+      text,
+      style: theme.textTheme.bodySmall?.copyWith(
+        height: 1.35,
+        color: textColor ?? theme.colorScheme.onSurface,
+      ),
+    );
+    Widget rowLayout() => Row(
+      crossAxisAlignment: action == null
+          ? CrossAxisAlignment.start
+          : CrossAxisAlignment.center,
+      children: [
+        if (icon != null) ...[
+          Icon(icon, size: ExpressiveIconSize.inline, color: color),
+          const SizedBox(width: ExpressiveSpacing.small),
+        ],
+        Expanded(child: textWidget),
+        if (action != null) ...[
+          const SizedBox(width: ExpressiveSpacing.small),
+          action!,
+        ],
+      ],
+    );
+
     return Container(
       padding: const EdgeInsets.all(ExpressiveSpacing.medium),
       decoration: BoxDecoration(
@@ -113,30 +137,38 @@ class ExpressiveNotice extends StatelessWidget {
             ? Border.all(color: color.withValues(alpha: _outlineOpacity))
             : null,
       ),
-      child: Row(
-        crossAxisAlignment: action == null
-            ? CrossAxisAlignment.start
-            : CrossAxisAlignment.center,
-        children: [
-          if (icon != null) ...[
-            Icon(icon, size: ExpressiveIconSize.inline, color: color),
-            const SizedBox(width: ExpressiveSpacing.small),
-          ],
-          Expanded(
-            child: Text(
-              text,
-              style: theme.textTheme.bodySmall?.copyWith(
-                height: 1.35,
-                color: textColor ?? theme.colorScheme.onSurface,
-              ),
+      child: action == null
+          ? rowLayout()
+          : LayoutBuilder(
+              builder: (context, box) {
+                if (box.maxWidth >= 300) return rowLayout();
+                return Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    Row(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        if (icon != null) ...[
+                          Icon(
+                            icon,
+                            size: ExpressiveIconSize.inline,
+                            color: color,
+                          ),
+                          const SizedBox(width: ExpressiveSpacing.small),
+                        ],
+                        Expanded(child: textWidget),
+                      ],
+                    ),
+                    const SizedBox(height: ExpressiveSpacing.extraSmall),
+                    Align(
+                      alignment: AlignmentDirectional.centerEnd,
+                      child: FittedBox(fit: BoxFit.scaleDown, child: action!),
+                    ),
+                  ],
+                );
+              },
             ),
-          ),
-          if (action != null) ...[
-            const SizedBox(width: ExpressiveSpacing.small),
-            action!,
-          ],
-        ],
-      ),
     );
   }
 }

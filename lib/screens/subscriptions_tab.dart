@@ -45,6 +45,7 @@ import '../utils/bidi.dart';
 import '../utils/error_messages.dart';
 import '../utils/external_link.dart';
 import '../utils/identity_presets.dart';
+import '../utils/import_payload.dart';
 import '../utils/protocol_filter.dart';
 import '../utils/routing_profiles.dart';
 import '../utils/time_ago.dart';
@@ -344,7 +345,10 @@ class _AddSubscriptionSheetState extends ConsumerState<_AddSubscriptionSheet> {
   }
 
   Future<void> _submit() async {
-    if (_urlCtrl.text.trim().isEmpty) return;
+    final rawUrl = _urlCtrl.text.trim();
+    if (rawUrl.isEmpty) return;
+    final normalizedUrl =
+        subscriptionUrlFromPastedLine(_urlCtrl.text) ?? rawUrl;
     setState(() {
       _loading = true;
       _sheetError = null;
@@ -352,10 +356,8 @@ class _AddSubscriptionSheetState extends ConsumerState<_AddSubscriptionSheet> {
     try {
       final typedName = _nameCtrl.text.trim();
       final sub = Subscription.create(
-        name: typedName.isEmpty
-            ? Uri.parse(_urlCtrl.text.trim()).host
-            : typedName,
-        url: _urlCtrl.text.trim(),
+        name: typedName.isEmpty ? Uri.parse(normalizedUrl).host : typedName,
+        url: normalizedUrl,
         nameIsAuto: typedName.isEmpty,
         fetchIdentity: _identity,
       );
@@ -994,48 +996,74 @@ class _SubCardDetailsState extends ConsumerState<_SubCardDetails>
             ],
             if (sub.showsCard(SubscriptionCardElement.meta)) ...[
               const SizedBox(height: 12),
-              Row(
-                children: [
-                  // срок ужимается, а не вылезает за карточку в узком окне с крупным шрифтом
-                  Expanded(
-                    child: Row(
-                      children: [
-                        if (sub.expiresAt != null) ...[
-                          Icon(
-                            Icons.timer_rounded,
-                            size: 14,
-                            color: sub.isExpired ? redColor : textLightColor,
+              LayoutBuilder(
+                builder: (context, box) {
+                  final expiryRow = Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      if (sub.expiresAt != null) ...[
+                        Icon(
+                          Icons.timer_rounded,
+                          size: 14,
+                          color: sub.isExpired ? redColor : textLightColor,
+                        ),
+                        const SizedBox(width: 4),
+                        Flexible(
+                          child: Text(
+                            sub.isExpired
+                                ? l10n.subscriptionsExpired
+                                : _subFormatExpiry(context, sub.expiresAt!),
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: Theme.of(context).textTheme.labelMedium
+                                ?.copyWith(
+                                  color: sub.isExpired
+                                      ? redColor
+                                      : textLightColor,
+                                ),
                           ),
-                          const SizedBox(width: 4),
-                          Flexible(
-                            child: Text(
-                              sub.isExpired
-                                  ? l10n.subscriptionsExpired
-                                  : _subFormatExpiry(context, sub.expiresAt!),
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: Theme.of(context).textTheme.labelMedium
-                                  ?.copyWith(
-                                    color: sub.isExpired
-                                        ? redColor
-                                        : textLightColor,
-                                  ),
-                            ),
-                          ),
-                        ],
+                        ),
                       ],
-                    ),
-                  ),
-                  if (sub.lastUpdatedAt != null) ...[
-                    const SizedBox(width: 8),
-                    Text(
-                      _subFormatDate(context, sub.lastUpdatedAt!),
-                      style: Theme.of(
-                        context,
-                      ).textTheme.labelMedium?.copyWith(color: textLightColor),
-                    ),
-                  ],
-                ],
+                    ],
+                  );
+                  final updatedText = sub.lastUpdatedAt == null
+                      ? null
+                      : Text(
+                          _subFormatDate(context, sub.lastUpdatedAt!),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: Theme.of(context).textTheme.labelMedium
+                              ?.copyWith(color: textLightColor),
+                        );
+                  if (box.maxWidth < 240 &&
+                      sub.expiresAt != null &&
+                      updatedText != null) {
+                    return Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        expiryRow,
+                        const SizedBox(height: 4),
+                        updatedText,
+                      ],
+                    );
+                  }
+                  return Row(
+                    children: [
+                      // срок ужимается, а не вылезает за карточку в узком окне с крупным шрифтом
+                      Expanded(child: expiryRow),
+                      if (updatedText != null) ...[
+                        const SizedBox(width: 8),
+                        ConstrainedBox(
+                          constraints: BoxConstraints(
+                            maxWidth: box.maxWidth * 0.55,
+                          ),
+                          child: updatedText,
+                        ),
+                      ],
+                    ],
+                  );
+                },
               ),
             ],
             if (sub.showsCard(SubscriptionCardElement.actions)) ...[
@@ -1146,122 +1174,144 @@ class _SubCardHeader extends ConsumerWidget {
     void toggleFold() => ref
         .read(collapsedSubscriptionCardsProvider.notifier)
         .update((m) => {...m, sub.id: !collapsed});
-    return Padding(
-      padding: EdgeInsets.fromLTRB(16, 14, isDesktop ? 16 : 8, 0),
-      child: Row(
-        children: [
-          if (isDesktop) ...[
-            ReorderableDragStartListener(
-              index: listIndex,
-              child: Padding(
-                padding: const EdgeInsetsDirectional.only(end: 6),
-                child: Icon(
-                  Icons.drag_handle_rounded,
-                  size: 22,
-                  color: textLightColor,
-                ),
-              ),
-            ),
-          ],
-          _subHeaderDragTarget(
-            isDesktop: isDesktop,
-            listIndex: listIndex,
-            child: Row(
-              children: [
-                TvTappable(
-                  onTap: toggleFold,
-                  radius: BorderRadius.circular(10),
-                  child: GestureDetector(
-                    onTap: toggleFold,
-                    child: AnimatedRotation(
-                      turns: collapsed ? -0.25 : 0,
-                      duration: ExpressiveMotion.durationFast,
-                      curve: ExpressiveMotion.emphasized,
-                      child: Builder(
-                        builder: (context) => Icon(
-                          Icons.expand_more_rounded,
-                          size: 20,
-                          color: TvFocusHighlight.containerOf(context) != null
-                              ? Theme.of(context).colorScheme.onSurface
-                              : textLightColor,
-                        ),
-                      ),
-                    ),
-                  ),
-                ),
-                const SizedBox(width: 8),
-                Expanded(
-                  child: GestureDetector(
-                    onTap: toggleFold,
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        Text(
-                          sub.name,
-                          style: Theme.of(context).textTheme
-                              .emphasized(
-                                Theme.of(context).textTheme.titleMedium,
-                              )
-                              ?.copyWith(color: textColor),
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                        ),
-                        if (sub.providerSubtitle != null)
-                          Text(
-                            sub.providerSubtitle!,
-                            style: Theme.of(context).textTheme.labelMedium
-                                ?.copyWith(color: textLightColor),
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                          ),
-                      ],
+    return LayoutBuilder(
+      builder: (context, box) {
+        final compact = box.maxWidth < 260;
+        final refreshStyle = TvFocus.iconButtonStyle(
+          context,
+          color: hasRefreshError ? redColor : textLightColor,
+        );
+        final menuStyle = TvFocus.iconButtonStyle(
+          context,
+          color: textLightColor,
+        );
+        const shrink = MaterialTapTargetSize.shrinkWrap;
+        return Padding(
+          padding: compact
+              ? const EdgeInsets.fromLTRB(10, 14, 6, 0)
+              : EdgeInsets.fromLTRB(16, 14, isDesktop ? 16 : 8, 0),
+          child: Row(
+            children: [
+              if (isDesktop) ...[
+                ReorderableDragStartListener(
+                  index: listIndex,
+                  child: Padding(
+                    padding: EdgeInsetsDirectional.only(end: compact ? 2 : 6),
+                    child: Icon(
+                      Icons.drag_handle_rounded,
+                      size: compact ? 18 : 22,
+                      color: textLightColor,
                     ),
                   ),
                 ),
               ],
-            ),
-          ),
-          SizedBox(width: isDesktop ? 12 : 4),
-          IconButton(
-            style: TvFocus.iconButtonStyle(
-              context,
-              color: hasRefreshError ? redColor : textLightColor,
-            ),
-            icon: isRefreshing
-                ? ShapeLoadingIndicator(size: 18, color: accentColor)
-                : const Icon(Icons.refresh_rounded, size: 20),
-            onPressed: isRefreshing
-                ? null
-                : () async {
-                    try {
-                      await onRefresh();
-                    } catch (e) {
-                      if (!context.mounted) return;
-                      AppSnack.of(context).showSnackBar(
-                        SnackBar(
-                          content: Text(friendlyError(e, context)),
-                          backgroundColor: redColor,
+              _subHeaderDragTarget(
+                isDesktop: isDesktop,
+                listIndex: listIndex,
+                child: Row(
+                  children: [
+                    TvTappable(
+                      onTap: toggleFold,
+                      radius: BorderRadius.circular(10),
+                      child: GestureDetector(
+                        onTap: toggleFold,
+                        child: AnimatedRotation(
+                          turns: collapsed ? -0.25 : 0,
+                          duration: ExpressiveMotion.durationFast,
+                          curve: ExpressiveMotion.emphasized,
+                          child: Builder(
+                            builder: (context) => Icon(
+                              Icons.expand_more_rounded,
+                              size: 20,
+                              color:
+                                  TvFocusHighlight.containerOf(context) != null
+                                  ? Theme.of(context).colorScheme.onSurface
+                                  : textLightColor,
+                            ),
+                          ),
                         ),
-                      );
-                    }
-                  },
-            visualDensity: VisualDensity.compact,
-            padding: EdgeInsets.zero,
-            constraints: const BoxConstraints(minWidth: 36, minHeight: 36),
+                      ),
+                    ),
+                    SizedBox(width: compact ? 4 : 8),
+                    Expanded(
+                      child: GestureDetector(
+                        onTap: toggleFold,
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Text(
+                              sub.name,
+                              style: Theme.of(context).textTheme
+                                  .emphasized(
+                                    Theme.of(context).textTheme.titleMedium,
+                                  )
+                                  ?.copyWith(color: textColor),
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                            if (sub.providerSubtitle != null)
+                              Text(
+                                sub.providerSubtitle!,
+                                style: Theme.of(context).textTheme.labelMedium
+                                    ?.copyWith(color: textLightColor),
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                              ),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              SizedBox(width: compact ? 2 : (isDesktop ? 12 : 4)),
+              IconButton(
+                style: compact
+                    ? refreshStyle.copyWith(tapTargetSize: shrink)
+                    : refreshStyle,
+                icon: isRefreshing
+                    ? ShapeLoadingIndicator(size: 18, color: accentColor)
+                    : const Icon(Icons.refresh_rounded, size: 20),
+                onPressed: isRefreshing
+                    ? null
+                    : () async {
+                        try {
+                          await onRefresh();
+                        } catch (e) {
+                          if (!context.mounted) return;
+                          AppSnack.of(context).showSnackBar(
+                            SnackBar(
+                              content: Text(friendlyError(e, context)),
+                              backgroundColor: redColor,
+                            ),
+                          );
+                        }
+                      },
+                visualDensity: VisualDensity.compact,
+                padding: EdgeInsets.zero,
+                constraints: compact
+                    ? const BoxConstraints.tightFor(width: 32, height: 32)
+                    : const BoxConstraints(minWidth: 36, minHeight: 36),
+              ),
+              SizedBox(width: compact ? 0 : (isDesktop ? 10 : 4)),
+              IconButton(
+                icon: const Icon(Icons.more_vert_rounded, size: 20),
+                style: compact
+                    ? menuStyle.copyWith(tapTargetSize: shrink)
+                    : menuStyle,
+                tooltip: l10n.subscriptionsCardMenu,
+                onPressed: () => onShowMenu(),
+                visualDensity: VisualDensity.compact,
+                padding: EdgeInsets.zero,
+                constraints: compact
+                    ? const BoxConstraints.tightFor(width: 32, height: 32)
+                    : const BoxConstraints(minWidth: 36, minHeight: 36),
+              ),
+            ],
           ),
-          SizedBox(width: isDesktop ? 10 : 4),
-          IconButton(
-            icon: const Icon(Icons.more_vert_rounded, size: 20),
-            style: TvFocus.iconButtonStyle(context, color: textLightColor),
-            tooltip: l10n.subscriptionsCardMenu,
-            onPressed: () => onShowMenu(),
-            visualDensity: VisualDensity.compact,
-            padding: EdgeInsets.zero,
-            constraints: const BoxConstraints(minWidth: 36, minHeight: 36),
-          ),
-        ],
-      ),
+        );
+      },
     );
   }
 }

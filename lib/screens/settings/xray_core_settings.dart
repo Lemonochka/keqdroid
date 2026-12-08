@@ -224,16 +224,6 @@ List<Widget> _coreSections(
             _CoreTile(core: core),
       ],
     ),
-    if (mihomoShipsHere)
-      Padding(
-        padding: const EdgeInsets.fromLTRB(4, 8, 4, 0),
-        child: Text(
-          l10n.settingsCoreHint,
-          style: Theme.of(
-            context,
-          ).textTheme.bodySmall?.copyWith(color: AppTheme.textLight(context)),
-        ),
-      ),
     if (_coreMismatch(ref) case final skip?) ...[
       const SizedBox(height: 8),
       ExpressiveNotice(
@@ -1418,14 +1408,15 @@ class _XrayTunSection extends ConsumerWidget {
                 ],
               ),
             ),
-            SwitchListTile(
-              value: tun.strictRoute,
-              onChanged: (v) =>
-                  _saveXrayTun(ref, settings, tun.copyWith(strictRoute: v)),
-              activeThumbColor: accent,
-              title: Text(l10n.settingsTunStrictRouteTitle),
-              subtitle: Text(l10n.settingsTunStrictRouteHint),
-            ),
+            if (!Platform.isMacOS)
+              SwitchListTile(
+                value: tun.strictRoute,
+                onChanged: (v) =>
+                    _saveXrayTun(ref, settings, tun.copyWith(strictRoute: v)),
+                activeThumbColor: accent,
+                title: Text(l10n.settingsTunStrictRouteTitle),
+                subtitle: Text(l10n.settingsTunStrictRouteHint),
+              ),
             SwitchListTile(
               value: tun.autoRoute,
               onChanged: (v) =>

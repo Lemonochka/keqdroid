@@ -88,7 +88,7 @@ The app always sets up the core's inbounds and log itself. The log path from the
 | Removed | Why it's risky |
 |---|---|
 | `api`, `metrics` | open ports on the device |
-| `env` | changes the core's environment |
+| `env`, `env:…` in addresses and ports | read or change the core's environment |
 | `geodata` | overwrites geo database files on a schedule |
 | `reverse`, `reverse` on a VLESS outbound | lets the server open connections into your local network |
 | `script` in routing, DNS and `finalmask` | can run programs on the device |

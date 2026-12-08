@@ -95,35 +95,37 @@ class _BehaviourSettingsScreen extends ConsumerWidget {
             ),
           ],
         ),
-        ExpressiveSectionHeader(
-          l10n.appearanceNotifSectionTitle,
-          icon: Icons.notifications_rounded,
-        ),
-        ExpressiveGroup(
-          children: [
-            ExpressiveSwitchTile(
-              icon: Icons.speed_rounded,
-              title: l10n.appearanceNotifSpeedTitle,
-              value: current.showSpeedInNotification,
-              onChanged: (v) =>
-                  save(current.copyWith(showSpeedInNotification: v)),
-            ),
-            ExpressiveSwitchTile(
-              icon: Icons.timer_outlined,
-              title: l10n.appearanceNotifUptimeTitle,
-              value: current.showUptimeInNotification,
-              onChanged: (v) =>
-                  save(current.copyWith(showUptimeInNotification: v)),
-            ),
-            ExpressiveSwitchTile(
-              icon: Icons.sync_rounded,
-              title: l10n.appearanceNotifSubUpdatesTitle,
-              value: current.notifySubscriptionUpdates,
-              onChanged: (v) =>
-                  save(current.copyWith(notifySubscriptionUpdates: v)),
-            ),
-          ],
-        ),
+        if (!PlatformBootstrap.isDesktop) ...[
+          ExpressiveSectionHeader(
+            l10n.appearanceNotifSectionTitle,
+            icon: Icons.notifications_rounded,
+          ),
+          ExpressiveGroup(
+            children: [
+              ExpressiveSwitchTile(
+                icon: Icons.speed_rounded,
+                title: l10n.appearanceNotifSpeedTitle,
+                value: current.showSpeedInNotification,
+                onChanged: (v) =>
+                    save(current.copyWith(showSpeedInNotification: v)),
+              ),
+              ExpressiveSwitchTile(
+                icon: Icons.timer_outlined,
+                title: l10n.appearanceNotifUptimeTitle,
+                value: current.showUptimeInNotification,
+                onChanged: (v) =>
+                    save(current.copyWith(showUptimeInNotification: v)),
+              ),
+              ExpressiveSwitchTile(
+                icon: Icons.sync_rounded,
+                title: l10n.appearanceNotifSubUpdatesTitle,
+                value: current.notifySubscriptionUpdates,
+                onChanged: (v) =>
+                    save(current.copyWith(notifySubscriptionUpdates: v)),
+              ),
+            ],
+          ),
+        ],
       ],
     );
   }
