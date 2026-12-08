@@ -378,6 +378,16 @@ class StorageService {
       }
       _subscriptionsCacheRaw = _prefs.getString(_kSubscriptions) ?? raw;
       _subscriptionsCache = snapshot;
+      final keepIds = {for (final s in snapshot) s.id};
+      final orphanKeys = [
+        for (final key in _prefs.getKeys())
+          if (key.startsWith(_kClashTemplatePrefix) &&
+              !keepIds.contains(key.substring(_kClashTemplatePrefix.length)))
+            key,
+      ];
+      for (final key in orphanKeys) {
+        await _prefs.remove(key);
+      }
     } catch (e) {
       throw StorageException('Failed to save subscriptions', cause: e);
     }
@@ -397,6 +407,33 @@ class StorageService {
     await _writeSubscriptions(subs);
   });
 
+  Future<Subscription?> updateExistingSubscription(
+    String id,
+    Subscription? Function(Subscription current) transform, {
+    String? clashTemplate,
+    bool syncClashTemplate = false,
+  }) => _serial(() async {
+    final subs = _readSubscriptionsSync();
+    final idx = subs.indexWhere((s) => s.id == id);
+    if (idx == -1) {
+      await _prefs.remove('$_kClashTemplatePrefix$id');
+      return null;
+    }
+    final updated = transform(subs[idx]);
+    if (updated == null) return null;
+    subs[idx] = updated;
+    await _writeSubscriptions(subs);
+    if (syncClashTemplate) {
+      final key = '$_kClashTemplatePrefix$id';
+      if (clashTemplate == null) {
+        await _prefs.remove(key);
+      } else {
+        await _prefs.setString(key, clashTemplate);
+      }
+    }
+    return updated;
+  });
+
   String? getClashTemplate(String subscriptionId) =>
       _prefs.getString('$_kClashTemplatePrefix$subscriptionId');
 
@@ -409,6 +446,21 @@ class StorageService {
           await _prefs.setString(key, template);
         }
       });
+
+  Future<void> replaceClashTemplates(
+    Map<String, String> templates, {
+    required Iterable<String> subscriptionIds,
+  }) => _serial(() async {
+    for (final id in subscriptionIds) {
+      final key = '$_kClashTemplatePrefix$id';
+      final tpl = templates[id];
+      if (tpl == null || tpl.isEmpty) {
+        await _prefs.remove(key);
+      } else {
+        await _prefs.setString(key, tpl);
+      }
+    }
+  });
 
   Future<void> deleteSubscription(String id) => _serial(() async {
     final subs = _readSubscriptionsSync();

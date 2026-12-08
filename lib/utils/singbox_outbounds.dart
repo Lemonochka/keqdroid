@@ -468,12 +468,30 @@ class SingboxOutbounds {
 
   static Map<String, dynamic>? _config(String raw) {
     final text = raw.trim();
-    if (!text.startsWith('{')) return null;
-    final Object? decoded;
-    try {
-      decoded = jsonDecode(text);
-    } on FormatException {
-      return null;
+    final startsWithComment =
+        text.startsWith('//') || text.startsWith('/*');
+    if (!text.startsWith('{') && !startsWithComment) return null;
+    Object? decoded;
+    if (startsWithComment) {
+      final clean = _stripJsoncComments(text).trimLeft();
+      if (!clean.startsWith('{')) return null;
+      try {
+        decoded = jsonDecode(clean);
+      } on FormatException {
+        return null;
+      }
+    } else {
+      try {
+        decoded = jsonDecode(text);
+      } on FormatException {
+        final clean = _stripJsoncComments(text).trimLeft();
+        if (!clean.startsWith('{')) return null;
+        try {
+          decoded = jsonDecode(clean);
+        } on FormatException {
+          return null;
+        }
+      }
     }
     if (decoded is! Map) return null;
     final config = decoded.cast<String, dynamic>();
@@ -485,6 +503,62 @@ class SingboxOutbounds {
       return null;
     }
     return config;
+  }
+
+  static String _stripJsoncComments(String input) {
+    final out = StringBuffer();
+    var inString = false;
+    for (var i = 0; i < input.length; i++) {
+      final c = input.codeUnitAt(i);
+      if (inString) {
+        out.writeCharCode(c);
+        if (c == 0x5C && i + 1 < input.length) {
+          i++;
+          out.writeCharCode(input.codeUnitAt(i));
+        } else if (c == 0x22) {
+          inString = false;
+        }
+        continue;
+      }
+      if (c == 0x22) {
+        inString = true;
+        out.writeCharCode(c);
+        continue;
+      }
+      if (c == 0x2F && i + 1 < input.length) {
+        final next = input.codeUnitAt(i + 1);
+        if (next == 0x2F) {
+          i += 2;
+          while (i < input.length && input.codeUnitAt(i) != 0x0A) {
+            i++;
+          }
+          if (i < input.length) out.writeCharCode(0x0A);
+          continue;
+        }
+        if (next == 0x2A) {
+          i += 2;
+          var hadNewline = false;
+          while (i < input.length) {
+            final cur = input.codeUnitAt(i);
+            if (cur == 0x2A &&
+                i + 1 < input.length &&
+                input.codeUnitAt(i + 1) == 0x2F) {
+              i++;
+              break;
+            }
+            if (cur == 0x0A) {
+              out.writeCharCode(0x0A);
+              hadNewline = true;
+            }
+            i++;
+          }
+          if (!hadNewline) out.writeCharCode(0x20);
+          continue;
+        }
+      }
+      out.writeCharCode(c);
+    }
+    return out.toString();
   }
 
   static String _header(Object? headers, String name) {

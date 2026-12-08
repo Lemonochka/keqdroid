@@ -18,7 +18,8 @@ String? movedSubscriptionUrl(
     if (at == null || !RegExp(r'^[a-z0-9.-]+\.[a-z0-9-]+$').hasMatch(at.host)) {
       return null;
     }
-    to = from.replace(host: at.host, port: at.hasPort ? at.port : null);
+    final explicitPort = at.hasPort || RegExp(r':\d+$').hasMatch(domain);
+    to = from.replace(host: at.host, port: explicitPort ? at.port : null);
   }
   if (to == null || !to.hasAuthority || to.host.isEmpty) return null;
   if (to.scheme != 'https' && to.scheme != 'http') return null;

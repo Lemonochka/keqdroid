@@ -23,22 +23,23 @@ Future<void> pasteSubscriptionFromClipboard(
   final text = data?.text?.trim() ?? '';
   if (text.isEmpty || !context.mounted) return;
   final l10n = AppLocalizations.of(context)!;
-  final uri = Uri.tryParse(text);
-  final isUrl = uri != null && (uri.isScheme('http') || uri.isScheme('https'));
-  if (!isUrl) {
+  final url = subscriptionUrlFromPastedLine(text);
+  if (url == null) {
     _toast(context, l10n.clipboardNoSubscriptionLink);
     return;
   }
+  final uri = Uri.parse(url);
+  final host = uri.host.isNotEmpty ? uri.host : url;
   final busy = _Busy(context);
   String? message;
   try {
     final sub = Subscription.create(
-      name: uri.host.isNotEmpty ? uri.host : text,
-      url: text,
+      name: host,
+      url: url,
       nameIsAuto: true,
     );
     await ref.read(subscriptionsProvider.notifier).add(sub);
-    message = l10n.qrSubscriptionAdded(uri.host);
+    message = l10n.qrSubscriptionAdded(host);
   } catch (e) {
     if (context.mounted) message = friendlyError(e, context);
   } finally {

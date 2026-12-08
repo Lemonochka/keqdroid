@@ -12,7 +12,9 @@ import '../tunnel/tunnel_state.dart';
 import 'linux_autostart.dart';
 import 'linux_deep_links.dart';
 import 'linux_desktop_entry.dart';
+import 'linux_single_instance_socket.dart';
 import 'storage_service.dart';
+import 'windows_prefs_store.dart';
 
 class LinuxBackgroundService with WindowListener, TrayListener {
   LinuxBackgroundService._();
@@ -48,57 +50,55 @@ class LinuxBackgroundService with WindowListener, TrayListener {
   Future<void> Function()? onToggleVpn;
 
   ServerSocket? _lock;
+  String? _socketPath;
 
   Future<void> Function()? onQuit;
 
-  // абстрактный сокет с uid: TCP-порт на петле общий для всех пользователей машины
-  static InternetAddress _lockAddress() => InternetAddress(
-    '@keqdroid-${_uid() ?? 'user'}',
-    type: InternetAddressType.unix,
-  );
-
-  static int? _uid() {
-    try {
-      for (final line in File('/proc/self/status').readAsLinesSync()) {
-        if (!line.startsWith('Uid:')) continue;
-        return int.tryParse(line.split(RegExp(r'\s+'))[1]);
-      }
-    } catch (_) {}
-    return null;
-  }
-
-  static const _addressInUse = 98;
-
   Future<bool> ensureSingleInstance() async {
-    final address = _lockAddress();
+    final link = LinuxDeepLinks.launchLink();
     try {
-      _lock = await ServerSocket.bind(address, 0);
-      _lock!.listen(_readPeer);
-      return true;
-    } on SocketException catch (e) {
-      if (e.osError?.errorCode != _addressInUse) {
-        AppLogger.instance.warn(
-          'Single-instance lock unavailable, starting without it',
-          error: e,
-        );
+      final acquired = await LinuxSingleInstanceSocket.acquireOrNotifyPrimary(
+        launchLink: link,
+        startedInTray: LinuxAutostart.startedInTray(),
+        peerMessage: peerMessage(link),
+        onPeer: _readPeer,
+      );
+      if (acquired.isPrimary) {
+        _lock = acquired.server;
+        _socketPath = acquired.socketPath;
         return true;
       }
-      final link = LinuxDeepLinks.launchLink();
-      // второй запуск при входе поднял бы окно, которое первый спрятал в трей
-      if (link == null && LinuxAutostart.startedInTray()) return false;
-      try {
-        final s = await Socket.connect(
-          address,
-          0,
-          timeout: const Duration(seconds: 2),
-        );
-        s.add(utf8.encode(peerMessage(link)));
-        await s.flush();
-        // close, а не destroy: первому нужен конец потока, чтобы дочитать ссылку
-        await s.close();
-      } catch (_) {}
       return false;
+    } catch (e) {
+      AppLogger.instance.warn(
+        'Single-instance lock unavailable, starting without it',
+        error: e,
+      );
+      return true;
     }
+  }
+
+  Future<void> _closeSingleInstanceLock() async {
+    final lock = _lock;
+    final sockPath = _socketPath;
+    _lock = null;
+    _socketPath = null;
+    try {
+      await lock?.close();
+    } catch (_) {}
+    LinuxSingleInstanceSocket.cleanupSocketFile(sockPath);
+  }
+
+  static Future<void> flushPersistenceBeforeExit() async {
+    try {
+      await StorageService.flushInstance();
+    } catch (_) {}
+    try {
+      await WindowsPrefsStore.flushInstance();
+    } catch (_) {}
+    try {
+      await AppLogger.instance.flush();
+    } catch (_) {}
   }
 
   @visibleForTesting
@@ -135,6 +135,7 @@ class LinuxBackgroundService with WindowListener, TrayListener {
 
   @visibleForTesting
   void handlePeerMessage(String message) {
+    if (message.trim().isEmpty) return;
     unawaitedShow();
     if (!message.startsWith('link ')) return;
     final link = LinuxDeepLinks.fromCommandLine(['', message.substring(5)]);
@@ -449,6 +450,8 @@ class LinuxBackgroundService with WindowListener, TrayListener {
       } catch (e) {
         AppLogger.instance.warn('Signal quit hook failed', error: e);
       }
+      await _closeSingleInstanceLock();
+      await flushPersistenceBeforeExit();
       exit(0);
     }
 
@@ -469,6 +472,8 @@ class LinuxBackgroundService with WindowListener, TrayListener {
     }
     _boundsSaveDebounce?.cancel();
     await _saveWindowBounds();
+    await _closeSingleInstanceLock();
+    await flushPersistenceBeforeExit();
     try {
       await trayManager.destroy();
     } catch (_) {}

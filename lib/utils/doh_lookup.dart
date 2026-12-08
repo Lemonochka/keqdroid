@@ -184,14 +184,7 @@ class DohLookup {
       }
     }
 
-    if (localHttpProxyPort != null && !allowDirectFallback) {
-      return null;
-    }
-
-    // на Android пакет приложения исключён из TUN: при живом VPN системный getaddrinfo ушёл бы мимо туннеля
-    if (Platform.isAndroid &&
-        localHttpProxyPort != null &&
-        systemLookup == null) {
+    if (localHttpProxyPort != null) {
       return null;
     }
 
@@ -418,7 +411,40 @@ class DohLookup {
     }
 
     if (core.dnsSplitDirectDomains &&
+        core.dnsSplitApplies &&
         _matchesDirectDomainRule(lower, settings.directRules)) {
+      if (!core.dnsUseCustom) {
+        return (
+          endpoints: const [],
+          isDefaultPublic: false,
+          letCoreResolve: false,
+        );
+      }
+      final customLines = [
+        for (final line in core.dnsServers.split(RegExp(r'[\r\n,;]+')))
+          if (line.trim().isNotEmpty &&
+              XrayCoreSettings.xrayDnsEntry(line) != null)
+            line.trim(),
+      ];
+      if (customLines.isNotEmpty) {
+        final first = customLines.first;
+        final firstDoh = _ipLiteralDohUrls([first]);
+        if (firstDoh.isNotEmpty) {
+          return (
+            endpoints: firstDoh,
+            isDefaultPublic: false,
+            letCoreResolve: false,
+          );
+        }
+        final lowerFirst = first.toLowerCase();
+        final wantsSystem =
+            lowerFirst == 'localhost' || lowerFirst == 'system';
+        return (
+          endpoints: const [],
+          isDefaultPublic: false,
+          letCoreResolve: !wantsSystem,
+        );
+      }
       return (
         endpoints: const [],
         isDefaultPublic: false,
@@ -1190,6 +1216,9 @@ class DohLookup {
   static ({String name, int nextOffset})? _readName(Uint8List b, int start) {
     final labels = <String>[];
     var o = start;
+    var jumpLimit = start;
+    var jumps = 0;
+    var wireLen = 1;
     var nextAfterHeader = -1;
     for (var hops = 0; hops < 128; hops++) {
       if (o >= b.length) return null;
@@ -1203,13 +1232,16 @@ class DohLookup {
       }
       if ((len & 0xc0) == 0xc0) {
         if (o + 2 > b.length) return null;
-        if (nextAfterHeader < 0) nextAfterHeader = o + 2;
         final ptr = ((len & 0x3f) << 8) | b[o + 1];
-        if (ptr >= b.length) return null;
+        if (ptr < 12 || ptr >= jumpLimit || ++jumps > 16) return null;
+        if (nextAfterHeader < 0) nextAfterHeader = o + 2;
+        jumpLimit = ptr;
         o = ptr;
         continue;
       }
       if ((len & 0xc0) != 0 || o + 1 + len > b.length) return null;
+      wireLen += 1 + len;
+      if (wireLen > 255) return null;
       labels.add(String.fromCharCodes(b, o + 1, o + 1 + len));
       o += 1 + len;
     }

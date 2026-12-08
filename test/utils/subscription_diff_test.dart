@@ -24,10 +24,10 @@ void main() {
       );
     });
 
-    test('reordering the same items is NOT a change (compared by id)', () {
+    test('reordering the same items IS a change', () {
       expect(
         subscriptionsDiffer([_sub('a'), _sub('b')], [_sub('b'), _sub('a')]),
-        isFalse,
+        isTrue,
       );
     });
 

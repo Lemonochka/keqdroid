@@ -57,12 +57,22 @@ Future<void> main(List<String> args) async {
       if (Platform.isMacOS) {
         MacosAutostart.captureLaunchArgs(args);
       }
+      if (Platform.isLinux) {
+        LinuxDeepLinks.captureLaunchLink();
+        final primary = await LinuxBackgroundService.instance
+            .ensureSingleInstance();
+        if (!primary) {
+          exit(0);
+        }
+      }
       // до всего остального: ошибка до runApp иначе не оставит следа
       await AppLogger.instance.enableFileLog();
       KequiLog.onWarn = (msg, {error}) =>
           AppLogger.instance.warn(msg, error: error);
       if (Platform.isWindows) {
         HttpOverrides.global = WindowsSystemTrust();
+      }
+      if (Platform.isWindows || Platform.isLinux) {
         WindowsPrefsStore.register();
       }
       await PrefsRecovery.prepare();
@@ -84,12 +94,6 @@ Future<void> main(List<String> args) async {
       } else if (Platform.isLinux || Platform.isMacOS) {
         await DesktopBackgroundService.init();
         if (Platform.isLinux) {
-          final primary = await LinuxBackgroundService.instance
-              .ensureSingleInstance();
-          if (!primary) {
-            exit(0);
-          }
-          LinuxDeepLinks.captureLaunchLink();
           await LinuxTunnelBackend.cleanupStaleState();
           await LinuxBackgroundService.instance.initWindowAndTray();
         } else if (Platform.isMacOS) {

@@ -29,13 +29,17 @@ import '../utils/awg_profile.dart';
 import '../utils/clash_template.dart';
 import '../utils/custom_clash_config.dart';
 import '../utils/custom_xray_config.dart';
+import '../utils/hysteria_uri.dart';
 import '../utils/identity_presets.dart';
 import '../utils/mieru_uri.dart';
 import '../utils/protocol_filter.dart';
 import '../utils/provider_routing.dart';
+import '../utils/proxy_link.dart';
+import '../utils/raw_share_uri.dart';
 import '../utils/routing_profiles.dart';
 import '../utils/same_server_key.dart';
 import '../utils/singbox_outbounds.dart';
+import '../utils/socks_uri.dart';
 import '../utils/subscription_url.dart';
 import '../utils/ssr_uri.dart';
 import '../core/exceptions.dart';
@@ -137,6 +141,7 @@ class SubscriptionFetchResult {
   final int? usedBytes;
   final int? totalBytes;
   final DateTime? expiresAt;
+  final bool hasUserInfo;
 
   final String? usedUserAgent;
 
@@ -151,6 +156,7 @@ class SubscriptionFetchResult {
     required this.usedBytes,
     required this.totalBytes,
     required this.expiresAt,
+    this.hasUserInfo = false,
     required this.usedUserAgent,
     required this.profile,
     this.routing,
@@ -415,7 +421,8 @@ class SubscriptionService {
               final blocked = await DohLookup.hostResolvesToDisallowedViaProxy(
                 uri.host,
                 proxyPort: proxyPort,
-                isDisallowed: isDisallowedAddress,
+                isDisallowed: (addr) =>
+                    isDisallowedAddress(addr) || _isBenchmarkFakeIpAddress(addr),
                 settings: settingsResolver?.call(),
               );
               if (blocked) {
@@ -582,7 +589,49 @@ class SubscriptionService {
         clean.split('.').any((p) => p.length > 1 && p.startsWith('0'))) {
       return true;
     }
-    return isDisallowedAddress(addr);
+    return isDisallowedAddress(addr) || _isBenchmarkFakeIpAddress(addr);
+  }
+
+  static bool _isBenchmarkFakeIpv4Bytes(List<int> b, {int offset = 0}) =>
+      b[offset] == 198 && (b[offset + 1] == 18 || b[offset + 1] == 19);
+
+  static bool _isBenchmarkFakeIpAddress(InternetAddress addr) {
+    final b = addr.rawAddress;
+    if (addr.type == InternetAddressType.IPv4) {
+      return _isBenchmarkFakeIpv4Bytes(b);
+    }
+    if (addr.type == InternetAddressType.IPv6) {
+      final v4Mapped =
+          b.take(10).every((x) => x == 0) && b[10] == 0xff && b[11] == 0xff;
+      final v4Compat = b.take(12).every((x) => x == 0);
+      final v4Siit =
+          b.take(8).every((x) => x == 0) &&
+          b[8] == 0xff &&
+          b[9] == 0xff &&
+          b[10] == 0 &&
+          b[11] == 0;
+      final nat64WellKnown =
+          b[0] == 0x00 &&
+          b[1] == 0x64 &&
+          b[2] == 0xff &&
+          b[3] == 0x9b &&
+          b.skip(4).take(8).every((x) => x == 0);
+      final isatap =
+          (b[8] == 0x00 || b[8] == 0x02) &&
+          b[9] == 0x00 &&
+          b[10] == 0x5e &&
+          b[11] == 0xfe;
+      if ((v4Mapped || v4Compat || v4Siit || nat64WellKnown || isatap) &&
+          _isBenchmarkFakeIpv4Bytes(b, offset: 12)) {
+        return true;
+      }
+      if (b[0] == 0x20 &&
+          b[1] == 0x02 &&
+          _isBenchmarkFakeIpv4Bytes(b, offset: 2)) {
+        return true;
+      }
+    }
+    return false;
   }
 
   static bool isDisallowedAddress(InternetAddress addr) {
@@ -595,7 +644,43 @@ class SubscriptionService {
     if (addr.type == InternetAddressType.IPv6) {
       if (b.every((x) => x == 0)) return true; // ::
       if ((b[0] & 0xfe) == 0xfc) return true; // fc00::/7 ULA
-      // ::ffff:x.x.x.x, ::x.x.x.x, ::ffff:0:x.x.x.x, NAT64 64:ff9b:: и 6to4 2002::
+      // Discard-Only 0100::/64 (RFC 6666)
+      if (b[0] == 0x01 &&
+          b[1] == 0x00 &&
+          b[2] == 0 &&
+          b[3] == 0 &&
+          b[4] == 0 &&
+          b[5] == 0 &&
+          b[6] == 0 &&
+          b[7] == 0) {
+        return true;
+      }
+      // Teredo 2001:0000::/32 (RFC 4380)
+      if (b[0] == 0x20 && b[1] == 0x01 && b[2] == 0x00 && b[3] == 0x00) {
+        return true;
+      }
+      // Benchmarking 2001:0002::/48 (RFC 5180)
+      if (b[0] == 0x20 &&
+          b[1] == 0x01 &&
+          b[2] == 0x00 &&
+          b[3] == 0x02 &&
+          b[4] == 0x00 &&
+          b[5] == 0x00) {
+        return true;
+      }
+      // Documentation 2001:0db8::/32 (RFC 3849)
+      if (b[0] == 0x20 && b[1] == 0x01 && b[2] == 0x0d && b[3] == 0xb8) {
+        return true;
+      }
+      // NAT64 Local-Use 64:ff9b:1::/48 (RFC 8215)
+      if (b[0] == 0x00 &&
+          b[1] == 0x64 &&
+          b[2] == 0xff &&
+          b[3] == 0x9b &&
+          b[4] == 0x00 &&
+          b[5] == 0x01) {
+        return true;
+      }
       final v4Mapped =
           b.take(10).every((x) => x == 0) && b[10] == 0xff && b[11] == 0xff;
       final v4Compat = b.take(12).every((x) => x == 0);
@@ -605,9 +690,18 @@ class SubscriptionService {
           b[9] == 0xff &&
           b[10] == 0 &&
           b[11] == 0;
-      final nat64 =
-          b[0] == 0x00 && b[1] == 0x64 && b[2] == 0xff && b[3] == 0x9b;
-      if ((v4Mapped || v4Compat || v4Siit || nat64) &&
+      final nat64WellKnown =
+          b[0] == 0x00 &&
+          b[1] == 0x64 &&
+          b[2] == 0xff &&
+          b[3] == 0x9b &&
+          b.skip(4).take(8).every((x) => x == 0);
+      final isatap =
+          (b[8] == 0x00 || b[8] == 0x02) &&
+          b[9] == 0x00 &&
+          b[10] == 0x5e &&
+          b[11] == 0xfe;
+      if ((v4Mapped || v4Compat || v4Siit || nat64WellKnown || isatap) &&
           _isDisallowedIpv4Bytes(b, offset: 12)) {
         return true;
       }
@@ -686,15 +780,94 @@ class SubscriptionService {
     if (a0 == 127) return true; // 127/8
     if (a0 == 169 && a1 == 254) return true; // 169.254/16
     if (a0 == 172 && a1 >= 16 && a1 <= 31) return true; // 172.16/12
+    if (a0 == 192 && a1 == 0 && b[offset + 2] == 0) return true; // 192.0.0.0/24
     if (a0 == 192 && a1 == 168) return true; // 192.168/16
     if (a0 == 100 && a1 >= 64 && a1 <= 127) return true; // CGNAT 100.64/10
     if (a0 >= 224) return true; // 224/4 multicast и 240/4 reserved
     return false;
   }
 
+  static String _normalizeWgPublicKey(String raw) {
+    final trimmed = raw.trim();
+    if (trimmed.isEmpty) return '';
+    try {
+      return base64.normalize(
+        trimmed.replaceAll('-', '+').replaceAll('_', '/'),
+      );
+    } on FormatException {
+      return trimmed;
+    }
+  }
+
+  static String _tryDecodePercent(String raw) {
+    if (!raw.contains('%')) return raw;
+    try {
+      return Uri.decodeComponent(raw);
+    } on Object {
+      return raw;
+    }
+  }
+
   // ключ без query: REALITY-провайдеры ротируют sid/spx/pbk, а сервер тот же
   static String _stableKey(String rawConfig) {
     try {
+      if (CustomClashConfig.looksLikeClash(rawConfig)) {
+        final clash = CustomClashConfig.tryParse(rawConfig);
+        if (clash != null) {
+          if (clash.usesProviders) {
+            final providers = (clash.map['proxy-providers'] as Map?)?.keys
+                .map((e) => e.toString())
+                .toList();
+            providers?.sort();
+            return 'clash-providers:${providers?.join(',') ?? ''}'
+                '@${clash.remarks.toLowerCase()}';
+          }
+          if (clash.proxies.isNotEmpty) {
+            final p = clash.proxies.firstWhere(
+              (x) => CustomClashConfig.serverOf(x).address.isNotEmpty,
+              orElse: () => clash.proxies.first,
+            );
+            final ep = CustomClashConfig.serverOf(p);
+            final type = (p['type'] ?? '').toString().trim().toLowerCase();
+            if (type == 'wireguard') {
+              var rawPub = (p['public-key'] ?? '').toString().trim();
+              final peers = p['peers'];
+              if (rawPub.isEmpty &&
+                  peers is List &&
+                  peers.isNotEmpty &&
+                  peers.first is Map) {
+                rawPub = ((peers.first as Map)['public-key'] ?? '')
+                    .toString()
+                    .trim();
+              }
+              final pubKey = _normalizeWgPublicKey(rawPub);
+              return 'awg:$pubKey@${ep.address.toLowerCase()}:${ep.port}';
+            }
+            String cred = '';
+            for (final k in const [
+              'uuid',
+              'password',
+              'psk',
+              'token',
+              'auth-str',
+              'auth_str',
+            ]) {
+              final v = (p[k] ?? '').toString().trim();
+              if (v.isNotEmpty) {
+                cred = k == 'uuid' ? v.toLowerCase() : v;
+                break;
+              }
+            }
+            if (cred.isEmpty && p['username'] != null) {
+              cred =
+                  '${(p['username'] ?? '').toString().trim()}:'
+                  '${(p['password'] ?? '').toString().trim()}';
+            }
+            return 'clash:$type:$cred@${ep.address.toLowerCase()}:${ep.port}';
+          }
+        }
+      }
+
       if (CustomXrayConfig.looksLikeJson(rawConfig)) {
         final custom = CustomXrayConfig.tryParse(rawConfig);
         if (custom != null) {
@@ -706,7 +879,8 @@ class SubscriptionService {
 
       if (AwgProfile.isAwgConfig(rawConfig)) {
         final profile = AwgProfile.parse(rawConfig);
-        return 'awg:${profile.peer.publicKey.trim()}'
+        final pubKey = _normalizeWgPublicKey(profile.peer.publicKey);
+        return 'awg:$pubKey'
             '@${profile.endpointHost.toLowerCase()}:${profile.endpointPort}';
       }
 
@@ -719,13 +893,16 @@ class SubscriptionService {
         }
       }
 
-      // Uri.parse не берёт порт вида host:20000-20050, и ключ уходил бы в запасной вариант, меняясь вместе с именем
-      final uri = Uri.parse(SubscriptionBodyParser.parsableUri(rawConfig));
-      final host = uri.host.toLowerCase();
-      final port = uri.port.toString();
+      if (SocksLink.isSocks(rawConfig)) {
+        final socks = SocksLink.tryParse(rawConfig);
+        if (socks != null) {
+          return 'socks:${socks.username}:${socks.password}'
+              '@${socks.host.toLowerCase()}:${socks.port}';
+        }
+      }
 
       // у SSR имя внутри base64, ключ по сырой ссылке менялся бы при переименовании
-      if (rawConfig.toLowerCase().startsWith('ssr://')) {
+      if (rawConfig.trimLeft().toLowerCase().startsWith('ssr://')) {
         final ssr = SsrLink.tryParse(rawConfig);
         if (ssr != null) {
           return 'ssr:${ssr.password}@'
@@ -734,42 +911,115 @@ class SubscriptionService {
       }
 
       // из сырой строки: uri.host портит регистр base64, и ключ уходил бы в запасной вариант вместе с именем
-      if (rawConfig.toLowerCase().startsWith('vmess://')) {
+      if (rawConfig.trimLeft().toLowerCase().startsWith('vmess://')) {
         try {
-          final payload = rawConfig.substring('vmess://'.length);
+          final trimmed = rawConfig.trim();
+          final payload = trimmed.substring('vmess://'.length);
           final decoded = SubscriptionBodyParser.tryDecodeBase64Flexible(
             payload,
           );
-          // не декодировалось: формат AEAD (#716), uuid там же, где у vless
           if (decoded == null) {
-            return 'vmess:${uri.userInfo.toLowerCase()}@$host:$port';
+            final parsed = ProxyLink.parseStandardUri(trimmed);
+            final host = (parsed?.host ?? '').toLowerCase();
+            final port = (parsed != null && parsed.port > 0)
+                ? parsed.port.toString()
+                : '443';
+            final user = _tryDecodePercent(
+              parsed?.uri.userInfo ?? '',
+            ).toLowerCase();
+            return 'vmess:$user@$host:$port';
           }
           final json = jsonDecode(decoded) as Map<String, dynamic>;
           final id = (json['id'] as String? ?? '').toLowerCase();
-          final add = (json['add'] as String? ?? '').toLowerCase();
-          final portJ = json['port']?.toString() ?? port;
+          final add = ProxyLink.unbracketHost(
+            (json['add'] as String? ?? '').trim(),
+          ).toLowerCase();
+          final portJ = json['port']?.toString() ?? '443';
           return 'vmess:$id@$add:$portJ';
         } catch (_) {
-          return 'vmess:@$host:$port';
+          final parsed = ProxyLink.parseStandardUri(rawConfig);
+          return 'vmess:@${(parsed?.host ?? '').toLowerCase()}:${parsed?.port ?? 0}';
         }
       }
 
-      final schemeLower = uri.scheme.toLowerCase();
-      if (schemeLower == 'hysteria' ||
-          schemeLower == 'hysteria2' ||
-          schemeLower == 'hy2') {
-        final qp = uri.queryParameters;
-        var auth = qp['auth'] ?? qp['password'] ?? '';
-        if (auth.isEmpty && uri.userInfo.isNotEmpty) {
-          auth = Uri.decodeComponent(uri.userInfo);
+      if (rawConfig.trimLeft().toLowerCase().startsWith('ss://')) {
+        final norm = ProxyLink.tryNormalizeShadowsocks(rawConfig);
+        final parsed = ProxyLink.parseStandardUri(norm);
+        if (parsed != null) {
+          var creds = _tryDecodePercent(parsed.uri.userInfo);
+          if (!creds.contains(':')) {
+            final b64 = SubscriptionBodyParser.tryDecodeBase64Flexible(creds);
+            if (b64 != null && b64.contains(':')) creds = b64;
+          }
+          return 'ss:$creds@${parsed.host.toLowerCase()}:${parsed.port}';
         }
-        return '$schemeLower:$auth@$host:$port';
       }
 
-      final userInfo = schemeLower == 'vless'
-          ? uri.userInfo.toLowerCase()
-          : uri.userInfo;
-      return '$schemeLower:$userInfo@$host:$port';
+      final parsed = ProxyLink.parseStandardUri(
+        SubscriptionBodyParser.parsableUri(rawConfig),
+      );
+      if (parsed != null) {
+        final uri = parsed.uri;
+        final schemeLower = uri.scheme.toLowerCase();
+        final host = parsed.host.toLowerCase();
+        if (schemeLower == 'hysteria' ||
+            schemeLower == 'hysteria2' ||
+            schemeLower == 'hy2') {
+          Map<String, String> qp;
+          try {
+            qp = uri.queryParameters;
+          } catch (_) {
+            qp = const {};
+          }
+          var auth = (qp['auth'] ?? qp['password'] ?? '').trim();
+          if (auth.isEmpty && uri.userInfo.isNotEmpty) {
+            final decodedUser = _tryDecodePercent(uri.userInfo);
+            auth = decodedUser.endsWith(':')
+                ? decodedUser.substring(0, decodedUser.length - 1)
+                : decodedUser;
+          }
+          final hyPort = HysteriaLinkParams.port(rawConfig);
+          final prefix = schemeLower == 'hysteria' ? 'hysteria' : 'hysteria2';
+          return '$prefix:$auth@$host:$hyPort';
+        }
+        final effectivePort =
+            parsed.port == 0 &&
+                const {'trojan', 'vless', 'tuic', 'anytls'}.contains(
+                  schemeLower,
+                )
+            ? 443
+            : parsed.port;
+        var userInfo = _tryDecodePercent(uri.userInfo);
+        if (schemeLower == 'vless') {
+          userInfo = userInfo.toLowerCase();
+        } else if (schemeLower == 'tuic') {
+          final colon = userInfo.indexOf(':');
+          userInfo = colon >= 0
+              ? '${userInfo.substring(0, colon).toLowerCase()}${userInfo.substring(colon)}'
+              : userInfo.toLowerCase();
+        }
+        return '$schemeLower:$userInfo@$host:$effectivePort';
+      }
+
+      final raw = RawShareUri.parse(rawConfig.trim());
+      if (raw != null) {
+        final schemeLower = raw.scheme.toLowerCase();
+        final host = ProxyLink.unbracketHost(raw.host).toLowerCase();
+        final rawPort = int.tryParse(raw.port) ?? 0;
+        final port =
+            rawPort == 0 &&
+                const {'trojan', 'vless', 'tuic', 'anytls'}.contains(
+                  schemeLower,
+                )
+            ? 443
+            : rawPort;
+        final user = _tryDecodePercent(raw.userInfo);
+        final normUser = schemeLower == 'vless' ? user.toLowerCase() : user;
+        return '$schemeLower:$normUser@$host:$port';
+      }
+
+      final noFragment = rawConfig.split('#').first;
+      return noFragment.substring(0, noFragment.length.clamp(0, 80));
     } catch (_) {
       final noFragment = rawConfig.split('#').first;
       return noFragment.substring(0, noFragment.length.clamp(0, 80));
@@ -822,6 +1072,7 @@ class SubscriptionService {
         usedBytes: result.usedBytes,
         totalBytes: result.totalBytes,
         expiresAt: result.expiresAt,
+        hasUserInfo: result.hasUserInfo,
         usedUserAgent: result.usedUserAgent,
         profile: result.profile,
         routing: result.routing,
@@ -893,6 +1144,7 @@ class SubscriptionService {
 
       int? usedBytes, totalBytes;
       DateTime? expiresAt;
+      var hasUserInfo = _hasUserInfoHeader(response.headers);
 
       final headerMetaInitial = _parseUserInfoHeader(response.headers);
       profile = _parseProfileHeaders(response.headers);
@@ -945,6 +1197,7 @@ class SubscriptionService {
           looksLikeHtml = _hasHtmlMarkup(effectiveBody);
           usedUserAgent =
               uaResponse.requestOptions.headers['User-Agent'] as String?;
+          hasUserInfo = hasUserInfo || _hasUserInfoHeader(uaResponse.headers);
           if (usedBytes == null || totalBytes == null || expiresAt == null) {
             final headerMetaUa = _parseUserInfoHeader(uaResponse.headers);
             profile = _parseProfileHeaders(uaResponse.headers);
@@ -967,9 +1220,12 @@ class SubscriptionService {
             SubscriptionBodyParser.extractConfigsFromHtml(effectiveBody) ??
             const [];
         if (htmlConfigs.isEmpty) {
+          final realPageUrl = response.realUri.toString();
           htmlConfigs = await _crawlHtmlForSubscriptionConfigs(
             html: effectiveBody,
-            pageUrl: url,
+            pageUrl: realPageUrl.isNotEmpty ? realPageUrl : url,
+            userAgent: usedUserAgent ?? initialUa,
+            hwidHeaders: hwidHeaders,
             cancelToken: cancelToken,
           );
         }
@@ -1044,6 +1300,9 @@ class SubscriptionService {
         usedBytes: usedBytes,
         totalBytes: totalBytes,
         expiresAt: expiresAt,
+        hasUserInfo:
+            hasUserInfo ||
+            SubscriptionBodyParser.hasBodyUserInfoLine(effectiveBody),
         usedUserAgent: usedUserAgent,
         profile: payload.profile,
         routing:
@@ -1151,10 +1410,14 @@ class SubscriptionService {
 
     try {
       final headerMeta = _parseUserInfoHeader(response.headers);
+      final needMeta =
+          headerMeta.usedBytes == null ||
+          headerMeta.totalBytes == null ||
+          headerMeta.expiresAt == null;
       final payload = await _parsePayloadOffThread(
         body,
         headerProfile: _parseProfileHeaders(response.headers),
-        needMeta: false,
+        needMeta: needMeta,
         includeSkippedSummary: false,
       );
       if (payload.configs.isEmpty) {
@@ -1165,11 +1428,15 @@ class SubscriptionService {
           'Clash template not parsed: ${payload.templateError}',
         );
       }
+      final bodyMeta = payload.meta;
       return SubscriptionFetchResult(
         configs: payload.configs,
-        usedBytes: headerMeta.usedBytes,
-        totalBytes: headerMeta.totalBytes,
-        expiresAt: headerMeta.expiresAt,
+        usedBytes: headerMeta.usedBytes ?? bodyMeta?.usedBytes,
+        totalBytes: headerMeta.totalBytes ?? bodyMeta?.totalBytes,
+        expiresAt: headerMeta.expiresAt ?? bodyMeta?.expiresAt,
+        hasUserInfo:
+            _hasUserInfoHeader(response.headers) ||
+            SubscriptionBodyParser.hasBodyUserInfoLine(body),
         usedUserAgent: null,
         profile: payload.profile,
         routing:
@@ -1383,7 +1650,9 @@ class SubscriptionService {
             if (htmlConfigs.isEmpty && resp.statusCode < 400) {
               htmlConfigs = await _crawlHtmlForSubscriptionConfigs(
                 html: body,
-                pageUrl: candidate,
+                pageUrl: currentUri.toString(),
+                userAgent: pinnedUserAgent ?? browserUserAgent,
+                hwidHeaders: effectiveHwidHeaders,
               );
             }
             if (htmlConfigs.isNotEmpty) {
@@ -1757,20 +2026,11 @@ class SubscriptionService {
   void _throwIfRemnawaveHwidHeadersIndicateError(
     Headers headers, {
     required String url,
+    bool hwidEnabled = true,
   }) {
     if (_headerEquals(headers, 'x-device-error', 'limit_reached')) {
       throw SubscriptionFetchException(
         'Provider device limit reached for this subscription. Remove old device in panel or raise limit.',
-        url: url,
-      );
-    }
-    final active = _headerEquals(headers, 'x-hwid-active', 'true');
-    if (!active) {
-      return;
-    }
-    if (_headerEquals(headers, 'x-hwid-not-supported', 'true')) {
-      throw SubscriptionFetchException(
-        'Remnawave requires HWID, but server marked this client as not supported.',
         url: url,
       );
     }
@@ -1780,6 +2040,14 @@ class SubscriptionService {
     if (maxReached) {
       throw SubscriptionFetchException(
         'Remnawave device limit reached for this subscription. Remove old device in panel or raise limit.',
+        url: url,
+      );
+    }
+    final active = _headerEquals(headers, 'x-hwid-active', 'true');
+    if ((active || hwidEnabled) &&
+        _headerEquals(headers, 'x-hwid-not-supported', 'true')) {
+      throw SubscriptionFetchException(
+        'Remnawave requires HWID, but server marked this client as not supported.',
         url: url,
       );
     }
@@ -1861,6 +2129,22 @@ class SubscriptionService {
       final decoded = tryDecode(raw);
       if (decoded != null) return decoded;
     }
+    if (raw.contains('%')) {
+      final percentRun = RegExp(r'(?:%[0-9A-Fa-f]{2})+');
+      if (percentRun.hasMatch(raw)) {
+        return raw.replaceAllMapped(percentRun, (m) {
+          try {
+            final decoded = Uri.decodeComponent(m.group(0)!);
+            final hasControl = decoded.runes.any(
+              (r) => r < 0x20 && r != 0x09 && r != 0x0A,
+            );
+            return hasControl ? m.group(0)! : decoded;
+          } catch (_) {
+            return m.group(0)!;
+          }
+        });
+      }
+    }
     return raw;
   }
 
@@ -1873,6 +2157,15 @@ class SubscriptionService {
     return uri.toString();
   }
 
+  static bool _hasUserInfoHeader(Headers headers) {
+    final userInfo =
+        headers.value('x-subscription-userinfo') ??
+        headers.value('subscription-userinfo') ??
+        headers.value('userinfo') ??
+        headers.value('x-userinfo');
+    return userInfo != null && userInfo.trim().isNotEmpty;
+  }
+
   static ({int? usedBytes, int? totalBytes, DateTime? expiresAt})
   _parseUserInfoHeader(Headers headers) {
     final userInfo =
@@ -1883,34 +2176,7 @@ class SubscriptionService {
     if (userInfo == null || userInfo.isEmpty) {
       return (usedBytes: null, totalBytes: null, expiresAt: null);
     }
-
-    int? upload, download, totalBytes;
-    DateTime? expiresAt;
-    final parts = userInfo.split(';');
-    for (final part in parts) {
-      final eqIdx = part.indexOf('=');
-      if (eqIdx == -1) continue;
-      final k = part.substring(0, eqIdx).trim().toLowerCase();
-      final v = int.tryParse(part.substring(eqIdx + 1).trim());
-      if (v == null) continue;
-      switch (k) {
-        case 'upload':
-          upload = v;
-        case 'download':
-          download = v;
-        case 'total':
-          totalBytes = v;
-        case 'expire':
-          if (v > 0) {
-            final dt = DateTime.fromMillisecondsSinceEpoch(v * 1000);
-            if (dt.isAfter(DateTime(2000))) expiresAt = dt;
-          }
-      }
-    }
-    final usedBytes = (upload != null || download != null)
-        ? (upload ?? 0) + (download ?? 0)
-        : null;
-    return (usedBytes: usedBytes, totalBytes: totalBytes, expiresAt: expiresAt);
+    return SubscriptionBodyParser.parseUserInfoString(userInfo);
   }
 
   Future<Response<String>?> _retryWithSubscriptionUserAgents(
@@ -2053,6 +2319,122 @@ class SubscriptionService {
   }
 
   static ({
+    String net,
+    String endpoint,
+    String hostHeader,
+    String sni,
+    String derivedName,
+  })
+  _transportHint(String rawConfig, ServerItem probe) {
+    final derivedName = probe.derivedName;
+    final trimmed = rawConfig.trim();
+    if (CustomClashConfig.looksLikeClash(trimmed)) {
+      final clash = CustomClashConfig.tryParse(trimmed);
+      final p = clash?.proxies.firstOrNull;
+      if (p != null) {
+        final net = (p['network'] ?? p['net'] ?? '')
+            .toString()
+            .trim()
+            .toLowerCase();
+        String endpoint = '';
+        String hostHeader = '';
+        final wsOpts = p['ws-opts'];
+        final grpcOpts = p['grpc-opts'];
+        final h2Opts = p['h2-opts'];
+        if (wsOpts is Map) {
+          endpoint = (wsOpts['path'] ?? '').toString().trim();
+          final headers = wsOpts['headers'];
+          if (headers is Map) {
+            hostHeader = (headers['Host'] ?? headers['host'] ?? '')
+                .toString()
+                .trim()
+                .toLowerCase();
+          }
+        } else if (grpcOpts is Map) {
+          endpoint = (grpcOpts['grpc-service-name'] ?? '').toString().trim();
+        } else if (h2Opts is Map) {
+          final path = h2Opts['path'];
+          endpoint = path is List
+              ? (path.firstOrNull ?? '').toString().trim()
+              : (path ?? '').toString().trim();
+          final h = h2Opts['host'];
+          hostHeader =
+              (h is List ? (h.firstOrNull ?? '') : (h ?? ''))
+                  .toString()
+                  .trim()
+                  .toLowerCase();
+        }
+        final sni = (p['servername'] ?? p['sni'] ?? '')
+            .toString()
+            .trim()
+            .toLowerCase();
+        return (
+          net: net,
+          endpoint: endpoint,
+          hostHeader: hostHeader,
+          sni: sni,
+          derivedName: derivedName,
+        );
+      }
+    }
+    if (trimmed.toLowerCase().startsWith('vmess://')) {
+      final json = ProxyLink.tryDecodeVmessJson(trimmed);
+      if (json != null) {
+        final net = (json['net'] ?? '').toString().trim().toLowerCase();
+        final endpoint = (json['path'] ?? json['serviceName'] ?? '')
+            .toString()
+            .trim();
+        final hostHeader = (json['host'] ?? '').toString().trim().toLowerCase();
+        final sni = (json['sni'] ?? '').toString().trim().toLowerCase();
+        return (
+          net: net,
+          endpoint: endpoint,
+          hostHeader: hostHeader,
+          sni: sni,
+          derivedName: derivedName,
+        );
+      }
+    }
+    final parsed = ProxyLink.parseStandardUri(
+      SubscriptionBodyParser.parsableUri(trimmed),
+    );
+    if (parsed != null) {
+      Map<String, String> qp;
+      try {
+        qp = parsed.uri.queryParameters;
+      } catch (_) {
+        qp = const {};
+      }
+      String pick(List<String> keys) {
+        for (final k in keys) {
+          final v = (qp[k] ?? '').trim();
+          if (v.isNotEmpty) return v;
+        }
+        return '';
+      }
+
+      final net = pick(['type', 'net']).toLowerCase();
+      final endpoint = pick(['path', 'serviceName', 'seed']);
+      final hostHeader = pick(['host', 'authority']).toLowerCase();
+      final sni = pick(['sni', 'peer']).toLowerCase();
+      return (
+        net: net,
+        endpoint: endpoint,
+        hostHeader: hostHeader,
+        sni: sni,
+        derivedName: derivedName,
+      );
+    }
+    return (
+      net: '',
+      endpoint: '',
+      hostHeader: '',
+      sni: '',
+      derivedName: derivedName,
+    );
+  }
+
+  static ({
     List<ServerItem> servers,
     Map<String, int> protocolCounts,
     String? activeConfig,
@@ -2077,9 +2459,10 @@ class SubscriptionService {
     ServerItem probeOf(String raw) =>
         probes.putIfAbsent(raw, () => ServerItem.fromRaw(raw));
 
-    final oldByStableKey = <String, ServerItem>{
-      for (final s in oldServers) stableKeyOf(s.config): s,
-    };
+    final oldByStableKey = <String, List<ServerItem>>{};
+    for (final s in oldServers) {
+      oldByStableKey.putIfAbsent(stableKeyOf(s.config), () => []).add(s);
+    }
 
     // точный дубль давал два сервера с одним id и duplicate ValueKey в списке;
     // выбранная или помеченная копия остаётся вместо первой, иначе выбор слетал бы при обновлении
@@ -2106,36 +2489,131 @@ class SubscriptionService {
     final uniqueConfigs = kept.isEmpty ? deduped : kept;
 
     final oldByExactConfig = <String, List<ServerItem>>{};
+    final oldBySameKey = <String, List<ServerItem>>{};
     for (final s in oldServers) {
       oldByExactConfig.putIfAbsent(s.config, () => []).add(s);
+      oldBySameKey.putIfAbsent(sameServerKeyOf(s.config), () => []).add(s);
     }
 
-    // близкие конфиги могут сойтись на одном stable-ключе, второму новый id
     final usedOldIds = <String>{};
-    final matched = uniqueConfigs.map((config) {
+    final matched = List<ServerItem?>.filled(uniqueConfigs.length, null);
+
+    // проход 1: сначала точные совпадения и копии с тем же sameServerKey резервируют свои id
+    for (var i = 0; i < uniqueConfigs.length; i++) {
+      final config = uniqueConfigs[i];
       final exactCandidates = oldByExactConfig[config];
       if (exactCandidates != null) {
         for (final candidate in exactCandidates) {
-          if (usedOldIds.add(candidate.id)) return candidate;
+          if (usedOldIds.add(candidate.id)) {
+            matched[i] = candidate;
+            break;
+          }
         }
       }
-
-      final key = stableKeyOf(config);
-      final stableMatch = oldByStableKey[key];
-      if (stableMatch != null && usedOldIds.add(stableMatch.id)) {
-        // правленный руками конфиг не затираем, пока сервер тот же
-        if (stableMatch.configOverridden) return stableMatch;
-        // узел мог смениться, запасной режим проверится заново
-        return stableMatch.copyWith(config: config, namesFallbackAt: null);
+    }
+    for (var i = 0; i < uniqueConfigs.length; i++) {
+      if (matched[i] != null) continue;
+      final config = uniqueConfigs[i];
+      final sameCandidates = oldBySameKey[sameServerKeyOf(config)];
+      if (sameCandidates != null) {
+        for (final candidate in sameCandidates) {
+          if (usedOldIds.add(candidate.id)) {
+            matched[i] = candidate.configOverridden
+                ? candidate
+                : candidate.copyWith(config: config);
+            break;
+          }
+        }
       }
-      return null;
-    }).toList();
+    }
+
+    // проход 2: среди серверов с общим stableKey выбираем лучший по транспорту/пути/SNI/имени
+    final hints =
+        <
+          String,
+          ({
+            String net,
+            String endpoint,
+            String hostHeader,
+            String sni,
+            String derivedName,
+          })
+        >{};
+    ({
+      String net,
+      String endpoint,
+      String hostHeader,
+      String sni,
+      String derivedName,
+    })
+    hintOf(String raw) =>
+        hints.putIfAbsent(raw, () => _transportHint(raw, probeOf(raw)));
+
+    for (var i = 0; i < uniqueConfigs.length; i++) {
+      if (matched[i] != null) continue;
+      final config = uniqueConfigs[i];
+      final bucket = oldByStableKey[stableKeyOf(config)];
+      if (bucket == null) continue;
+      final available = [
+        for (final cand in bucket)
+          if (!usedOldIds.contains(cand.id)) cand,
+      ];
+      if (available.isEmpty) continue;
+      ServerItem chosen;
+      if (available.length == 1) {
+        chosen = available.single;
+      } else {
+        final want = hintOf(config);
+        final nameCounts = <String, int>{};
+        for (final cand in available) {
+          final n = hintOf(cand.config).derivedName;
+          nameCounts[n] = (nameCounts[n] ?? 0) + 1;
+        }
+        var bestScore = -1;
+        chosen = available.first;
+        for (final cand in available) {
+          final got = hintOf(cand.config);
+          var score = 0;
+          if (got.net == want.net &&
+              got.endpoint == want.endpoint &&
+              got.hostHeader == want.hostHeader &&
+              got.sni == want.sni &&
+              got.derivedName == want.derivedName) {
+            score = 4;
+          } else if (got.net == want.net &&
+              got.endpoint == want.endpoint &&
+              got.hostHeader == want.hostHeader &&
+              (want.net.isNotEmpty ||
+                  want.endpoint.isNotEmpty ||
+                  want.hostHeader.isNotEmpty)) {
+            score = 3;
+          } else if ((got.net == want.net &&
+                  want.sni.isNotEmpty &&
+                  got.sni == want.sni) ||
+              (want.derivedName.isNotEmpty &&
+                  got.derivedName == want.derivedName &&
+                  nameCounts[got.derivedName] == 1)) {
+            score = 2;
+          } else if (want.net.isNotEmpty && got.net == want.net) {
+            score = 1;
+          }
+          if (score > bestScore) {
+            bestScore = score;
+            chosen = cand;
+          }
+        }
+      }
+      usedOldIds.add(chosen.id);
+      matched[i] = chosen.configOverridden
+          ? chosen
+          : chosen.copyWith(config: config, namesFallbackAt: null);
+    }
 
     // провайдер сменил адрес, uuid или первый выход json-сервера: узнаём по имени и протоколу,
     // иначе сервер приходил новым, без пинга и выбранным сервером переставал быть
     String nameKey(String config) {
       final probe = probeOf(config);
-      return '${probe.protocol}|${probe.derivedName}';
+      return '${protocolFilterKey(probe.protocol)}|${probe.derivedName}';
     }
 
     final unmatchedOld = <String, List<ServerItem>>{};
@@ -2321,11 +2799,22 @@ class SubscriptionService {
     );
   }
 
+  static bool _isSameOrSubdomainOf(String candidateHost, String baseHost) =>
+      candidateHost == baseHost || candidateHost.endsWith('.$baseHost');
+
   Future<List<String>> _crawlHtmlForSubscriptionConfigs({
     required String html,
     required String pageUrl,
+    required String userAgent,
+    required Map<String, String> hwidHeaders,
     CancelToken? cancelToken,
   }) async {
+    final baseUri = Uri.tryParse(pageUrl);
+    final baseHost = _normalizeSafeHost(baseUri?.host ?? '');
+    if (baseUri == null || baseHost == null || baseHost.isEmpty) {
+      return const [];
+    }
+    final baseScheme = baseUri.scheme.toLowerCase();
     final visited = <String>{pageUrl};
     var frontier = SubscriptionBodyParser.extractSubscriptionUrlsFromHtml(
       html,
@@ -2340,11 +2829,31 @@ class SubscriptionService {
       for (final u in frontier) {
         if (reqCount >= maxRequests) break;
         if (!visited.add(u)) continue;
+        final candUri = Uri.tryParse(u);
+        final candHost = _normalizeSafeHost(candUri?.host ?? '');
+        if (candUri == null ||
+            candHost == null ||
+            !_isSameOrSubdomainOf(candHost, baseHost)) {
+          continue;
+        }
+        if (baseScheme == 'https' && candUri.scheme.toLowerCase() != 'https') {
+          continue;
+        }
         if (!isSafeUrl(u)) continue;
         reqCount++;
         try {
-          final resp = await _getSubscription(u, cancelToken: cancelToken);
+          final resp = await _getSubscription(
+            u,
+            cancelToken: cancelToken,
+            options: _hwidOptions({'User-Agent': userAgent, ...hwidHeaders}),
+          );
           if (resp.statusCode != 200) continue;
+          final respHost = _normalizeSafeHost(resp.realUri.host);
+          if (respHost != null &&
+              respHost.isNotEmpty &&
+              !_isSameOrSubdomainOf(respHost, baseHost)) {
+            continue;
+          }
           final rawBody = resp.data ?? '';
           _throwIfBodyTooLarge(rawBody, url: u);
           final body = rawBody.trim();
@@ -2548,6 +3057,25 @@ class SubscriptionService {
       final move = await _followMove(sub, fetched, cancelToken);
       final result = move.result;
 
+      var effectiveExcluded = sub.excludedProtocols;
+      if (isRealStorage && existedAtStart) {
+        final liveBeforeMerge = (await _storage.getSubscriptions())
+            .where((s) => s.id == sub.id)
+            .firstOrNull;
+        if (liveBeforeMerge == null ||
+            normalizeSubscriptionUrl(liveBeforeMerge.url) !=
+                normalizeSubscriptionUrl(sub.url)) {
+          return UpdateResult(
+            success: false,
+            subscription: liveBeforeMerge ?? sub,
+            error: liveBeforeMerge == null
+                ? 'Subscription removed'
+                : 'Subscription URL changed',
+          );
+        }
+        effectiveExcluded = liveBeforeMerge.excludedProtocols;
+      }
+
       final activeId = _storage.getActiveServerId();
       final oldServers = (await _storage.getServers())
           .where((s) => s.subscriptionId == sub.id)
@@ -2555,7 +3083,7 @@ class SubscriptionService {
 
       final reconcileInput = (
         subscriptionId: sub.id,
-        excludedProtocols: sub.excludedProtocols,
+        excludedProtocols: effectiveExcluded,
         activeId: activeId,
         oldServers: oldServers,
         rawConfigs: result.configs,
@@ -2591,7 +3119,7 @@ class SubscriptionService {
             if (overrideRemovedOrReverted) {
               return _reconcileSubscriptionServers((
                 subscriptionId: sub.id,
-                excludedProtocols: sub.excludedProtocols,
+                excludedProtocols: effectiveExcluded,
                 activeId: _storage.getActiveServerId(),
                 oldServers: liveSub,
                 rawConfigs: result.configs,
@@ -2601,7 +3129,7 @@ class SubscriptionService {
               baselineById: baselineById,
               latestServers: liveAll,
               subscriptionId: sub.id,
-              excludedProtocols: sub.excludedProtocols,
+              excludedProtocols: effectiveExcluded,
               reconciled: rec,
             );
           },
@@ -2616,16 +3144,6 @@ class SubscriptionService {
         servers = merged;
       } else {
         await _storage.replaceServersBySubscription(sub.id, servers);
-      }
-      // серверы уже записаны: без шаблона они работают узлами, как раньше
-      try {
-        await _storage.setClashTemplate(sub.id, result.clashTemplate);
-      } catch (e, st) {
-        AppLogger.instance.warn(
-          'Clash template not saved',
-          error: e,
-          stackTrace: st,
-        );
       }
 
       if (activeId != null &&
@@ -2650,34 +3168,100 @@ class SubscriptionService {
         }
       }
 
-      final wasFirstFetch = sub.lastUpdatedAt == null;
-      final updated = sub
-          .copyWith(
-            url: move.url,
-            lastUpdatedAt: DateTime.now(),
-            usedBytes: result.usedBytes,
-            totalBytes: result.totalBytes,
-            expiresAt: result.expiresAt,
-            serverCount: servers.length,
-            protocolCounts: reconciled.protocolCounts,
-            // закреплённый UA не сохраняем как рабочий, иначе после выключения подмены он действовал бы молча
-            userAgent: sub.fetchIdentity.activeUserAgent != null
-                ? null
-                : result.usedUserAgent,
-          )
-          .withProfileHeaders(
-            title: result.profile.title,
-            announce: result.profile.announce,
-            supportUrl: result.profile.supportUrl,
-            webPageUrl: result.profile.webPageUrl,
-            // интервал панели только при первой загрузке, дальше его выбирает пользователь
-            updateIntervalHours: wasFirstFetch
-                ? result.profile.updateIntervalHours
-                : null,
-            fallbackUrl: result.profile.fallbackUrl,
-            remindExpiry: result.profile.remindExpiry,
+      Subscription applyNetworkUpdate(Subscription base) {
+        final adoptInterval =
+            base.lastUpdatedAt == null &&
+            base.updateIntervalHours == sub.updateIntervalHours;
+        final nextUserAgent = base.fetchIdentity.activeUserAgent != null
+            ? base.userAgent
+            : (result.usedUserAgent ?? base.userAgent);
+        final nextExpiresAt =
+            result.expiresAt ?? (result.hasUserInfo ? null : base.expiresAt);
+        return Subscription(
+          id: base.id,
+          name: base.name,
+          url: move.url,
+          lastUpdatedAt: DateTime.now(),
+          usedBytes: result.usedBytes ?? base.usedBytes,
+          totalBytes: result.totalBytes ?? base.totalBytes,
+          expiresAt: nextExpiresAt,
+          autoUpdate: base.autoUpdate,
+          serverCount: servers.length,
+          updateIntervalHours: base.updateIntervalHours,
+          userAgent: nextUserAgent,
+          providerTitle: base.providerTitle,
+          announce: base.announce,
+          supportUrl: base.supportUrl,
+          webPageUrl: base.webPageUrl,
+          nameIsAuto: base.nameIsAuto,
+          fetchIdentity: base.fetchIdentity,
+          cardThemeId: base.cardThemeId,
+          cardThemeInServers: base.cardThemeInServers,
+          hiddenCardElements: base.hiddenCardElements,
+          cardVeil: base.cardVeil,
+          autoSelectVisible: base.autoSelectVisible,
+          autoSelect: base.autoSelect,
+          fallbackUrl: base.fallbackUrl,
+          remindExpiry: base.remindExpiry,
+          groupChoices: base.groupChoices,
+          excludedProtocols: base.excludedProtocols,
+          protocolCounts: reconciled.protocolCounts,
+        ).withProfileHeaders(
+          title: result.profile.title,
+          announce: result.profile.announce,
+          supportUrl: result.profile.supportUrl,
+          webPageUrl: result.profile.webPageUrl,
+          updateIntervalHours: adoptInterval
+              ? result.profile.updateIntervalHours
+              : null,
+          fallbackUrl: result.profile.fallbackUrl,
+          remindExpiry: result.profile.remindExpiry,
+        );
+      }
+
+      late final Subscription updated;
+      if (isRealStorage && existedAtStart) {
+        final savedSub = await _storage.updateExistingSubscription(
+          sub.id,
+          (live) {
+            if (normalizeSubscriptionUrl(live.url) !=
+                normalizeSubscriptionUrl(sub.url)) {
+              return null;
+            }
+            return applyNetworkUpdate(live);
+          },
+          clashTemplate: result.clashTemplate,
+          syncClashTemplate: true,
+        );
+        if (savedSub == null) {
+          final stillExists = (await _storage.getSubscriptions()).any(
+            (s) => s.id == sub.id,
           );
-      await _storage.upsertSubscription(updated);
+          if (!stillExists) {
+            await _storage.deleteServersBySubscription(sub.id);
+          }
+          return UpdateResult(
+            success: false,
+            subscription: sub,
+            error: stillExists
+                ? 'Subscription URL changed'
+                : 'Subscription removed',
+          );
+        }
+        updated = savedSub;
+      } else {
+        try {
+          await _storage.setClashTemplate(sub.id, result.clashTemplate);
+        } catch (e, st) {
+          AppLogger.instance.warn(
+            'Clash template not saved',
+            error: e,
+            stackTrace: st,
+          );
+        }
+        updated = applyNetworkUpdate(sub);
+        await _storage.upsertSubscription(updated);
+      }
       final routingChanged = await _applyProviderRouting(
         updated,
         result.routing,

@@ -13,6 +13,7 @@ import '../models/server_item.dart';
 import '../models/tun_settings.dart';
 import '../services/vpn_engine.dart';
 import '../services/windows_desktop_service.dart';
+import '../tunnel/linux_tunnel_backend.dart';
 import '../tunnel/macos_tunnel_backend.dart';
 import '../tunnel/vpn_backend.dart';
 import '../tunnel/windows_tunnel_backend.dart';
@@ -52,16 +53,8 @@ class _PingDns {
   final _waiters = Queue<Completer<void>>();
   int _active = 0;
 
-  static String _unbracketAndTrimDots(String raw) {
-    var clean = raw.trim();
-    if (clean.startsWith('[') && clean.endsWith(']') && clean.length > 2) {
-      clean = clean.substring(1, clean.length - 1);
-    }
-    while (clean.endsWith('.')) {
-      clean = clean.substring(0, clean.length - 1);
-    }
-    return clean;
-  }
+  static String _unbracketAndTrimDots(String raw) =>
+      PingService.unbracketHost(raw);
 
   Future<String?> resolve(ServerItem server) async {
     final host = _unbracketAndTrimDots(server.address);
@@ -127,26 +120,111 @@ class PingResult {
 }
 
 class PingService {
+  @visibleForTesting
+  static Future<List<InternetAddress>> Function(String host)? debugSystemLookup;
+
+  static String unbracketHost(String raw) {
+    var clean = raw.trim();
+    while (clean.endsWith('.')) {
+      clean = clean.substring(0, clean.length - 1);
+    }
+    if (clean.startsWith('[') && clean.endsWith(']') && clean.length >= 2) {
+      clean = clean.substring(1, clean.length - 1).trim();
+    }
+    while (clean.endsWith('.')) {
+      clean = clean.substring(0, clean.length - 1);
+    }
+    return clean;
+  }
+
+  static Future<InternetAddress?> _resolvePingTargetAddress(
+    String rawHost, {
+    String? resolvedServerIp,
+    AppSettings? settings,
+    int? localHttpProxyPort,
+    bool disallowSystemDns = false,
+    int timeoutSeconds = 5,
+  }) async {
+    final clean = unbracketHost(rawHost);
+    if (clean.isEmpty ||
+        clean.startsWith('-') ||
+        clean == '0.0.0.0' ||
+        clean == '::') {
+      return null;
+    }
+    final literal = InternetAddress.tryParse(clean);
+    if (literal != null) return literal;
+
+    if (resolvedServerIp != null && resolvedServerIp.trim().isNotEmpty) {
+      final pre = InternetAddress.tryParse(unbracketHost(resolvedServerIp));
+      if (pre != null) return pre;
+    }
+
+    final noSysDns = disallowSystemDns || localHttpProxyPort != null;
+    final dohIp = await DohLookup.resolveServerAddress(
+      clean,
+      settings: settings,
+      localHttpProxyPort: localHttpProxyPort,
+      allowDirectFallback: !noSysDns,
+      systemLookup: noSysDns ? null : debugSystemLookup,
+    );
+    if (dohIp != null) {
+      final parsed = InternetAddress.tryParse(unbracketHost(dohIp));
+      if (parsed != null) return parsed;
+    }
+    if (noSysDns) return null;
+
+    try {
+      final lookup = debugSystemLookup;
+      final list = lookup != null
+          ? await lookup(clean)
+          : await InternetAddress.lookup(
+              clean,
+            ).timeout(Duration(seconds: timeoutSeconds));
+      return list.isEmpty ? null : list.first;
+    } catch (_) {
+      return null;
+    }
+  }
+
   static Future<PingResult> pingTcp(
     ServerItem server, {
     int timeoutSeconds = 5,
+    String? resolvedServerIp,
+    AppSettings? settings,
+    int? localHttpProxyPort,
+    bool disallowSystemDns = false,
   }) async {
     final protocol = server.protocol;
     // AmneziaWG не отвечает ни на tcp-коннект, ни на случайный udp, остаётся ICMP
     if (protocol == 'awg') {
-      return _pingIcmp(server, timeoutSeconds: timeoutSeconds);
+      return _pingIcmp(
+        server,
+        timeoutSeconds: timeoutSeconds,
+        resolvedServerIp: resolvedServerIp,
+        settings: settings,
+        localHttpProxyPort: localHttpProxyPort,
+        disallowSystemDns: disallowSystemDns,
+      );
     }
     if (protocol == 'hysteria' ||
         protocol == 'hysteria2' ||
         protocol == 'hy2' ||
         protocol == 'tuic') {
-      return _pingHysteria(server, timeoutSeconds: timeoutSeconds);
+      return _pingHysteria(
+        server,
+        timeoutSeconds: timeoutSeconds,
+        resolvedServerIp: resolvedServerIp,
+        settings: settings,
+        localHttpProxyPort: localHttpProxyPort,
+        disallowSystemDns: disallowSystemDns,
+      );
     }
 
-    final address = server.address;
+    final host = unbracketHost(server.address);
     final port = server.port;
 
-    if (address.isEmpty || port == 0) {
+    if (host.isEmpty || host.startsWith('-') || port <= 0 || port > 65535) {
       return PingResult(
         serverId: server.id,
         serverName: server.displayName,
@@ -155,11 +233,28 @@ class PingService {
       );
     }
 
+    final targetAddr = await _resolvePingTargetAddress(
+      host,
+      resolvedServerIp: resolvedServerIp,
+      settings: settings,
+      localHttpProxyPort: localHttpProxyPort,
+      disallowSystemDns: disallowSystemDns,
+      timeoutSeconds: timeoutSeconds,
+    );
+    if (targetAddr == null) {
+      return PingResult(
+        serverId: server.id,
+        serverName: server.displayName,
+        success: false,
+        error: 'DNS lookup failed',
+      );
+    }
+
     Socket? socket;
     try {
       final sw = Stopwatch()..start();
       socket = await Socket.connect(
-        address,
+        targetAddr,
         port,
         timeout: Duration(seconds: timeoutSeconds),
       );
@@ -202,8 +297,12 @@ class PingService {
   static Future<PingResult> _pingIcmp(
     ServerItem server, {
     required int timeoutSeconds,
+    String? resolvedServerIp,
+    AppSettings? settings,
+    int? localHttpProxyPort,
+    bool disallowSystemDns = false,
   }) async {
-    final host = server.address;
+    final host = unbracketHost(server.address);
     // host с минусом ping принял бы за флаг
     if (host.isEmpty || host.startsWith('-')) {
       return PingResult(
@@ -214,24 +313,42 @@ class PingService {
         pingType: PingType.icmp,
       );
     }
+    final targetAddr = await _resolvePingTargetAddress(
+      host,
+      resolvedServerIp: resolvedServerIp,
+      settings: settings,
+      localHttpProxyPort: localHttpProxyPort,
+      disallowSystemDns: disallowSystemDns,
+      timeoutSeconds: timeoutSeconds,
+    );
+    if (targetAddr == null) {
+      return PingResult(
+        serverId: server.id,
+        serverName: server.displayName,
+        success: false,
+        error: 'DNS lookup failed',
+        pingType: PingType.icmp,
+      );
+    }
+    final targetIp = targetAddr.address;
     try {
       final timeoutMs = timeoutSeconds * 1000;
-      final safeHost = RegExp(r'^[A-Za-z0-9._:\-]+$').hasMatch(host);
+      final safeHost = RegExp(r'^[A-Za-z0-9._:\-]+$').hasMatch(targetIp);
       final sw = Stopwatch()..start();
       final ProcessResult result;
       if (Platform.isWindows && safeHost) {
         // chcp 65001: иначе на русской Windows вывод в OEM-кодировке, и мс не парсится
         result = await Process.run('cmd', [
           '/c',
-          'chcp 65001>nul & ping -n 1 -w $timeoutMs $host',
+          'chcp 65001>nul & ping -n 1 -w $timeoutMs $targetIp',
         ], stdoutEncoding: utf8).timeout(Duration(seconds: timeoutSeconds + 3));
       } else {
         // On macOS ping -W expects milliseconds, while Linux expects seconds.
         final args = Platform.isWindows
-            ? ['-n', '1', '-w', '$timeoutMs', host]
+            ? ['-n', '1', '-w', '$timeoutMs', targetIp]
             : Platform.isMacOS
-            ? ['-c', '1', '-W', '$timeoutMs', host]
-            : ['-c', '1', '-W', '$timeoutSeconds', host];
+            ? ['-c', '1', '-W', '$timeoutMs', targetIp]
+            : ['-c', '1', '-W', '$timeoutSeconds', targetIp];
         result = await Process.run(
           'ping',
           args,
@@ -285,6 +402,10 @@ class PingService {
   static Future<PingResult> _pingHysteria(
     ServerItem server, {
     required int timeoutSeconds,
+    String? resolvedServerIp,
+    AppSettings? settings,
+    int? localHttpProxyPort,
+    bool disallowSystemDns = false,
   }) async {
     final params = HysteriaLinkParams.fromConfig(server.config);
     if (params.hasSalamanderObfs) {
@@ -296,12 +417,44 @@ class PingService {
       );
     }
 
-    final udp = await _pingUdp(server, timeoutSeconds: timeoutSeconds);
+    final host = unbracketHost(server.address);
+    if (host.isEmpty || host.startsWith('-') || server.port <= 0 || server.port > 65535) {
+      return PingResult(
+        serverId: server.id,
+        serverName: server.displayName,
+        success: false,
+        error: 'Invalid server address or port',
+      );
+    }
+
+    final targetAddr = await _resolvePingTargetAddress(
+      host,
+      resolvedServerIp: resolvedServerIp,
+      settings: settings,
+      localHttpProxyPort: localHttpProxyPort,
+      disallowSystemDns: disallowSystemDns,
+      timeoutSeconds: timeoutSeconds,
+    );
+    if (targetAddr == null) {
+      return PingResult(
+        serverId: server.id,
+        serverName: server.displayName,
+        success: false,
+        error: 'DNS lookup failed',
+      );
+    }
+
+    final udp = await _pingUdp(
+      server,
+      timeoutSeconds: timeoutSeconds,
+      targetAddress: targetAddr,
+    );
     if (udp.success) return udp;
 
     final tcp = await _pingTcpReachability(
       server,
       timeoutSeconds: timeoutSeconds,
+      targetAddress: targetAddr,
     );
     if (tcp.success) {
       return PingResult(
@@ -323,10 +476,15 @@ class PingService {
   static Future<PingResult> _pingTcpReachability(
     ServerItem server, {
     required int timeoutSeconds,
+    InternetAddress? targetAddress,
+    String? resolvedServerIp,
+    AppSettings? settings,
+    int? localHttpProxyPort,
+    bool disallowSystemDns = false,
   }) async {
-    final address = server.address;
+    final host = unbracketHost(server.address);
     final port = server.port;
-    if (address.isEmpty || port == 0) {
+    if (host.isEmpty || host.startsWith('-') || port <= 0 || port > 65535) {
       return PingResult(
         serverId: server.id,
         serverName: server.displayName,
@@ -334,12 +492,30 @@ class PingService {
         error: 'Invalid server address or port',
       );
     }
+    final target =
+        targetAddress ??
+        await _resolvePingTargetAddress(
+          host,
+          resolvedServerIp: resolvedServerIp,
+          settings: settings,
+          localHttpProxyPort: localHttpProxyPort,
+          disallowSystemDns: disallowSystemDns,
+          timeoutSeconds: timeoutSeconds,
+        );
+    if (target == null) {
+      return PingResult(
+        serverId: server.id,
+        serverName: server.displayName,
+        success: false,
+        error: 'DNS lookup failed',
+      );
+    }
 
     Socket? socket;
     try {
       final sw = Stopwatch()..start();
       socket = await Socket.connect(
-        address,
+        target,
         port,
         timeout: Duration(seconds: timeoutSeconds),
       );
@@ -381,10 +557,15 @@ class PingService {
   static Future<PingResult> _pingUdp(
     ServerItem server, {
     required int timeoutSeconds,
+    InternetAddress? targetAddress,
+    String? resolvedServerIp,
+    AppSettings? settings,
+    int? localHttpProxyPort,
+    bool disallowSystemDns = false,
   }) async {
-    final address = server.address;
+    final host = unbracketHost(server.address);
     final port = server.port;
-    if (address.isEmpty || port == 0) {
+    if (host.isEmpty || host.startsWith('-') || port <= 0 || port > 65535) {
       return PingResult(
         serverId: server.id,
         serverName: server.displayName,
@@ -395,10 +576,17 @@ class PingService {
 
     RawDatagramSocket? socket;
     try {
-      final targets = await InternetAddress.lookup(
-        address,
-      ).timeout(Duration(seconds: timeoutSeconds));
-      if (targets.isEmpty) {
+      final target =
+          targetAddress ??
+          await _resolvePingTargetAddress(
+            host,
+            resolvedServerIp: resolvedServerIp,
+            settings: settings,
+            localHttpProxyPort: localHttpProxyPort,
+            disallowSystemDns: disallowSystemDns,
+            timeoutSeconds: timeoutSeconds,
+          );
+      if (target == null) {
         return PingResult(
           serverId: server.id,
           serverName: server.displayName,
@@ -406,7 +594,6 @@ class PingService {
           error: 'DNS lookup failed',
         );
       }
-      final target = targets.first;
 
       socket = await RawDatagramSocket.bind(
         target.type == InternetAddressType.IPv6
@@ -489,6 +676,7 @@ class PingService {
     String testUrl = kDefaultPingTestUrl,
     int timeoutSeconds = 15,
     String? resolvedServerIp,
+    int? localHttpProxyPort,
     Set<String> templateServers = const {},
   }) async {
     final results = await pingUrlBatch(
@@ -496,6 +684,7 @@ class PingService {
       settings,
       testUrl: testUrl,
       timeoutSeconds: timeoutSeconds,
+      localHttpProxyPort: localHttpProxyPort,
       templateServers: templateServers,
       resolvedIps: resolvedServerIp != null
           ? {server.id: resolvedServerIp}
@@ -1250,6 +1439,7 @@ class PingService {
   // с маской store.teamfortress.com уходил к Valve; выходим той сетью, что ядро туннеля
   static Future<String?> _tunBypassInterface(AppSettings settings) async {
     if (!settings.tun.autoRoute) return null;
+    if (Platform.isLinux) return _linuxTunBypassInterface();
     if (Platform.isMacOS) return _macosTunBypassInterface();
     if (!Platform.isWindows) return null;
     final backend = WindowsTunnelBackend.activeInstance;
@@ -1278,6 +1468,98 @@ class PingService {
       tunIndex: tunIndex,
       mihomoRule: cores.containsKey('mihomo'),
     );
+  }
+
+  @visibleForTesting
+  static bool linuxKernelSupportsUnprivilegedBindToDevice(String osRelease) {
+    final m = RegExp(r'^(\d+)\.(\d+)').firstMatch(osRelease.trim());
+    if (m == null) return false;
+    final major = int.tryParse(m.group(1)!) ?? 0;
+    final minor = int.tryParse(m.group(2)!) ?? 0;
+    return major > 5 || (major == 5 && minor >= 7);
+  }
+
+  static bool _isVirtualOrTunInterface(String name) {
+    final lower = name.trim().toLowerCase();
+    return lower.isEmpty ||
+        lower == 'lo' ||
+        lower.startsWith('lo') ||
+        lower.startsWith('tun') ||
+        lower.startsWith('keq') ||
+        lower.startsWith('utun') ||
+        lower.startsWith('wg');
+  }
+
+  @visibleForTesting
+  static String? parseLinuxDefaultRouteInterface(
+    String ipv4Route, {
+    String ipv6Route = '',
+  }) {
+    String? bestIface;
+    int? bestMetric;
+    for (final raw in ipv4Route.split('\n')) {
+      final line = raw.trim();
+      if (line.isEmpty) continue;
+      final cols = line.split(RegExp(r'\s+'));
+      if (cols.length < 8) continue;
+      final iface = cols[0];
+      if (_isVirtualOrTunInterface(iface)) continue;
+      if (cols[1] != '00000000' || cols[7] != '00000000') continue;
+      final flags = int.tryParse(cols[3], radix: 16) ?? 0;
+      if ((flags & 0x1) == 0 || (flags & 0x200) != 0) continue;
+      final metric = int.tryParse(cols[6]) ?? 0;
+      if (bestMetric == null || metric < bestMetric) {
+        bestMetric = metric;
+        bestIface = iface;
+      }
+    }
+    if (bestIface != null) return bestIface;
+
+    for (final raw in ipv6Route.split('\n')) {
+      final line = raw.trim();
+      if (line.isEmpty) continue;
+      final cols = line.split(RegExp(r'\s+'));
+      if (cols.length < 10) continue;
+      final iface = cols[9];
+      if (_isVirtualOrTunInterface(iface)) continue;
+      if (cols[0] != '00000000000000000000000000000000' ||
+          cols[1] != '00' ||
+          cols[3] != '00') {
+        continue;
+      }
+      final flags = int.tryParse(cols[8], radix: 16) ?? 0;
+      if ((flags & 0x1) == 0 || (flags & 0x200) != 0) continue;
+      final metric = int.tryParse(cols[5], radix: 16) ?? 0x7fffffff;
+      if (bestMetric == null || metric < bestMetric) {
+        bestMetric = metric;
+        bestIface = iface;
+      }
+    }
+    return bestIface;
+  }
+
+  static Future<String?> _linuxTunBypassInterface() async {
+    final backend = LinuxTunnelBackend.activeInstance;
+    if (backend == null ||
+        backend.activeMode != ConnectionMode.tun ||
+        backend.activeCorePids.isEmpty) {
+      return null;
+    }
+    try {
+      final release = await File('/proc/sys/kernel/osrelease').readAsString();
+      if (!linuxKernelSupportsUnprivilegedBindToDevice(release)) return null;
+      final v4File = File('/proc/net/route');
+      final v6File = File('/proc/net/ipv6_route');
+      final v4Text = v4File.existsSync() ? await v4File.readAsString() : '';
+      final v6Text = v6File.existsSync() ? await v6File.readAsString() : '';
+      final name = parseLinuxDefaultRouteInterface(v4Text, ipv6Route: v6Text);
+      if (name == null) return null;
+      final interfaces = await NetworkInterface.list();
+      return interfaces.any((i) => i.name == name) ? name : null;
+    } catch (e) {
+      AppLogger.instance.debug('Linux default route lookup failed: $e');
+      return null;
+    }
   }
 
   // на macOS ядра ставят маршруты /1..8, а default в таблице остаётся на физическом интерфейсе
@@ -1567,9 +1849,14 @@ class PingService {
   ) async {
     final byHost = <String, List<ServerItem>>{};
     for (final s in servers) {
-      final host = s.address.trim();
-      if (host.isEmpty || host == '0.0.0.0' || host == '::') continue;
-      byHost.putIfAbsent(host, () => []).add(s);
+      final host = unbracketHost(s.address);
+      if (host.isEmpty ||
+          host.startsWith('-') ||
+          host == '0.0.0.0' ||
+          host == '::') {
+        continue;
+      }
+      byHost.putIfAbsent(host.toLowerCase(), () => []).add(s);
     }
     final out = <String, String>{};
     await mapPooled(byHost.entries.toList(), _PingDns.maxConcurrent, (
@@ -1625,8 +1912,7 @@ class PingService {
     required bool tunMode,
     bool? platformAlwaysTun,
   }) {
-    // на Android активный режим в состояние не доезжает, а туннель там всегда TUN
-    final throughTun = tunMode || (platformAlwaysTun ?? Platform.isAndroid);
+    final throughTun = tunMode || (platformAlwaysTun ?? false);
     if (vpnConnected &&
         throughTun &&
         (base == PingType.tcp || base == PingType.icmp)) {
@@ -1742,16 +2028,34 @@ class PingService {
     int timeoutSeconds = 5,
     String? testUrl,
     String? resolvedServerIp,
+    int? localHttpProxyPort,
+    bool disallowSystemDns = false,
     bool vpnConnected = false,
     Set<String> templateServers = const {},
   }) async {
     final url = testUrl ?? testUrlFromSettings(settings);
     final effectiveType = effectivePingType(server, type);
+    final noSysDns =
+        disallowSystemDns || vpnConnected || localHttpProxyPort != null;
     if (effectiveType == PingType.tcp) {
-      return pingTcp(server, timeoutSeconds: timeoutSeconds);
+      return pingTcp(
+        server,
+        timeoutSeconds: timeoutSeconds,
+        resolvedServerIp: resolvedServerIp,
+        settings: settings,
+        localHttpProxyPort: localHttpProxyPort,
+        disallowSystemDns: noSysDns,
+      );
     }
     if (effectiveType == PingType.icmp) {
-      return _pingIcmp(server, timeoutSeconds: timeoutSeconds);
+      return _pingIcmp(
+        server,
+        timeoutSeconds: timeoutSeconds,
+        resolvedServerIp: resolvedServerIp,
+        settings: settings,
+        localHttpProxyPort: localHttpProxyPort,
+        disallowSystemDns: noSysDns,
+      );
     }
     if (effectiveType == PingType.speed) {
       final results = await pingSpeedBatch(
@@ -1761,6 +2065,7 @@ class PingService {
         resolvedIps: resolvedServerIp != null
             ? {server.id: resolvedServerIp}
             : null,
+        localHttpProxyPort: localHttpProxyPort,
         templateServers: templateServers,
       );
       return results.first;
@@ -1772,6 +2077,7 @@ class PingService {
       testUrl: url,
       timeoutSeconds: timeoutSeconds,
       resolvedServerIp: resolvedServerIp,
+      localHttpProxyPort: localHttpProxyPort,
       templateServers: templateServers,
     );
   }
@@ -1785,12 +2091,16 @@ class PingService {
     int batchSize = 5,
     String? testUrl,
     bool vpnConnected = false,
+    int? localHttpProxyPort,
+    bool disallowSystemDns = false,
     Future<String?> Function(ServerItem server)? resolveServerIp,
     void Function(PingResult)? onResult,
     Set<String> templateServers = const {},
   }) async {
     final url = testUrl ?? testUrlFromSettings(settings);
     final resultById = <String, PingResult>{};
+    final noSysDns =
+        disallowSystemDns || vpnConnected || localHttpProxyPort != null;
 
     final urlServers = servers
         .where((s) => effectivePingType(s, type) == PingType.url)
@@ -1814,6 +2124,7 @@ class PingService {
         settings,
         timeoutSeconds: timeoutSeconds,
         resolvedIps: ips,
+        localHttpProxyPort: localHttpProxyPort,
         onResult: onResult,
         templateServers: templateServers,
       );
@@ -1829,6 +2140,7 @@ class PingService {
         testUrl: url,
         timeoutSeconds: timeoutSeconds,
         resolveServerIp: resolveServerIp,
+        localHttpProxyPort: localHttpProxyPort,
         onResult: onResult,
         templateServers: templateServers,
       );
@@ -1837,10 +2149,34 @@ class PingService {
       }
     }
 
+    final rawSocketServers = [...tcpServers, ...icmpServers];
+    final rawIps = rawSocketServers.isEmpty
+        ? const <String, String>{}
+        : await _resolveDeduplicatedIps(
+            rawSocketServers,
+            resolveServerIp ??
+                (s) => DohLookup.resolveServerAddress(
+                  unbracketHost(s.address),
+                  settings: settings,
+                  localHttpProxyPort: localHttpProxyPort,
+                  allowDirectFallback: !noSysDns,
+                  systemLookup: noSysDns ? null : debugSystemLookup,
+                ),
+          );
+
     for (var i = 0; i < tcpServers.length; i += batchSize) {
       final batch = tcpServers.skip(i).take(batchSize).toList();
       final batchResults = await Future.wait(
-        batch.map((s) => pingTcp(s, timeoutSeconds: timeoutSeconds)),
+        batch.map(
+          (s) => pingTcp(
+            s,
+            timeoutSeconds: timeoutSeconds,
+            resolvedServerIp: rawIps[s.id],
+            settings: settings,
+            localHttpProxyPort: localHttpProxyPort,
+            disallowSystemDns: noSysDns,
+          ),
+        ),
       );
       for (final r in batchResults) {
         resultById[r.serverId] = r;
@@ -1851,7 +2187,16 @@ class PingService {
     for (var i = 0; i < icmpServers.length; i += batchSize) {
       final batch = icmpServers.skip(i).take(batchSize).toList();
       final batchResults = await Future.wait(
-        batch.map((s) => _pingIcmp(s, timeoutSeconds: timeoutSeconds)),
+        batch.map(
+          (s) => _pingIcmp(
+            s,
+            timeoutSeconds: timeoutSeconds,
+            resolvedServerIp: rawIps[s.id],
+            settings: settings,
+            localHttpProxyPort: localHttpProxyPort,
+            disallowSystemDns: noSysDns,
+          ),
+        ),
       );
       for (final r in batchResults) {
         resultById[r.serverId] = r;

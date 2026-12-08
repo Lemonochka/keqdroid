@@ -259,6 +259,44 @@ class ServerItem {
         _ensureVmessMeta();
         if (_cachedDerivedName != null) return _cachedDerivedName!;
       }
+      if (protocol == 'ssr') {
+        final ssr = SsrLink.tryParse(config);
+        if (ssr != null) {
+          final remarks = ssr.remarks.trim();
+          final host = ProxyLink.unbracketHost(ssr.host.trim());
+          return _cachedDerivedName = _sanitizeUtf16(
+            remarks.isNotEmpty ? remarks : '${_bracketHost(host)}:${ssr.port}',
+          );
+        }
+      }
+      if (protocol == 'socks') {
+        final socks = SocksLink.tryParse(config);
+        if (socks != null) {
+          final name = socks.name.trim();
+          final host = ProxyLink.unbracketHost(socks.host.trim());
+          return _cachedDerivedName = _sanitizeUtf16(
+            name.isNotEmpty ? name : '${_bracketHost(host)}:${socks.port}',
+          );
+        }
+      }
+      if (protocol == 'mieru') {
+        final mieru = MieruLink.tryParse(config);
+        if (mieru != null) {
+          final uri = Uri.tryParse(config.trim());
+          final frag = uri != null && uri.fragment.isNotEmpty
+              ? ProxyLink.decodeFragment(uri.fragment).trim()
+              : '';
+          final profile = uri?.queryParameters['profile']?.trim() ?? '';
+          final label = frag.isNotEmpty ? frag : profile;
+          final portSpec = mieru.portRange.isNotEmpty
+              ? mieru.portRange
+              : '${mieru.port ?? 0}';
+          final host = ProxyLink.unbracketHost(mieru.host.trim());
+          return _cachedDerivedName = _sanitizeUtf16(
+            label.isNotEmpty ? label : '${_bracketHost(host)}:$portSpec',
+          );
+        }
+      }
       final parsed = ProxyLink.parseStandardUri(config);
       final uri = parsed?.uri ?? Uri.parse(config);
       final raw = uri.fragment.isNotEmpty
@@ -316,6 +354,9 @@ class ServerItem {
     _ => null,
   };
 
+  static String _bracketHost(String host) =>
+      host.contains(':') && !host.startsWith('[') ? '[$host]' : host;
+
   // из сырой строки: Uri.parse приводит host к нижнему регистру, а base64 к нему чувствителен
   void _ensureVmessMeta() {
     if (_vmessMetaParsed) return;
@@ -323,16 +364,31 @@ class ServerItem {
     final json = ProxyLink.tryDecodeVmessJson(config);
     if (json != null) {
       final ps = (json['ps'] ?? '').toString().trim();
-      if (ps.isNotEmpty) _cachedDerivedName = _sanitizeUtf16(ps);
-      _cachedAddress = (json['add'] ?? '').toString().trim();
-      _cachedPort = int.tryParse((json['port'] ?? '').toString()) ?? 0;
+      final host = ProxyLink.unbracketHost((json['add'] ?? '').toString().trim());
+      final port = int.tryParse((json['port'] ?? '').toString()) ?? 0;
+      _cachedAddress = host;
+      _cachedPort = port;
+      if (ps.isNotEmpty) {
+        _cachedDerivedName = _sanitizeUtf16(ps);
+      } else if (host.isNotEmpty) {
+        _cachedDerivedName = _sanitizeUtf16(
+          port > 0 ? '${_bracketHost(host)}:$port' : host,
+        );
+      }
       return;
     }
     final aead = ProxyLink.tryParseVmessAead(config);
     if (aead != null) {
-      if (aead.name.isNotEmpty) _cachedDerivedName = _sanitizeUtf16(aead.name);
-      _cachedAddress = aead.host;
+      final host = ProxyLink.unbracketHost(aead.host);
+      _cachedAddress = host;
       _cachedPort = aead.port;
+      if (aead.name.isNotEmpty) {
+        _cachedDerivedName = _sanitizeUtf16(aead.name);
+      } else if (host.isNotEmpty) {
+        _cachedDerivedName = _sanitizeUtf16(
+          aead.port > 0 ? '${_bracketHost(host)}:${aead.port}' : host,
+        );
+      }
     }
   }
 

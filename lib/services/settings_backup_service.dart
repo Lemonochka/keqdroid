@@ -205,6 +205,14 @@ class SettingsBackupService {
         subs.map((s) => s.cardThemeId),
       );
       if (images.isNotEmpty) data['cardImages'] = images;
+      final clashTemplates = <String, String>{};
+      for (final s in subs) {
+        final tpl = storage.getClashTemplate(s.id);
+        if (tpl != null && tpl.isNotEmpty) {
+          clashTemplates[s.id] = tpl;
+        }
+      }
+      if (clashTemplates.isNotEmpty) data['clashTemplates'] = clashTemplates;
     }
 
     if (sections.contains(BackupSection.servers)) {
@@ -330,6 +338,7 @@ class SettingsBackupService {
 
     List<Subscription>? parsedSubscriptions;
     Map<String, String>? parsedCardImages;
+    Map<String, String>? parsedClashTemplates;
     if (sections.contains(BackupSection.subscriptions)) {
       final Object? raw = backup.data['subscriptions'];
       if (raw is! List) {
@@ -348,6 +357,22 @@ class SettingsBackupService {
         parsedCardImages = {
           for (final e in images.entries)
             if (e.key is String && e.value is String)
+              e.key as String: e.value as String,
+        };
+      }
+      final Object? rawTemplates = backup.data['clashTemplates'];
+      if (rawTemplates != null && rawTemplates is! Map) {
+        throw const FormatException('Invalid clashTemplates section');
+      }
+      if (rawTemplates is Map) {
+        const maxTemplateChars = 8 * 1024 * 1024;
+        final validIds = {for (final s in parsedSubscriptions) s.id};
+        parsedClashTemplates = {
+          for (final e in rawTemplates.entries)
+            if (e.key is String &&
+                e.value is String &&
+                validIds.contains(e.key) &&
+                (e.value as String).length <= maxTemplateChars)
               e.key as String: e.value as String,
         };
       }
@@ -443,6 +468,14 @@ class SettingsBackupService {
         await CardImageService.importAll(parsedCardImages);
       }
       await storage.saveSubscriptions(parsedSubscriptions);
+      for (final s in parsedSubscriptions) {
+        final tpl = parsedClashTemplates?[s.id];
+        if (tpl != null && tpl.isNotEmpty) {
+          await storage.setClashTemplate(s.id, tpl);
+        } else if (storage.getClashTemplate(s.id) != null) {
+          await storage.setClashTemplate(s.id, null);
+        }
+      }
     }
     if (parsedServers != null) {
       await storage.saveServers(parsedServers);

@@ -345,9 +345,12 @@ class SubscriptionsNotifier extends AsyncNotifier<List<Subscription>> {
 
     if (result.success) {
       if (!ref.mounted) return;
-      final subs = (state.value ?? [])
-          .map((s) => s.id == sub.id ? result.subscription : s)
-          .toList();
+      final current = state.value ?? [];
+      if (!current.any((s) => s.id == sub.id)) return;
+      final subs = [
+        for (final s in current)
+          if (s.id == sub.id) result.subscription else s,
+      ];
       state = AsyncData(subs);
       await _reloadServers();
       if (!ref.mounted) return;

@@ -416,6 +416,55 @@ class ServersNotifier extends Notifier<ServersState> {
     }
   }
 
+  static bool _isValidPortRangeList(String spec) {
+    final trimmed = spec.trim();
+    if (trimmed.isEmpty) return true;
+    for (final raw in trimmed.split(',')) {
+      final part = raw.trim();
+      if (part.isEmpty) return false;
+      final dash = part.indexOf('-');
+      if (dash < 0) {
+        final p = int.tryParse(part);
+        if (p == null || p < 1 || p > 65535) return false;
+      } else {
+        final segments = part.split('-');
+        if (segments.length != 2) return false;
+        final a = int.tryParse(segments[0].trim());
+        final b = int.tryParse(segments[1].trim());
+        if (a == null || b == null || a < 1 || b > 65535 || a > b) {
+          return false;
+        }
+      }
+    }
+    return true;
+  }
+
+  static ({int atCount, String rawPort}) _inspectAuthority(String uriText) {
+    final schemeEnd = uriText.indexOf('://');
+    if (schemeEnd < 0) return (atCount: 0, rawPort: '');
+    final rest = uriText.substring(schemeEnd + 3);
+    final cut = rest.indexOf(RegExp(r'[/?#]'));
+    final authority = cut >= 0 ? rest.substring(0, cut) : rest;
+    var atCount = 0;
+    for (var i = 0; i < authority.length; i++) {
+      if (authority.codeUnitAt(i) == 0x40) atCount++;
+    }
+    final atIdx = authority.lastIndexOf('@');
+    final hostPort = atIdx >= 0 ? authority.substring(atIdx + 1) : authority;
+    String rawPort = '';
+    if (hostPort.startsWith('[')) {
+      final closeIdx = hostPort.indexOf(']');
+      if (closeIdx >= 0 && closeIdx + 1 < hostPort.length) {
+        final tail = hostPort.substring(closeIdx + 1);
+        if (tail.startsWith(':')) rawPort = tail.substring(1);
+      }
+    } else {
+      final colonIdx = hostPort.lastIndexOf(':');
+      if (colonIdx >= 0) rawPort = hostPort.substring(colonIdx + 1);
+    }
+    return (atCount: atCount, rawPort: rawPort);
+  }
+
   static String? validateServerConfig(String rawConfig) {
     if (rawConfig.isEmpty) return 'Configuration is empty';
 
@@ -424,25 +473,56 @@ class ServersNotifier extends Notifier<ServersState> {
     }
 
     if (AwgProfile.isAwgConfig(rawConfig)) {
+      final AwgProfile profile;
       try {
-        AwgProfile.parse(rawConfig);
+        profile = AwgProfile.parse(rawConfig);
       } catch (e) {
         return 'Invalid AmneziaWG config: $e';
+      }
+      if (profile.endpointPort <= 0 || profile.endpointPort > 65535) {
+        return 'Invalid AmneziaWG config: port out of range (1..65535)';
       }
       return null;
     }
 
     if (AwgUri.looksLikeUri(rawConfig)) {
+      final AwgProfile profile;
       try {
-        AwgProfile.parse(AwgUri.toConf(rawConfig));
+        profile = AwgProfile.parse(AwgUri.toConf(rawConfig));
       } catch (e) {
         return 'Invalid AmneziaWG link: $e';
+      }
+      if (profile.endpointPort <= 0 || profile.endpointPort > 65535) {
+        return 'Invalid AmneziaWG link: port out of range (1..65535)';
       }
       return null;
     }
 
     if (CustomClashConfig.looksLikeClash(rawConfig)) {
-      return CustomClashConfig.describeProblem(rawConfig);
+      final problem = CustomClashConfig.describeProblem(rawConfig);
+      if (problem != null) return problem;
+      final clash = CustomClashConfig.tryParse(rawConfig);
+      if (clash != null && !clash.usesProviders) {
+        final hasOutOfRange = clash.proxies.any((p) {
+          final ep = CustomClashConfig.serverOf(p);
+          return ep.address.isNotEmpty && (ep.port < 0 || ep.port > 65535);
+        });
+        final hasValidEndpoint = clash.proxies.any((p) {
+          final ep = CustomClashConfig.serverOf(p);
+          if (ep.address.isEmpty) return false;
+          final range = (p['ports'] ?? p['port-range'] ?? '')
+              .toString()
+              .trim();
+          if (range.isNotEmpty && ep.port == 0) {
+            return _isValidPortRangeList(range);
+          }
+          return ep.port >= 1 && ep.port <= 65535;
+        });
+        if (hasOutOfRange || !hasValidEndpoint) {
+          return 'Invalid Clash config: port out of range (1..65535)';
+        }
+      }
+      return null;
     }
     if (SingboxOutbounds.looksLike(rawConfig)) {
       return SingboxOutbounds.describeProblem(rawConfig) ??
@@ -450,7 +530,15 @@ class ServersNotifier extends Notifier<ServersState> {
               'not as the config of one server';
     }
     if (CustomXrayConfig.looksLikeJson(rawConfig)) {
-      return CustomXrayConfig.describeProblem(rawConfig);
+      final problem = CustomXrayConfig.describeProblem(rawConfig);
+      if (problem != null) return problem;
+      final xray = CustomXrayConfig.tryParse(rawConfig);
+      if (xray != null &&
+          xray.address.isNotEmpty &&
+          (xray.port <= 0 || xray.port > 65535)) {
+        return 'Invalid Xray config: port out of range (1..65535)';
+      }
+      return null;
     }
 
     final lower = rawConfig.toLowerCase();
@@ -474,7 +562,8 @@ class ServersNotifier extends Notifier<ServersState> {
     }
 
     if (lower.startsWith('ssr://')) {
-      return SsrLink.tryParse(rawConfig) == null
+      final ssr = SsrLink.tryParse(rawConfig);
+      return ssr == null || ssr.port <= 0 || ssr.port > 65535
           ? 'Invalid SSR link: expected ssr:// with base64 of '
                 'host:port:protocol:method:obfs:password'
           : null;
@@ -495,27 +584,56 @@ class ServersNotifier extends Notifier<ServersState> {
       if (json != null) {
         final host = (json['add'] ?? '').toString().trim();
         final port = int.tryParse((json['port'] ?? '').toString()) ?? 0;
-        if (host.isEmpty || port <= 0) {
+        if (host.isEmpty || port <= 0 || port > 65535) {
           return 'Invalid vmess config: host or port missing';
         }
         return null;
       }
-      if (ProxyLink.tryParseVmessAead(rawConfig) != null) return null;
+      final aead = ProxyLink.tryParseVmessAead(rawConfig);
+      if (aead != null) {
+        if (aead.port <= 0 || aead.port > 65535) {
+          return 'Invalid vmess config: host or port missing';
+        }
+        return null;
+      }
       return 'Invalid vmess config';
     }
 
-    final parsed = ProxyLink.parseStandardUri(rawConfig);
-    if (parsed == null) return 'Invalid server config';
-    if (parsed.host.isEmpty || parsed.port <= 0) {
+    final isHy = ProxyLink.isHysteriaScheme(rawConfig);
+    final normalized = isHy
+        ? HysteriaLinkParams.splitPorts(rawConfig).$1
+        : ProxyLink.tryNormalizeShadowsocks(rawConfig.trim());
+    final authInfo = _inspectAuthority(normalized);
+    if (authInfo.atCount > 1) return 'Invalid server config';
+    if (authInfo.rawPort.isNotEmpty && int.tryParse(authInfo.rawPort) == null) {
       return 'Invalid server config: host or port missing';
     }
-    if (ProxyLink.isHysteriaScheme(rawConfig)) {
+    final parsed = ProxyLink.parseStandardUri(rawConfig);
+    if (parsed == null) return 'Invalid server config';
+    if (parsed.host.isEmpty || parsed.port <= 0 || parsed.port > 65535) {
+      return 'Invalid server config: host or port missing';
+    }
+    if (isHy) {
+      final hyParams = HysteriaLinkParams.fromConfig(rawConfig);
+      if (!_isValidPortRangeList(hyParams.mport)) {
+        return 'Invalid hysteria config: port out of range (1..65535)';
+      }
       final uri = parsed.uri;
-      final qp = uri.queryParameters;
+      Map<String, String> qp;
+      try {
+        qp = uri.queryParameters;
+      } catch (_) {
+        qp = const {};
+      }
       final auth = (qp['auth'] ?? qp['password'] ?? '').trim();
-      final fromUser = uri.userInfo.trim().isNotEmpty
-          ? Uri.decodeComponent(uri.userInfo).trim()
-          : '';
+      String fromUser = '';
+      if (uri.userInfo.trim().isNotEmpty) {
+        try {
+          fromUser = Uri.decodeComponent(uri.userInfo).trim();
+        } catch (_) {
+          fromUser = uri.userInfo.trim();
+        }
+      }
       if (auth.isEmpty && fromUser.isEmpty) {
         return 'Invalid hysteria config: add auth (query auth= / password= or userInfo before @)';
       }
@@ -568,14 +686,36 @@ class ServersNotifier extends Notifier<ServersState> {
     state = state.copyWith(servers: _preserveUnflushedAutoSkip(merged));
   }
 
+  static bool _isVpnActiveOrTransitioning(VpnState? vpnState) {
+    final status = vpnState?.status;
+    return status == VpnStatus.connected ||
+        status == VpnStatus.connecting ||
+        status == VpnStatus.disconnecting;
+  }
+
+  static bool _isTunMode(VpnState? vpnState, AppSettings settings) =>
+      (vpnState?.activeMode ?? TunnelSessionBuilder.resolveMode(settings)) ==
+      ConnectionMode.tun;
+
+  static bool _isTunActiveOrTransitioning(
+    VpnState? vpnState,
+    AppSettings settings,
+  ) =>
+      _isVpnActiveOrTransitioning(vpnState) && _isTunMode(vpnState, settings);
+
+  static bool _isRawSocketPingType(PingType type) =>
+      type == PingType.tcp || type == PingType.icmp;
+
   Future<List<PingResult>> _pingServersWithBatchedUpdates(
     List<ServerItem> servers,
   ) async {
     final results = <PingResult>[];
     final pending = <String, ({int? pingMs, String? lastPingType})>{};
+    final pendingRawIds = <String>{};
 
     final buffered = <PingResult>[];
     String? netTag;
+    var taintedByTun = false;
 
     final pingingIds = servers.map((s) => s.id).toSet();
     void stopPinging(Iterable<String> ids) {
@@ -588,22 +728,28 @@ class ServersNotifier extends Notifier<ServersState> {
     void flushBufferedToState() {
       if (buffered.isEmpty || !ref.mounted) return;
       final done = [for (final r in buffered) r.serverId];
-      final newList = [...state.servers];
-      final indexById = <String, int>{
-        for (var i = 0; i < newList.length; i++) newList[i].id: i,
-      };
-      final now = DateTime.now();
-      for (final r in buffered) {
-        final idx = indexById[r.serverId];
-        if (idx == null) continue;
-        newList[idx] = newList[idx].copyWith(
-          pingMs: r.success ? r.latencyMs : null,
-          lastTestedAt: now,
-          lastPingType: PingService.pingTypeToStored(r.pingType),
-        );
-      }
+      final toApply = [
+        for (final r in buffered)
+          if (!taintedByTun || !_isRawSocketPingType(r.pingType)) r,
+      ];
       buffered.clear();
-      state = state.copyWith(servers: newList);
+      if (toApply.isNotEmpty) {
+        final newList = [...state.servers];
+        final indexById = <String, int>{
+          for (var i = 0; i < newList.length; i++) newList[i].id: i,
+        };
+        final now = DateTime.now();
+        for (final r in toApply) {
+          final idx = indexById[r.serverId];
+          if (idx == null) continue;
+          newList[idx] = newList[idx].copyWith(
+            pingMs: r.success ? r.latencyMs : null,
+            lastTestedAt: now,
+            lastPingType: PingService.pingTypeToStored(r.pingType),
+          );
+        }
+        state = state.copyWith(servers: newList);
+      }
       pingingIds.removeAll(done);
       stopPinging(done);
     }
@@ -617,20 +763,23 @@ class ServersNotifier extends Notifier<ServersState> {
     final vpnState = await _vpnStateForPing();
     if (!ref.mounted) return results;
     final vpnConnected = vpnState?.status == VpnStatus.connected;
-    final tunMode = vpnState?.activeMode == ConnectionMode.tun;
+    final vpnActiveOrTransitioning = _isVpnActiveOrTransitioning(vpnState);
+    final tunMode = _isTunMode(vpnState, settings);
     final pingType = PingService.pingTypeForConnectionState(
       PingService.pingTypeFromSettings(settings),
-      vpnConnected: vpnConnected,
+      vpnConnected: vpnActiveOrTransitioning,
       tunMode: tunMode,
     );
     final testUrl = PingTestConfig.resolveTestUrl(settings);
 
-    final activeProxyPort = _activeLocalHttpProxyPort(ref, storage);
+    final activeProxyPort = vpnConnected
+        ? _activeLocalHttpProxyPort(ref, storage)
+        : null;
     Future<String?> resolveServerIp(ServerItem server) => _resolveFirstAddress(
-      server.address,
+      PingService.unbracketHost(server.address),
       settings: settings,
       localHttpProxyPort: activeProxyPort,
-      allowDirectFallback: activeProxyPort == null,
+      allowDirectFallback: activeProxyPort == null && !vpnActiveOrTransitioning,
     );
 
     final anySpeed = servers.any(
@@ -639,6 +788,25 @@ class ServersNotifier extends Notifier<ServersState> {
     final anyUrl = servers.any(
       (s) => PingService.effectivePingType(s, pingType) == PingType.url,
     );
+    final anyRawSocket = servers.any(
+      (s) => _isRawSocketPingType(PingService.effectivePingType(s, pingType)),
+    );
+
+    ProviderSubscription<AsyncValue<VpnState>>? tunWatchSub;
+    if (anyRawSocket) {
+      tunWatchSub = ref.listen<AsyncValue<VpnState>>(vpnStateProvider, (
+        _,
+        next,
+      ) {
+        if (_isTunActiveOrTransitioning(next.value, settings)) {
+          taintedByTun = true;
+          for (final id in pendingRawIds) {
+            pending.remove(id);
+          }
+          pendingRawIds.clear();
+        }
+      }, fireImmediately: true);
+    }
 
     final flushTimer = Timer.periodic(
       const Duration(milliseconds: 200),
@@ -658,28 +826,59 @@ class ServersNotifier extends Notifier<ServersState> {
         timeoutSeconds: anySpeed ? 20 : (anyUrl ? 8 : 5),
         batchSize: 5,
         vpnConnected: vpnConnected,
+        localHttpProxyPort: activeProxyPort,
+        disallowSystemDns: vpnActiveOrTransitioning || activeProxyPort != null,
         testUrl: testUrl,
-        resolveServerIp: (anyUrl || anySpeed) ? resolveServerIp : null,
+        resolveServerIp: resolveServerIp,
         templateServers: templateServerIds(
           servers,
           settings,
           storage.getClashTemplate,
         ),
         onResult: (result) {
+          if (anyRawSocket &&
+              !taintedByTun &&
+              ref.mounted &&
+              _isTunActiveOrTransitioning(
+                ref.read(vpnStateProvider).value,
+                settings,
+              )) {
+            taintedByTun = true;
+            for (final id in pendingRawIds) {
+              pending.remove(id);
+            }
+            pendingRawIds.clear();
+          }
+          if (taintedByTun && _isRawSocketPingType(result.pingType)) {
+            pingingIds.remove(result.serverId);
+            stopPinging([result.serverId]);
+            return;
+          }
           results.add(result);
           pending[result.serverId] = (
             pingMs: result.success ? result.latencyMs : null,
             lastPingType: PingService.pingTypeToStored(result.pingType),
           );
+          if (_isRawSocketPingType(result.pingType)) {
+            pendingRawIds.add(result.serverId);
+          }
           buffered.add(result);
         },
       );
       final summary = PingService.failureSummary(pingType, measured);
       if (summary != null) AppLogger.instance.info(summary);
     } finally {
+      tunWatchSub?.close();
       flushTimer.cancel();
       flushBufferedToState();
       stopPinging(pingingIds);
+    }
+
+    if (taintedByTun) {
+      for (final id in pendingRawIds) {
+        pending.remove(id);
+      }
+      pendingRawIds.clear();
     }
 
     if (pending.isNotEmpty && ref.mounted) {
@@ -839,6 +1038,7 @@ class ServersNotifier extends Notifier<ServersState> {
           .update((set) => {...set}..remove(serverId));
       return;
     }
+    ProviderSubscription<AsyncValue<VpnState>>? tunWatchSub;
     try {
       final storage = ref.read(storageProvider);
       final settings = await storage.getSettings();
@@ -846,23 +1046,42 @@ class ServersNotifier extends Notifier<ServersState> {
       final vpnState = await _vpnStateForPing();
       if (!ref.mounted) return;
       final vpnConnected = vpnState?.status == VpnStatus.connected;
-      final tunMode = vpnState?.activeMode == ConnectionMode.tun;
+      final vpnActiveOrTransitioning = _isVpnActiveOrTransitioning(vpnState);
+      final tunMode = _isTunMode(vpnState, settings);
       final pingType = PingService.pingTypeForConnectionState(
         PingService.pingTypeFromSettings(settings),
-        vpnConnected: vpnConnected,
+        vpnConnected: vpnActiveOrTransitioning,
         tunMode: tunMode,
       );
-      String? serverIp;
       final effectiveType = PingService.effectivePingType(server, pingType);
-      if (effectiveType == PingType.url || effectiveType == PingType.speed) {
-        final activeProxyPort = _activeLocalHttpProxyPort(ref, storage);
+      final activeProxyPort = vpnConnected
+          ? _activeLocalHttpProxyPort(ref, storage)
+          : null;
+      final cleanAddress = PingService.unbracketHost(server.address);
+      String? serverIp;
+      if (cleanAddress.isNotEmpty &&
+          !cleanAddress.startsWith('-') &&
+          cleanAddress != '0.0.0.0' &&
+          cleanAddress != '::') {
         serverIp = await _resolveFirstAddress(
-          server.address,
+          cleanAddress,
           settings: settings,
           localHttpProxyPort: activeProxyPort,
-          allowDirectFallback: activeProxyPort == null,
+          allowDirectFallback:
+              activeProxyPort == null && !vpnActiveOrTransitioning,
         );
         if (!ref.mounted) return;
+      }
+      var taintedByTun = false;
+      if (_isRawSocketPingType(effectiveType)) {
+        tunWatchSub = ref.listen<AsyncValue<VpnState>>(vpnStateProvider, (
+          _,
+          next,
+        ) {
+          if (_isTunActiveOrTransitioning(next.value, settings)) {
+            taintedByTun = true;
+          }
+        }, fireImmediately: true);
       }
       final netBefore = await NetworkTagService.current();
       if (!ref.mounted) return;
@@ -876,6 +1095,8 @@ class ServersNotifier extends Notifier<ServersState> {
             : (effectiveType == PingType.url ? 8 : 5),
         testUrl: PingTestConfig.resolveTestUrl(settings),
         vpnConnected: vpnConnected,
+        localHttpProxyPort: activeProxyPort,
+        disallowSystemDns: vpnActiveOrTransitioning || activeProxyPort != null,
         resolvedServerIp: serverIp,
         templateServers: templateServerIds(
           [server],
@@ -884,6 +1105,14 @@ class ServersNotifier extends Notifier<ServersState> {
         ),
       );
       if (!ref.mounted) return;
+      if (_isRawSocketPingType(result.pingType) &&
+          (taintedByTun ||
+              _isTunActiveOrTransitioning(
+                ref.read(vpnStateProvider).value,
+                settings,
+              ))) {
+        return;
+      }
       final netAfter = await NetworkTagService.current(forceRefresh: true);
       if (!ref.mounted) return;
       final handedOver =
@@ -911,6 +1140,7 @@ class ServersNotifier extends Notifier<ServersState> {
         throw Exception(result.error.isEmpty ? 'Ping failed' : result.error);
       }
     } finally {
+      tunWatchSub?.close();
       if (ref.mounted) {
         ref
             .read(pingingServerIdsProvider.notifier)

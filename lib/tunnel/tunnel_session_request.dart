@@ -14,6 +14,7 @@ class TunnelSessionRequest {
   final List<String> excludeProcesses;
   final List<String> includeProcesses;
   final String? serverName;
+  final String? serverId;
   final bool systemProxy;
 
   final String coreEngine;
@@ -32,6 +33,7 @@ class TunnelSessionRequest {
     this.excludeProcesses = const [],
     this.includeProcesses = const [],
     this.serverName,
+    this.serverId,
     this.systemProxy = true,
     this.coreEngine = 'chain',
     this.processLog = false,
@@ -56,5 +58,24 @@ class TunnelSessionRequest {
     'systemProxy': systemProxy,
     'coreEngine': coreEngine,
     if (serverName != null && serverName!.isNotEmpty) 'serverName': serverName,
+    if (serverId != null && serverId!.isNotEmpty) 'serverId': serverId,
   };
+
+  TunnelSessionRequest copyWith({String? serverId}) => TunnelSessionRequest(
+    mode: mode,
+    vpnBackend: vpnBackend,
+    xrayConfig: xrayConfig,
+    mihomoConfig: mihomoConfig,
+    socksPort: socksPort,
+    httpPort: httpPort,
+    excludePackages: excludePackages,
+    includePackages: includePackages,
+    excludeProcesses: excludeProcesses,
+    includeProcesses: includeProcesses,
+    serverName: serverName,
+    serverId: serverId ?? this.serverId,
+    systemProxy: systemProxy,
+    coreEngine: coreEngine,
+    processLog: processLog,
+  );
 }

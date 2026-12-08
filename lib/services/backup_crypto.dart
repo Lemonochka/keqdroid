@@ -7,6 +7,8 @@ import 'package:crypto/crypto.dart' as hashes;
 import 'package:cryptography/cryptography.dart';
 import 'package:flutter/foundation.dart' show visibleForTesting;
 
+import '../core/app_logger.dart';
+
 class BackupKeyUnavailable implements Exception {
   const BackupKeyUnavailable();
 
@@ -16,7 +18,7 @@ class BackupKeyUnavailable implements Exception {
       'carry the release backup key';
 }
 
-// файл: KEQB, версия, номер ключа, соль 16 байт, затем nonce 12, шифротекст и тег 16 от AES-256-GCM
+// файл: KEQB, версия, номер ключа, соль 16 байт, в v2 длина блока 4 байта, затем nonce 12, шифротекст и тег 16
 class BackupCrypto {
   BackupCrypto._();
 
@@ -26,9 +28,11 @@ class BackupCrypto {
   static const maxUncompressedBytes = 64 * 1024 * 1024;
 
   static const _magic = [0x4B, 0x45, 0x51, 0x42];
-  static const _version = 1;
+  static const _versionV1 = 1;
+  static const _versionV2 = 2;
   static const _saltLength = 16;
-  static const _headerLength = 4 + 1 + 1 + _saltLength;
+  static const _headerLengthV1 = 4 + 1 + 1 + _saltLength;
+  static const _headerLengthV2 = _headerLengthV1 + 4;
   static const _nonceLength = 12;
   static const _macLength = 16;
 
@@ -37,7 +41,9 @@ class BackupCrypto {
   static final _info = utf8.encode('keqdroid backup v1');
 
   static bool isSealed(List<int> bytes) {
-    if (bytes.length < _headerLength + _nonceLength + _macLength) return false;
+    if (bytes.length < _headerLengthV1 + _nonceLength + _macLength) {
+      return false;
+    }
     for (var i = 0; i < _magic.length; i++) {
       if (bytes[i] != _magic[i]) return false;
     }
@@ -51,7 +57,35 @@ class BackupCrypto {
   }) async {
     final random = Random.secure();
     final salt = List<int>.generate(_saltLength, (_) => random.nextInt(256));
-    final header = [..._magic, _version, keyId, ...salt];
+    final compressed = gzip.encode(plain);
+    final boxLen = _nonceLength + compressed.length + _macLength;
+    final header = Uint8List(_headerLengthV2);
+    header.setRange(0, 4, _magic);
+    header[4] = _versionV2;
+    header[5] = keyId;
+    header.setRange(6, 22, salt);
+    ByteData.sublistView(header, 22, 26).setUint32(0, boxLen, Endian.big);
+    final box = await _aes.encrypt(
+      compressed,
+      secretKey: await _fileKey(key, salt),
+      aad: header,
+    );
+    final boxBytes = box.concatenation();
+    final out = Uint8List(_headerLengthV2 + boxBytes.length);
+    out.setRange(0, _headerLengthV2, header);
+    out.setRange(_headerLengthV2, out.length, boxBytes);
+    return out;
+  }
+
+  @visibleForTesting
+  static Future<Uint8List> sealV1ForTesting(
+    List<int> plain, {
+    required int keyId,
+    required List<int> key,
+  }) async {
+    final random = Random.secure();
+    final salt = List<int>.generate(_saltLength, (_) => random.nextInt(256));
+    final header = [..._magic, _versionV1, keyId, ...salt];
     final box = await _aes.encrypt(
       gzip.encode(plain),
       secretKey: await _fileKey(key, salt),
@@ -68,14 +102,43 @@ class BackupCrypto {
     if (!isSealed(sealed)) {
       throw const FormatException('Not an encrypted keqdroid backup');
     }
-    final version = sealed[4];
-    if (version != _version) {
+    final bytes = sealed is Uint8List ? sealed : Uint8List.fromList(sealed);
+    final version = bytes[4];
+    late final Uint8List header;
+    late final Uint8List boxBytes;
+    if (version == _versionV1) {
+      header = Uint8List.sublistView(bytes, 0, _headerLengthV1);
+      boxBytes = Uint8List.sublistView(bytes, _headerLengthV1);
+    } else if (version == _versionV2) {
+      if (bytes.length < _headerLengthV2 + _nonceLength + _macLength) {
+        throw const FormatException('Truncated encrypted keqdroid backup');
+      }
+      final boxLen = ByteData.sublistView(bytes, 22, 26).getUint32(
+        0,
+        Endian.big,
+      );
+      if (boxLen < _nonceLength + _macLength ||
+          bytes.length < _headerLengthV2 + boxLen) {
+        throw const FormatException('Truncated encrypted keqdroid backup');
+      }
+      if (bytes.length > _headerLengthV2 + boxLen) {
+        AppLogger.instance.warn(
+          'Encrypted backup has ${bytes.length - (_headerLengthV2 + boxLen)} '
+          'bytes after the sealed payload; ignored as a leftover of an overwritten file',
+        );
+      }
+      header = Uint8List.sublistView(bytes, 0, _headerLengthV2);
+      boxBytes = Uint8List.sublistView(
+        bytes,
+        _headerLengthV2,
+        _headerLengthV2 + boxLen,
+      );
+    } else {
       throw FormatException('Unsupported encrypted backup version: $version');
     }
-    final header = sealed.sublist(0, _headerLength);
-    final key = keyFor(sealed[5]);
+    final key = keyFor(bytes[5]);
     final box = SecretBox.fromConcatenation(
-      sealed.sublist(_headerLength),
+      boxBytes,
       nonceLength: _nonceLength,
       macLength: _macLength,
     );
@@ -83,7 +146,7 @@ class BackupCrypto {
     try {
       clear = await _aes.decrypt(
         box,
-        secretKey: await _fileKey(key, header.sublist(6)),
+        secretKey: await _fileKey(key, header.sublist(6, 22)),
         aad: header,
       );
     } on SecretBoxAuthenticationError {

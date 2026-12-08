@@ -6,6 +6,7 @@ import 'package:path/path.dart' as p;
 
 import '../tunnel/linux_core_paths.dart';
 import 'linux_appimage_updater.dart';
+import 'linux_background_service.dart';
 
 enum LinuxInstallKind { appImage, deb, rpm, pacman, portable, readOnly }
 
@@ -147,6 +148,7 @@ class LinuxInstall {
     await beforeRestart?.call();
     await launchAfterExit(_relaunchScript, [Platform.resolvedExecutable]);
     await Future<void>.delayed(const Duration(milliseconds: 200));
+    await LinuxBackgroundService.flushPersistenceBeforeExit();
     exit(0);
   }
 
@@ -187,6 +189,7 @@ class LinuxInstall {
 
     await beforeRestart?.call();
     await Future<void>.delayed(const Duration(milliseconds: 200));
+    await LinuxBackgroundService.flushPersistenceBeforeExit();
     exit(0);
   }
 

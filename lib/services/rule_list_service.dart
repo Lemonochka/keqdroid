@@ -265,25 +265,54 @@ class RuleListService {
           unawaited(response.listen(null).cancel().catchError((_) {}));
           return _saveFailure(previous, RuleListFailure.tooLarge);
         }
-        final bytes = BytesBuilder(copy: false);
-        final iter = StreamIterator<List<int>>(response);
-        try {
-          while (await iter.moveNext().timeout(remainingTotal())) {
-            bytes.add(iter.current);
-            if (bytes.length > maxBytes) {
-              return _saveFailure(previous, RuleListFailure.tooLarge);
+        final encoding =
+            (response.headers.value(HttpHeaders.contentEncodingHeader) ?? '')
+                .trim()
+                .toLowerCase();
+        final needsDecompress =
+            response.compressionState !=
+                HttpClientResponseCompressionState.decompressed &&
+            (encoding == 'deflate' ||
+                encoding == 'gzip' ||
+                encoding == 'x-gzip');
+        late final Uint8List body;
+        if (!needsDecompress) {
+          final bytes = BytesBuilder(copy: false);
+          final iter = StreamIterator<List<int>>(response);
+          try {
+            while (await iter.moveNext().timeout(remainingTotal())) {
+              bytes.add(iter.current);
+              if (bytes.length > maxBytes) {
+                return _saveFailure(previous, RuleListFailure.tooLarge);
+              }
+              if (totalWatch.elapsed >= downloadTimeout) {
+                throw TimeoutException(
+                  'Rule list download timed out',
+                  downloadTimeout,
+                );
+              }
             }
-            if (totalWatch.elapsed >= downloadTimeout) {
-              throw TimeoutException(
-                'Rule list download timed out',
-                downloadTimeout,
-              );
-            }
+          } finally {
+            unawaited(iter.cancel().catchError((_) {}));
           }
-        } finally {
-          unawaited(iter.cancel().catchError((_) {}));
+          body = bytes.takeBytes();
+        } else {
+          final decompressed = await _readAndDecompressResponse(
+            response,
+            encoding: encoding,
+            maxBytes: maxBytes,
+            remainingTotal: remainingTotal,
+            totalWatch: totalWatch,
+            downloadTimeout: downloadTimeout,
+          );
+          if (decompressed.tooLarge) {
+            return _saveFailure(previous, RuleListFailure.tooLarge);
+          }
+          if (decompressed.corrupt) {
+            return _saveFailure(previous, RuleListFailure.network);
+          }
+          body = decompressed.bytes!;
         }
-        final body = bytes.takeBytes();
         final domains = await OffUiIsolate.run(
           _parseSorted,
           body,
@@ -485,6 +514,129 @@ class RuleListService {
 List<String> _parseSorted(Uint8List body) {
   final text = utf8.decode(body, allowMalformed: true);
   return parseFilterList(text).toList()..sort();
+}
+
+class _RuleListTooLarge implements Exception {
+  const _RuleListTooLarge();
+}
+
+class _BoundedRuleListSink extends ByteConversionSink {
+  _BoundedRuleListSink(this.maxBytes);
+
+  final int maxBytes;
+  final BytesBuilder _builder = BytesBuilder(copy: false);
+
+  Uint8List takeBytes() => _builder.takeBytes();
+
+  @override
+  void add(List<int> chunk) {
+    if (_builder.length + chunk.length > maxBytes) {
+      throw const _RuleListTooLarge();
+    }
+    _builder.add(chunk);
+  }
+
+  @override
+  void close() {}
+}
+
+bool _hasZlibHeader(int b0, int b1) =>
+    (b0 & 0x0f) == 8 && (b0 >> 4) <= 7 && (((b0 << 8) | b1) % 31) == 0;
+
+Future<({Uint8List? bytes, bool tooLarge, bool corrupt})>
+_readAndDecompressResponse(
+  Stream<List<int>> response, {
+  required String encoding,
+  required int maxBytes,
+  required Duration Function() remainingTotal,
+  required Stopwatch totalWatch,
+  required Duration downloadTimeout,
+}) async {
+  final isGzip = encoding == 'gzip' || encoding == 'x-gzip';
+  final compressed = BytesBuilder(copy: false);
+  var compressedLen = 0;
+  final out = _BoundedRuleListSink(maxBytes);
+  ByteConversionSink? sink = isGzip
+      ? gzip.decoder.startChunkedConversion(out)
+      : null;
+  var triedWrappedZlib = false;
+  final head = <int>[];
+
+  final iter = StreamIterator<List<int>>(response);
+  try {
+    while (await iter.moveNext().timeout(remainingTotal())) {
+      final chunk = iter.current;
+      if (chunk.isEmpty) continue;
+      compressedLen += chunk.length;
+      if (compressedLen > maxBytes) {
+        return (bytes: null, tooLarge: true, corrupt: false);
+      }
+      if (!isGzip) {
+        compressed.add(chunk);
+        if (sink == null) {
+          for (var i = 0; i < chunk.length && head.length < 2; i++) {
+            head.add(chunk[i]);
+          }
+          if (head.length < 2) {
+            if (totalWatch.elapsed >= downloadTimeout) {
+              throw TimeoutException(
+                'Rule list download timed out',
+                downloadTimeout,
+              );
+            }
+            continue;
+          }
+          triedWrappedZlib = _hasZlibHeader(head[0], head[1]);
+          sink = ZLibDecoder(
+            raw: !triedWrappedZlib,
+          ).startChunkedConversion(out);
+          sink.add(compressed.toBytes());
+        } else {
+          sink.add(chunk);
+        }
+      } else {
+        sink!.add(chunk);
+      }
+      if (totalWatch.elapsed >= downloadTimeout) {
+        throw TimeoutException(
+          'Rule list download timed out',
+          downloadTimeout,
+        );
+      }
+    }
+    if (!isGzip && sink == null) {
+      final rawBytes = compressed.takeBytes();
+      if (rawBytes.isEmpty) {
+        return (bytes: Uint8List(0), tooLarge: false, corrupt: false);
+      }
+      final rawOut = _BoundedRuleListSink(maxBytes);
+      ZLibDecoder(raw: true).startChunkedConversion(rawOut)
+        ..add(rawBytes)
+        ..close();
+      return (bytes: rawOut.takeBytes(), tooLarge: false, corrupt: false);
+    }
+    sink?.close();
+    return (bytes: out.takeBytes(), tooLarge: false, corrupt: false);
+  } on _RuleListTooLarge {
+    return (bytes: null, tooLarge: true, corrupt: false);
+  } on TimeoutException {
+    rethrow;
+  } catch (_) {
+    if (!isGzip && triedWrappedZlib) {
+      try {
+        final rawOut = _BoundedRuleListSink(maxBytes);
+        ZLibDecoder(raw: true).startChunkedConversion(rawOut)
+          ..add(compressed.takeBytes())
+          ..close();
+        return (bytes: rawOut.takeBytes(), tooLarge: false, corrupt: false);
+      } on _RuleListTooLarge {
+        return (bytes: null, tooLarge: true, corrupt: false);
+      } catch (_) {}
+    }
+    return (bytes: null, tooLarge: false, corrupt: true);
+  } finally {
+    unawaited(iter.cancel().catchError((_) {}));
+  }
 }
 
 List<String> _readMerged(List<String> paths) {

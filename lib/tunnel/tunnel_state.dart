@@ -26,6 +26,7 @@ class VpnState {
   final int? totalDownload;
   final Duration? duration;
   final ConnectionMode? activeMode;
+  final String? activeServerId;
 
   const VpnState({
     required this.status,
@@ -36,6 +37,7 @@ class VpnState {
     this.totalDownload,
     this.duration,
     this.activeMode,
+    this.activeServerId,
   });
 
   static const disconnected = VpnState(status: VpnStatus.disconnected);
@@ -55,6 +57,7 @@ class VpnState {
     activeMode: map['connectionMode'] != null
         ? ConnectionMode.fromStorage(map['connectionMode'] as String?)
         : null,
+    activeServerId: map['serverId'] as String?,
   );
 
   bool telemetryEquals(VpnState other) =>
@@ -65,5 +68,6 @@ class VpnState {
       totalUpload == other.totalUpload &&
       totalDownload == other.totalDownload &&
       duration?.inSeconds == other.duration?.inSeconds &&
-      activeMode == other.activeMode;
+      activeMode == other.activeMode &&
+      activeServerId == other.activeServerId;
 }

@@ -110,9 +110,15 @@ class BackupTransferServer {
     BackupReceiveHandler? onReceived,
     BackupProvider? provide,
     void Function()? onGiven,
+    Duration idleTimeout = defaultIdleTimeout,
   }) : _onReceived = onReceived,
        _provide = provide,
        _onGiven = onGiven {
+    if (idleTimeout > Duration.zero) {
+      _idleTimer = Timer(idleTimeout, () {
+        _done = true;
+      });
+    }
     _server.listen(
       (request) => unawaited(_handle(request).catchError((Object _) {})),
       onError: (Object _) {},
@@ -124,7 +130,11 @@ class BackupTransferServer {
   final BackupReceiveHandler? _onReceived;
   final BackupProvider? _provide;
   final void Function()? _onGiven;
+  Timer? _idleTimer;
   bool _done = false;
+  bool _busy = false;
+
+  static const defaultIdleTimeout = Duration(minutes: 10);
 
   // картинки карточек подписок едут внутри копии
   static const maxBodyBytes = 64 * 1024 * 1024;
@@ -135,6 +145,7 @@ class BackupTransferServer {
     BackupReceiveHandler? onReceived,
     BackupProvider? provide,
     void Function()? onGiven,
+    Duration idleTimeout = defaultIdleTimeout,
     @visibleForTesting InternetAddress? bindAddress,
   }) async {
     assert(
@@ -157,10 +168,15 @@ class BackupTransferServer {
       onReceived: onReceived,
       provide: provide,
       onGiven: onGiven,
+      idleTimeout: idleTimeout,
     );
   }
 
-  Future<void> close() => _server.close(force: true);
+  Future<void> close() {
+    _idleTimer?.cancel();
+    _idleTimer = null;
+    return _server.close(force: true);
+  }
 
   Future<void> _handle(HttpRequest request) async {
     final response = request.response;
@@ -185,6 +201,8 @@ class BackupTransferServer {
       }
       if (_done) return _reply(response, HttpStatus.gone);
       _done = true;
+      _idleTimer?.cancel();
+      _idleTimer = null;
       // выбор, что восстановить, ждёт пользователя, а отправитель не должен висеть до него
       final handled = _onReceived!(plain);
       await _reply(response, HttpStatus.ok);
@@ -198,15 +216,40 @@ class BackupTransferServer {
     if (!_sameProof(request.headers.value(proofHeader), giveProof(link.key))) {
       return _reply(response, HttpStatus.forbidden);
     }
-    _done = true;
-    final sealed = await sealForTransfer(await _provide!(), link.key);
-    response
-      ..statusCode = HttpStatus.ok
-      ..headers.contentType = ContentType.binary
-      ..contentLength = sealed.length
-      ..add(sealed);
-    await response.close();
-    _onGiven?.call();
+    if (_done) return _reply(response, HttpStatus.gone);
+    if (_busy) return _reply(response, HttpStatus.serviceUnavailable);
+    _busy = true;
+    var headersSent = false;
+    try {
+      final plain = await _provide!();
+      final sealed = await sealForTransfer(plain, link.key);
+      if (_done) return _reply(response, HttpStatus.gone);
+      headersSent = true;
+      response
+        ..statusCode = HttpStatus.ok
+        ..headers.contentType = ContentType.binary
+        ..contentLength = sealed.length
+        ..add(sealed);
+      await response.close();
+      _done = true;
+      _idleTimer?.cancel();
+      _idleTimer = null;
+      _onGiven?.call();
+    } catch (_) {
+      if (!headersSent) {
+        try {
+          response.statusCode = HttpStatus.internalServerError;
+          await response.close();
+        } catch (_) {}
+      } else {
+        try {
+          final sock = await response.detachSocket(writeHeaders: false);
+          sock.destroy();
+        } catch (_) {}
+      }
+    } finally {
+      _busy = false;
+    }
   }
 
   static const proofHeader = 'x-keqdroid-proof';

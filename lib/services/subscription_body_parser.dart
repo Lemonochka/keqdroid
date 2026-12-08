@@ -1830,22 +1830,147 @@ abstract final class SubscriptionBodyParser {
     return HysteriaLinkParams.splitPorts(raw).$1;
   }
 
+  static bool _isValidHysteriaPortList(String mport) {
+    final trimmed = mport.trim();
+    if (trimmed.isEmpty) return true;
+    for (final raw in trimmed.split(',')) {
+      final part = raw.trim();
+      if (part.isEmpty) return false;
+      final dash = part.indexOf('-');
+      if (dash < 0) {
+        final p = int.tryParse(part);
+        if (p == null || p < 1 || p > 65535) return false;
+      } else {
+        final segments = part.split('-');
+        if (segments.length != 2) return false;
+        final a = int.tryParse(segments[0].trim());
+        final b = int.tryParse(segments[1].trim());
+        if (a == null || b == null || a < 1 || b > 65535 || a > b) {
+          return false;
+        }
+      }
+    }
+    return true;
+  }
+
+  static int _countAtInAuthority(String uriText) {
+    final schemeEnd = uriText.indexOf('://');
+    if (schemeEnd < 0) return 0;
+    final rest = uriText.substring(schemeEnd + 3);
+    final cut = rest.indexOf(RegExp(r'[/?#]'));
+    final authority = cut >= 0 ? rest.substring(0, cut) : rest;
+    var count = 0;
+    for (var i = 0; i < authority.length; i++) {
+      if (authority.codeUnitAt(i) == 0x40) count++;
+    }
+    return count;
+  }
+
   static bool _isValidConfig(String s) {
-    final lower = s.toLowerCase();
+    final trimmed = s.trim();
+    final lower = trimmed.toLowerCase();
     // hysteria v1 не собирает ни одно ядро, а под общей схемой она выглядит рабочей
-    if (HysteriaLinkParams.isV1(s)) return false;
-    return lower.startsWith('vless://') ||
-        lower.startsWith('vmess://') ||
+    if (HysteriaLinkParams.isV1(trimmed)) return false;
+    if (lower.startsWith('ssr://')) {
+      final ssr = SsrLink.tryParse(trimmed);
+      return ssr != null && ssr.port >= 1 && ssr.port <= 65535;
+    }
+    if (lower.startsWith('mierus://')) {
+      if (MieruLink.tryParse(trimmed) != null) return true;
+      if (_countAtInAuthority(trimmed) != 1) return false;
+      final uri = Uri.tryParse(trimmed);
+      if (uri == null ||
+          uri.host.trim().isEmpty ||
+          !uri.hasPort ||
+          uri.queryParameters.containsKey('port')) {
+        return false;
+      }
+      final split = uri.userInfo.indexOf(':');
+      if (split <= 0 || split >= uri.userInfo.length - 1) return false;
+      final raw = RawShareUri.parse(trimmed);
+      final port = int.tryParse(raw?.port ?? '');
+      return port != null && port >= 1 && port <= 65535;
+    }
+    if (SocksLink.isSocks(trimmed)) {
+      return SocksLink.tryParse(trimmed) != null;
+    }
+    if (lower.startsWith('vmess://')) {
+      final json = ProxyLink.tryDecodeVmessJson(trimmed);
+      if (json != null) {
+        final host = (json['add'] ?? json['host'] ?? '').toString().trim();
+        final port = int.tryParse((json['port'] ?? '').toString().trim());
+        if (host.isEmpty || port == null) return false;
+        if (_isNullRouteEndpoint(host, port) && port >= 0) return true;
+        return port >= 1 && port <= 65535;
+      }
+      final atCount = _countAtInAuthority(trimmed);
+      if (atCount > 1) return false;
+      final uri = Uri.tryParse(trimmed);
+      if (uri == null || uri.host.trim().isEmpty || !uri.hasPort) return false;
+      final raw = RawShareUri.parse(trimmed);
+      final port = int.tryParse(raw?.port ?? '');
+      if (port == null) return false;
+      if (_isNullRouteEndpoint(uri.host, port) && port >= 0) return true;
+      return atCount == 1 &&
+          uri.userInfo.trim().isNotEmpty &&
+          port >= 1 &&
+          port <= 65535;
+    }
+    if (lower.startsWith('hysteria://') ||
+        lower.startsWith('hysteria2://') ||
+        lower.startsWith('hy2://')) {
+      if (_countAtInAuthority(trimmed) > 1) return false;
+      final split = HysteriaLinkParams.splitPorts(trimmed).$1;
+      final raw = RawShareUri.parse(split);
+      if (raw == null || raw.host.trim().isEmpty) return false;
+      if (raw.port.isNotEmpty && int.tryParse(raw.port) == null) return false;
+      final parsed = ProxyLink.parseStandardUri(trimmed);
+      if (parsed == null || parsed.host.isEmpty) return false;
+      if (_isNullRouteEndpoint(parsed.host, parsed.port) && parsed.port >= 0) {
+        return true;
+      }
+      if (parsed.port < 1 || parsed.port > 65535) return false;
+      final params = HysteriaLinkParams.fromConfig(trimmed);
+      if (!_isValidHysteriaPortList(params.mport)) return false;
+      if (parsed.uri.userInfo.trim().isNotEmpty) return true;
+      Map<String, String> qp;
+      try {
+        qp = parsed.uri.queryParameters;
+      } catch (_) {
+        qp = const {};
+      }
+      final auth = (qp['auth'] ?? qp['password'] ?? '').trim();
+      return auth.isNotEmpty;
+    }
+    if (lower.startsWith('vless://') ||
         lower.startsWith('trojan://') ||
         lower.startsWith('ss://') ||
-        lower.startsWith('ssr://') ||
-        lower.startsWith('hysteria://') ||
-        lower.startsWith('hysteria2://') ||
-        lower.startsWith('hy2://') ||
         lower.startsWith('tuic://') ||
-        lower.startsWith('anytls://') ||
-        lower.startsWith('mierus://') ||
-        SocksLink.tryParse(s) != null;
+        lower.startsWith('anytls://')) {
+      final candidate = lower.startsWith('ss://')
+          ? ProxyLink.tryNormalizeShadowsocks(trimmed)
+          : trimmed;
+      final atCount = _countAtInAuthority(candidate);
+      if (atCount > 1) return false;
+      final raw = RawShareUri.parse(candidate);
+      if (raw == null || raw.host.trim().isEmpty) return false;
+      if (raw.port.isNotEmpty && int.tryParse(raw.port) == null) return false;
+      final parsed = ProxyLink.parseStandardUri(candidate);
+      if (parsed == null || parsed.host.isEmpty) return false;
+      if (_isNullRouteEndpoint(parsed.host, parsed.port) && parsed.port >= 0) {
+        return true;
+      }
+      if (atCount != 1 || parsed.uri.userInfo.trim().isEmpty) return false;
+      if (lower.startsWith('ss://')) {
+        final rawUser = parsed.uri.userInfo.trim();
+        if (!rawUser.contains(':') &&
+            tryDecodeBase64Flexible(rawUser)?.contains(':') != true) {
+          return false;
+        }
+      }
+      return parsed.port >= 1 && parsed.port <= 65535;
+    }
+    return false;
   }
 
   static String? _detectSingboxStubGate(String raw) {
@@ -2090,6 +2215,52 @@ abstract final class SubscriptionBodyParser {
     }
   }
 
+  static final _bodyUserInfoLine = RegExp(
+    r'^[ \t]*#[ \t]*(?:x-)?(?:subscription-)?userinfo[ \t]*:[ \t]*(.+)$',
+    caseSensitive: false,
+    multiLine: true,
+  );
+
+  static ({int? usedBytes, int? totalBytes, DateTime? expiresAt})
+  parseUserInfoString(String userInfo) {
+    if (userInfo.isEmpty) {
+      return (usedBytes: null, totalBytes: null, expiresAt: null);
+    }
+    int? upload, download, totalBytes;
+    DateTime? expiresAt;
+    for (final part in userInfo.split(';')) {
+      final eqIdx = part.indexOf('=');
+      if (eqIdx == -1) continue;
+      final k = part.substring(0, eqIdx).trim().toLowerCase();
+      final v = int.tryParse(part.substring(eqIdx + 1).trim());
+      if (v == null) continue;
+      switch (k) {
+        case 'upload':
+          if (v >= 0) upload = v;
+        case 'download':
+          if (v >= 0) download = v;
+        case 'total':
+          if (v >= 0) totalBytes = v;
+        case 'expire':
+          if (v > 0) {
+            final dt = DateTime.fromMillisecondsSinceEpoch(v * 1000);
+            if (dt.isAfter(DateTime(2000))) expiresAt = dt;
+          }
+      }
+    }
+    final usedBytes = (upload != null || download != null)
+        ? (upload ?? 0) + (download ?? 0)
+        : null;
+    return (usedBytes: usedBytes, totalBytes: totalBytes, expiresAt: expiresAt);
+  }
+
+  static bool hasBodyUserInfoLine(String content) {
+    final original = content.trim();
+    if (_bodyUserInfoLine.hasMatch(original)) return true;
+    final decoded = tryDecodeBase64Flexible(original);
+    return decoded != null && _bodyUserInfoLine.hasMatch(decoded);
+  }
+
   static ({int? usedBytes, int? totalBytes, DateTime? expiresAt})
   extractMetaFromBody(String content) {
     final remarks = <String>{};
@@ -2105,6 +2276,19 @@ abstract final class SubscriptionBodyParser {
       }
     }
 
+    int? usedBytes;
+    int? totalBytes;
+    DateTime? expiresAt;
+
+    for (final candidate in candidates) {
+      for (final m in _bodyUserInfoLine.allMatches(candidate)) {
+        final parsed = parseUserInfoString(m.group(1)!.trim());
+        usedBytes ??= parsed.usedBytes;
+        totalBytes ??= parsed.totalBytes;
+        expiresAt ??= parsed.expiresAt;
+      }
+    }
+
     for (final candidate in candidates) {
       for (final rawLine in LineSplitter.split(candidate)) {
         final line = rawLine.trim();
@@ -2113,10 +2297,6 @@ abstract final class SubscriptionBodyParser {
         if (name != null && name.isNotEmpty) remarks.add(name);
       }
     }
-
-    int? usedBytes;
-    int? totalBytes;
-    DateTime? expiresAt;
 
     for (final remark in remarks) {
       expiresAt ??= _expiryIn(remark);
