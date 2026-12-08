@@ -1,5 +1,4 @@
 import 'dart:async';
-import 'dart:io';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -8,6 +7,8 @@ import '../models/app_settings.dart';
 import '../models/server_item.dart';
 import '../providers/providers.dart';
 import '../services/ping_service.dart';
+import '../tunnel/tunnel_state.dart';
+import '../tunnel/vpn_backend.dart';
 import 'vpn_native_bridge.dart';
 
 // виджет рабочего стола рисует лаунчер без Flutter: тему и сервер он знает только из того, что прислали отсюда
@@ -58,7 +59,7 @@ final homeWidgetServerProvider = Provider<HomeWidgetServer?>((ref) {
 });
 
 final homeWidgetSyncProvider = Provider<void>((ref) {
-  if (!Platform.isAndroid) return;
+  if (!VpnNativeBridge.isAndroid) return;
   ref.listen(homeWidgetServerProvider, (_, next) {
     if (next == null) return;
     unawaited(
@@ -72,4 +73,105 @@ final homeWidgetSyncProvider = Provider<void>((ref) {
       ),
     );
   }, fireImmediately: true);
+});
+
+@visibleForTesting
+Duration androidSnapshotSyncDebounce = const Duration(milliseconds: 150);
+
+// пока VPN выключен, выбор сервера и правил в приложении сразу обновляет снимок для плитки и виджета
+final androidSnapshotSyncProvider = Provider<void>((ref) {
+  if (!VpnNativeBridge.isAndroid) return;
+
+  Timer? debounce;
+  var generation = 0;
+
+  bool isSessionIdle(VpnStatus? status) =>
+      status == null ||
+      status == VpnStatus.disconnected ||
+      status == VpnStatus.error;
+
+  void scheduleSync() {
+    debounce?.cancel();
+    debounce = null;
+    final status = ref.read(vpnStateProvider).value?.status;
+    if (!isSessionIdle(status)) return;
+
+    final activeServer = ref.read(serversProvider).activeServer;
+    if (activeServer == null) {
+      generation++;
+      unawaited(VpnNativeBridge.clearSessionSnapshot());
+      return;
+    }
+
+    final seq = ++generation;
+    debounce = Timer(androidSnapshotSyncDebounce, () async {
+      debounce = null;
+      if (!ref.mounted || seq != generation) return;
+      if (!isSessionIdle(ref.read(vpnStateProvider).value?.status)) return;
+      final built = await ref
+          .read(vpnStateProvider.notifier)
+          .buildIdleAndroidSnapshot();
+      if (!ref.mounted || seq != generation || built == null) return;
+      if (!isSessionIdle(ref.read(vpnStateProvider).value?.status)) return;
+      final req = built.request;
+      await VpnNativeBridge.syncSessionSnapshot({
+        'socksUsername': built.socksUsername,
+        'socksPassword': built.socksPassword,
+        'vpnBackend': req.vpnBackend.wireValue,
+        'xrayConfig': req.xrayConfig,
+        if (req.mihomoConfig != null && req.mihomoConfig!.isNotEmpty)
+          'mihomoConfig': req.mihomoConfig,
+        'tunnelMode': req.mode.storageValue,
+        'socksPort': req.socksPort,
+        'excludePackages': req.excludePackages,
+        'includePackages': req.includePackages,
+        if (req.serverName != null && req.serverName!.isNotEmpty)
+          'serverName': req.serverName,
+        if (req.serverId != null && req.serverId!.isNotEmpty)
+          'serverId': req.serverId,
+      });
+    });
+  }
+
+  ref.listen(
+    serversProvider.select(
+      (s) => (
+        s.activeServer?.id,
+        s.activeServer?.config,
+        s.activeServer?.displayName,
+        s.activeServer?.subscriptionId,
+      ),
+    ),
+    (_, _) => scheduleSync(),
+  );
+  ref.listen(settingsNotifierProvider, (_, _) => scheduleSync());
+  ref.listen(splitTunnelingProvider, (_, _) => scheduleSync());
+  ref.listen(routesProvider, (_, _) => scheduleSync());
+  ref.listen(routingProfilesProvider, (_, _) => scheduleSync());
+  ref.listen(
+    subscriptionsProvider.select(
+      (a) => [for (final s in a.value ?? const []) (s.id, s.groupChoices)],
+    ),
+    (_, _) => scheduleSync(),
+  );
+  ref.listen(
+    vpnStateProvider.select((a) => a.value?.status),
+    (prev, next) {
+      if (!isSessionIdle(next)) {
+        debounce?.cancel();
+        debounce = null;
+        generation++;
+      } else if (prev != null && !isSessionIdle(prev)) {
+        scheduleSync();
+      }
+    },
+  );
+
+  ref.onDispose(() {
+    debounce?.cancel();
+    debounce = null;
+    generation++;
+  });
+
+  scheduleSync();
 });

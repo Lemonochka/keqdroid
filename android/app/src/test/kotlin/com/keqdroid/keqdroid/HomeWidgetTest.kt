@@ -60,6 +60,19 @@ class HomeWidgetTest {
     }
 
     @Test
+    fun `syncing idle snapshot to a newly selected server updates widget flag and ping`() {
+        val updated = HomeWidget.widgetServer(
+            last = "DE · Berlin #2",
+            key = "DE · Berlin #2",
+            flag = "DE",
+            name = "Berlin #2",
+            ping = "19 ms",
+        )
+        assertEquals("🇩🇪 Berlin #2", updated.name)
+        assertEquals("19 ms", updated.ping)
+    }
+
+    @Test
     fun `widget size picks the nearest layout that fits`() {
         assertEquals(Kind.DROP, HomeWidget.kindFor(57, 50))
         assertEquals(Kind.GLASS, HomeWidget.kindFor(130, 120))

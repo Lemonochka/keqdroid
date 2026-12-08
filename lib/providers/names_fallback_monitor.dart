@@ -27,29 +27,60 @@ class _NamesFallbackMonitor {
 
   Timer? _timer;
   Timer? _soon;
+  bool _periodicStartedOnce = false;
   int _misses = 0;
   bool _busy = false;
+
+  bool get isRunning => _timer != null || _soon != null;
 
   void stop() {
     _timer?.cancel();
     _timer = null;
     _soon?.cancel();
+    _soon = null;
     _misses = 0;
+  }
+
+  void sync({required bool shouldRun}) {
+    if (!shouldRun) {
+      stop();
+      return;
+    }
+    if (!isRunning) {
+      connected();
+    }
   }
 
   // таймер заводится с первым подключением: без VPN проверять нечего
   void connected() {
     _misses = 0;
-    _timer ??= Timer.periodic(
-      NamesFallback.checkEvery,
-      (_) => unawaited(check()),
-    );
+    if (!_periodicStartedOnce) {
+      _periodicStartedOnce = true;
+      _timer ??= Timer.periodic(
+        NamesFallback.checkEvery,
+        (_) => unawaited(check()),
+      );
+    } else if (_timer == null) {
+      _scheduleNextMinute();
+    }
     _later(NamesFallback.firstCheckAfter);
+  }
+
+  void _scheduleNextMinute() {
+    _timer?.cancel();
+    _timer = Timer(NamesFallback.checkEvery, () {
+      if (_timer == null) return;
+      _scheduleNextMinute();
+      unawaited(check());
+    });
   }
 
   void _later(Duration after) {
     _soon?.cancel();
-    _soon = Timer(after, () => unawaited(check()));
+    _soon = Timer(after, () {
+      _soon = null;
+      unawaited(check());
+    });
   }
 
   Future<void> check() async {
@@ -83,6 +114,7 @@ class _NamesFallbackMonitor {
           .setNamesFallback(server.id, _now());
       // пока пишется пометка, могли нажать Отключить: reconnectToActiveServer подключил бы заново
       if (!identical(_readLive(), live)) return;
+      stop();
       AppLogger.instance.warn(
         'Server "${server.displayName}" opens sites by address but not by '
         'name: its exit does not look names up. For a day the core finds '

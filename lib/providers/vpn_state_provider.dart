@@ -78,6 +78,16 @@ class VpnStateNotifier extends AsyncNotifier<VpnState> {
     _syncAutoSelect();
   }
 
+  @visibleForTesting
+  void debugAppForeground(bool foreground) {
+    _autoSelectInForeground = foreground;
+    _syncAutoSelect();
+    _syncNamesFallback();
+  }
+
+  @visibleForTesting
+  bool get debugNamesFallbackRunning => _namesFallback.isRunning;
+
   late final _namesFallback = _NamesFallbackMonitor(
     ref: () => ref,
     live: () => _live,
@@ -125,12 +135,48 @@ class VpnStateNotifier extends AsyncNotifier<VpnState> {
       return;
     }
     final current = state.value;
+    if (!_connectInFlight &&
+        !_serverSwitchInProgress &&
+        (s.status == VpnStatus.disconnected || s.status == VpnStatus.error)) {
+      _live = null;
+      _namesFallback.stop();
+    }
+    _syncActiveServerFromNative(current, s);
     if (current != null &&
         current.status == s.status &&
         current.telemetryEquals(s)) {
       return;
     }
     state = AsyncData(s);
+  }
+
+  void _syncActiveServerFromNative(VpnState? previous, VpnState next) {
+    if (_connectInFlight ||
+        _serverSwitchInProgress ||
+        _attempt != null ||
+        _switching != null ||
+        _stopping != null) {
+      return;
+    }
+    if (next.status != VpnStatus.connected &&
+        next.status != VpnStatus.connecting) {
+      return;
+    }
+    final nativeId = next.activeServerId;
+    if (nativeId == null || nativeId.isEmpty) return;
+    final becameActive =
+        previous == null ||
+        (previous.status != VpnStatus.connected &&
+            previous.status != VpnStatus.connecting);
+    if (!becameActive && previous.activeServerId == nativeId) return;
+    final serversState = ref.read(serversProvider);
+    if (serversState.activeServerId == nativeId) return;
+    final match = serversState.servers
+        .where((item) => item.id == nativeId)
+        .firstOrNull;
+    if (match != null) {
+      unawaited(ref.read(serversProvider.notifier).setActive(match));
+    }
   }
 
   // для фоновых изолятов: мимо туннеля им нельзя, а пробовать порт мало, на нём может слушать чужой клиент
@@ -272,9 +318,22 @@ class VpnStateNotifier extends AsyncNotifier<VpnState> {
     }
   }
 
+  void _syncNamesFallback([VpnState? current]) {
+    final status = (current ?? state.value)?.status;
+    final live = _live;
+    final shouldRun =
+        status == VpnStatus.connected &&
+        _autoSelectInForeground &&
+        live != null &&
+        live.namesCheck &&
+        !live.resolvesTargets;
+    _namesFallback.sync(shouldRun: shouldRun);
+  }
+
   void _onAndroidBackground() {
     _autoSelectInForeground = false;
     _syncAutoSelect();
+    _syncNamesFallback();
     _stopAndroidPolling();
   }
 
@@ -285,6 +344,7 @@ class VpnStateNotifier extends AsyncNotifier<VpnState> {
     unawaited(syncFromNative());
     _startAndroidPolling();
     _syncAutoSelect();
+    _syncNamesFallback();
     unawaited(_autoSelect.probe());
   }
 
@@ -304,7 +364,8 @@ class VpnStateNotifier extends AsyncNotifier<VpnState> {
           next.value?.status == VpnStatus.connected) {
         unawaited(_applyTemplatePins());
       }
-      _syncAutoSelect();
+      _syncAutoSelect(next.value);
+      _syncNamesFallback(next.value);
     });
     // подписки могут переподключить VPN: ref.listen здесь дал бы цикл зависимостей
     final autoSelectSubscriptions = ref.container.listen(
@@ -322,6 +383,7 @@ class VpnStateNotifier extends AsyncNotifier<VpnState> {
         if (_autoSelectInForeground == next) return;
         _autoSelectInForeground = next;
         _syncAutoSelect();
+        _syncNamesFallback();
         if (next) unawaited(_autoSelect.probe());
       }
 
@@ -365,7 +427,9 @@ class VpnStateNotifier extends AsyncNotifier<VpnState> {
 
     try {
       final current = await engine.getCurrentState();
+      _syncActiveServerFromNative(null, current);
       _syncAutoSelect(current);
+      _syncNamesFallback(current);
       return current;
     } catch (e) {
       AppLogger.instance.warn(
@@ -649,7 +713,20 @@ class VpnStateNotifier extends AsyncNotifier<VpnState> {
           return;
         }
       } else {
-        state = const AsyncData(VpnState(status: VpnStatus.connecting));
+        final currentSettings =
+            ref.read(settingsNotifierProvider).value ??
+            ref.read(storageProvider).cachedSettings ??
+            const AppSettings();
+        final host = debugHostPlatform ?? HostPlatform.detect();
+        state = AsyncData(
+          VpnState(
+            status: VpnStatus.connecting,
+            activeMode: TunnelSessionBuilder.resolveMode(
+              currentSettings,
+              isAndroid: host.isAndroid,
+            ),
+          ),
+        );
       }
       final built = await _buildSession(
         server,
@@ -663,6 +740,12 @@ class VpnStateNotifier extends AsyncNotifier<VpnState> {
         return;
       }
       final session = built.request;
+      if (state.value?.status == VpnStatus.connecting &&
+          state.value?.activeMode != session.mode) {
+        state = AsyncData(
+          VpnState(status: VpnStatus.connecting, activeMode: session.mode),
+        );
+      }
       await engine.startSession(session);
       _awaitingSessionStart = false;
 
@@ -685,21 +768,34 @@ class VpnStateNotifier extends AsyncNotifier<VpnState> {
         return;
       }
       if (sessionState.status == VpnStatus.connected) {
-        state = AsyncData(sessionState);
+        final connectedState = sessionState.activeMode != null
+            ? sessionState
+            : VpnState(
+                status: sessionState.status,
+                errorMessage: sessionState.errorMessage,
+                uploadSpeed: sessionState.uploadSpeed,
+                downloadSpeed: sessionState.downloadSpeed,
+                totalUpload: sessionState.totalUpload,
+                totalDownload: sessionState.totalDownload,
+                duration: sessionState.duration,
+                activeMode: session.mode,
+                activeServerId: sessionState.activeServerId ?? server.id,
+              );
         _live = built;
-        _namesFallback.connected();
+        state = AsyncData(connectedState);
+        _syncNamesFallback(connectedState);
       } else if (sessionState.status == VpnStatus.error) {
         // явно: при смене сервера ошибки из стрима отбрасываются, и без поллинга на десктопе UI застревал в подключении
         state = AsyncData(sessionState);
       } else {
-        state = AsyncData(
-          VpnState(
-            status: VpnStatus.connected,
-            activeMode: sessionState.activeMode,
-          ),
+        final connectedState = VpnState(
+          status: VpnStatus.connected,
+          activeMode: sessionState.activeMode ?? session.mode,
+          activeServerId: sessionState.activeServerId ?? server.id,
         );
         _live = built;
-        _namesFallback.connected();
+        state = AsyncData(connectedState);
+        _syncNamesFallback(connectedState);
       }
     } catch (e, st) {
       if (_cancelRequested) {
@@ -781,6 +877,36 @@ class VpnStateNotifier extends AsyncNotifier<VpnState> {
     return (templated: templated, choice: choice);
   }
 
+  Future<
+    ({TunnelSessionRequest request, String socksUsername, String socksPassword})?
+  >
+  buildIdleAndroidSnapshot() async {
+    if (_connectInFlight || _serverSwitchInProgress || _attempt != null) {
+      return null;
+    }
+    final status = state.value?.status;
+    if (status == VpnStatus.connected ||
+        status == VpnStatus.connecting ||
+        status == VpnStatus.disconnecting) {
+      return null;
+    }
+    final server = ref.read(serversProvider).activeServer;
+    if (server == null) return null;
+    final engine = ref.read(vpnEngineProvider);
+    final built = await _buildSession(
+      server,
+      engine,
+      idleSnapshot: true,
+      expectedIntent: _intent,
+    );
+    if (built == null) return null;
+    return (
+      request: built.request,
+      socksUsername: built.creds.username,
+      socksPassword: built.creds.password,
+    );
+  }
+
   // сборка сессии для connect и для смены сервера на ходу; в reuse порты, логин и пароль и API работающего ядра,
   // а null возвращается, когда на ходу эту сессию не поднять
   Future<_LiveSession?> _buildSession(
@@ -788,8 +914,12 @@ class VpnStateNotifier extends AsyncNotifier<VpnState> {
     VpnEngine engine, {
     _LiveSession? reuse,
     bool autostartTunFallback = false,
+    bool idleSnapshot = false,
     int? expectedIntent,
   }) async {
+    final host = debugHostPlatform ?? HostPlatform.detect();
+    final isAndroid = host.isAndroid;
+    final desktop = host.isDesktop;
     final storage = ref.read(storageProvider);
     final profile = profileForServer(
       await storage.getRoutingProfiles(),
@@ -812,7 +942,9 @@ class VpnStateNotifier extends AsyncNotifier<VpnState> {
     // на ходу меняется только конфиг mihomo, для другого ядра нужны стоп и старт
     if (reuse != null && choice.backend != VpnBackend.mihomo) return null;
     // режим сохранённый: если автозапуск откатится в прокси, генератор без туннеля правил по процессам и так не напишет
-    final appsRun = appRoutesRun(TunnelSessionBuilder.resolveMode(stored));
+    final appsRun = appRoutesRun(
+      TunnelSessionBuilder.resolveMode(stored, isAndroid: isAndroid),
+    );
     final routeServers = await _prepareRouteServers(
       routeServerOutbounds(
         routes: routes,
@@ -867,21 +999,24 @@ class VpnStateNotifier extends AsyncNotifier<VpnState> {
       includePackages: split.includePackages,
       excludePackages: split.excludePackages,
     );
-    final processNames =
-        (Platform.isWindows || Platform.isLinux || Platform.isMacOS)
+    final processNames = desktop
         ? processNamesForSplit(
             includePackages: split.includePackages,
             excludePackages: split.excludePackages,
           )
         : const <String>[];
 
-    var connectionMode = TunnelSessionBuilder.resolveMode(settings);
+    var connectionMode = TunnelSessionBuilder.resolveMode(
+      settings,
+      isAndroid: isAndroid,
+    );
 
-    if (Platform.isAndroid && connectionMode != ConnectionMode.proxy) {
+    if (!idleSnapshot && isAndroid && connectionMode != ConnectionMode.proxy) {
       final permitted = await engine.requestVpnPermission();
       if (!permitted) throw const VpnPermissionDeniedException();
     }
-    if ((Platform.isWindows || Platform.isLinux || Platform.isMacOS) &&
+    if (!idleSnapshot &&
+        desktop &&
         connectionMode == ConnectionMode.proxy &&
         routingMode != AppRoutingMode.allProxy) {
       AppLogger.instance.warn(
@@ -893,9 +1028,10 @@ class VpnStateNotifier extends AsyncNotifier<VpnState> {
     }
     // на ходу права проверены ещё при подключении; без прав TUN поднимает служба keqdroid
     if (reuse == null &&
-        (Platform.isWindows || Platform.isMacOS) &&
+        !idleSnapshot &&
+        (host.isWindows || host.isMacOS) &&
         connectionMode == ConnectionMode.tun) {
-      final serviceReady = Platform.isMacOS
+      final serviceReady = host.isMacOS
           ? await MacosTunService.state() == TunServiceState.ready
           : await WindowsTunService.state() == TunServiceState.ready;
       final elevated = await engine.requestVpnPermission() || serviceReady;
@@ -923,7 +1059,7 @@ class VpnStateNotifier extends AsyncNotifier<VpnState> {
     // поэтому подбираем рабочий и настройки не переписываем
     LocalPortPlan? portPlan;
     if (expectedIntent != null && _intent != expectedIntent) return null;
-    if (Platform.isWindows || Platform.isLinux || Platform.isMacOS) {
+    if (desktop && !idleSnapshot) {
       // на ходу порты держит работающее ядро, и подбор принял бы их за чужие
       final plan = reuse?.ports ?? await LocalPortResolver.resolve(settings);
       if (expectedIntent != null && _intent != expectedIntent) return null;
@@ -940,12 +1076,20 @@ class VpnStateNotifier extends AsyncNotifier<VpnState> {
       portPlan = plan;
     }
 
-    final creds = reuse?.creds ?? await engine.fetchSocksCredentials();
+    final ({String username, String password}) rawCreds;
+    if (idleSnapshot) {
+      rawCreds = (
+        username: randomProxyToken(16),
+        password: randomProxyToken(24),
+      );
+    } else {
+      rawCreds = reuse?.creds ?? await engine.fetchSocksCredentials();
+    }
     if (expectedIntent != null && _intent != expectedIntent) return null;
     final String socksUser;
     final String socksPass;
     // в режиме прокси логин и пароль вписывают руками в чужое приложение, а сессионные устаревали бы при каждом переподключении
-    if (Platform.isAndroid &&
+    if (isAndroid &&
         connectionMode == ConnectionMode.proxy &&
         settings.proxyModeAuth) {
       var user = settings.proxyModeUser;
@@ -954,17 +1098,23 @@ class VpnStateNotifier extends AsyncNotifier<VpnState> {
         user = randomProxyToken(12);
         pass = randomProxyToken(20);
         settings = settings.copyWith(proxyModeUser: user, proxyModePass: pass);
-        await _saveDuringConnect(
-          (saved) => saved.copyWith(proxyModeUser: user, proxyModePass: pass),
-        );
+        if (!idleSnapshot) {
+          await _saveDuringConnect(
+            (saved) =>
+                saved.copyWith(proxyModeUser: user, proxyModePass: pass),
+          );
+        }
       }
       socksUser = user;
       socksPass = pass;
     } else {
-      socksUser = creds.username;
-      socksPass = creds.password;
+      socksUser = rawCreds.username;
+      socksPass = rawCreds.password;
     }
-    Socks5Credentials().init(socksUser, socksPass);
+    final effectiveCreds = (username: socksUser, password: socksPass);
+    if (!idleSnapshot) {
+      Socks5Credentials().init(socksUser, socksPass);
+    }
 
     final serverIp =
         await _resolveFirstAddress(
@@ -982,10 +1132,10 @@ class VpnStateNotifier extends AsyncNotifier<VpnState> {
     // спрашивают его без конца, а на Android ядро отбивает каждое соединение
     final proxyModeNoAuth =
         connectionMode == ConnectionMode.proxy &&
-        (!Platform.isAndroid || !settings.proxyModeAuth);
+        (!isAndroid || !settings.proxyModeAuth);
 
     // несовпадение ядра с выбором пишем в лог: раньше это выглядело как настройка не работает
-    if (choice.skip != null) {
+    if (!idleSnapshot && choice.skip != null) {
       AppLogger.instance.warn(
         'Core preference "${settings.vpnCore}" is not used for this server: '
         '${vpnCoreSkipLogReason(choice.skip!)}. Running it on '
@@ -997,22 +1147,34 @@ class VpnStateNotifier extends AsyncNotifier<VpnState> {
     final mihomoPicked = vpnBackend == VpnBackend.mihomo;
 
     final ownerGuard = ownerGuardFor(
-      android: Platform.isAndroid,
+      android: isAndroid,
       tun: connectionMode == ConnectionMode.tun,
       routingMode: routingMode,
-      sdkInt: await ref.read(androidSdkIntProvider.future),
+      sdkInt: isAndroid ? await ref.read(androidSdkIntProvider.future) : null,
     );
 
-    final mihomoApi = MihomoApiSession();
+    int? apiPort;
+    var apiSecret = '';
     if (expectedIntent != null && _intent != expectedIntent) return null;
-    if (mihomoPicked) {
-      // external-controller ядро на ходу не перечитывает, поэтому API прежний
-      if (reuse == null) await mihomoApi.renew();
+    if (idleSnapshot) {
+      if (mihomoPicked) {
+        final socket = await ServerSocket.bind(InternetAddress.loopbackIPv4, 0);
+        apiPort = socket.port;
+        await socket.close();
+        apiSecret = randomProxyToken(32);
+      }
     } else {
-      mihomoApi.clear();
+      final mihomoApi = MihomoApiSession();
+      if (mihomoPicked) {
+        // external-controller ядро на ходу не перечитывает, поэтому API прежний
+        if (reuse == null) await mihomoApi.renew();
+      } else {
+        mihomoApi.clear();
+      }
+      apiPort = mihomoApi.port;
+      apiSecret = mihomoApi.secret;
     }
 
-    final desktop = Platform.isWindows || Platform.isLinux || Platform.isMacOS;
     final tunSession = connectionMode == ConnectionMode.tun;
     final strictRoute = settings.tun.strictRoute;
     // IPv6-адрес на TUN при выключенном в системе IPv6 роняет ядро; строгий маршрут на Linux закрывал IPv6
@@ -1021,7 +1183,7 @@ class VpnStateNotifier extends AsyncNotifier<VpnState> {
         desktop &&
         tunSession &&
         (settings.tun.ipv6 != TunSettings.ipv6Bypass ||
-            (Platform.isLinux && strictRoute)) &&
+            (host.isLinux && strictRoute)) &&
         await hostHasGlobalIpv6(
           excludeInterfaceName: desktopTunInterfaceName(),
         );
@@ -1030,7 +1192,7 @@ class VpnStateNotifier extends AsyncNotifier<VpnState> {
         settings.tun.ipv6 == TunSettings.ipv6Vpn &&
         server.ipv6Exit == true &&
         (!desktop || captureIpv6);
-    if (tunSession && settings.tun.ipv6 == TunSettings.ipv6Vpn) {
+    if (!idleSnapshot && tunSession && settings.tun.ipv6 == TunSettings.ipv6Vpn) {
       AppLogger.instance.info(switch ((ipv6ViaVpn, server.ipv6Exit)) {
         (true, _) => 'IPv6 goes through the server: its check found IPv6.',
         (false, true) =>
@@ -1046,7 +1208,7 @@ class VpnStateNotifier extends AsyncNotifier<VpnState> {
     final MihomoTunOptions? mihomoTun;
     if (!mihomoPicked) {
       mihomoTun = null;
-    } else if (Platform.isAndroid) {
+    } else if (isAndroid && tunSession) {
       mihomoTun = MihomoTunOptions(
         fromFileDescriptor: true,
         // на Android без root работает только gvisor
@@ -1054,8 +1216,8 @@ class VpnStateNotifier extends AsyncNotifier<VpnState> {
         autoRoute: false,
         ipv6: ipv6ViaVpn ? TunSettings.ipv6Vpn : null,
       );
-    } else if (connectionMode == ConnectionMode.tun) {
-      final picked = Platform.isLinux
+    } else if (desktop && tunSession) {
+      final picked = host.isLinux
           ? await LinuxFirewalls.tunStack(settings.tun.stack)
           : (stack: settings.tun.stack, blockedBy: null);
       if (picked.blockedBy != null) {
@@ -1069,7 +1231,7 @@ class VpnStateNotifier extends AsyncNotifier<VpnState> {
         device: desktopTunInterfaceName(),
         stack: picked.stack,
         mtu: settings.tun.mtu,
-        macos: Platform.isMacOS,
+        macos: host.isMacOS,
         autoRoute: settings.tun.autoRoute,
         strictRoute: strictRoute,
         ipv6: ipv6ViaVpn
@@ -1146,7 +1308,6 @@ class VpnStateNotifier extends AsyncNotifier<VpnState> {
 
     // проверка ходит через локальный вход и смотрит именно сервер, поэтому только там, где всё остальное через VPN
     final namesCheck =
-        desktop &&
         !mihomoPicked &&
         settings.finalOutbound == AppSettings.finalOutboundProxy;
     final resolveTargets =
@@ -1155,14 +1316,14 @@ class VpnStateNotifier extends AsyncNotifier<VpnState> {
           server,
           (debugNamesFallbackClock ?? DateTime.now)(),
         );
-    if (resolveTargets) {
+    if (!idleSnapshot && resolveTargets) {
       AppLogger.instance.info(
         'This server did not open sites by name lately, so the core finds '
         'their addresses itself and sends the server addresses.',
       );
     }
 
-    final appProcessName = Platform.isAndroid
+    final appProcessName = isAndroid
         ? ''
         : p.basename(Platform.resolvedExecutable);
     final generated = await OffUiIsolate.run(_generateSessionConfigsSync, (
@@ -1174,8 +1335,8 @@ class VpnStateNotifier extends AsyncNotifier<VpnState> {
       proxyModeNoAuth: proxyModeNoAuth,
       socksUser: socksUser,
       socksPass: socksPass,
-      apiPort: mihomoApi.port,
-      apiSecret: mihomoApi.secret,
+      apiPort: apiPort,
+      apiSecret: apiSecret,
       mihomoTun: mihomoTun,
       routingMode: routingMode,
       processNames: processNames,
@@ -1187,14 +1348,12 @@ class VpnStateNotifier extends AsyncNotifier<VpnState> {
       clashGeoIndex: clashGeoIndex,
       customGeoIndex: customGeoIndex,
       nativeTunInbound:
-          Platform.isAndroid &&
-          connectionMode == ConnectionMode.tun &&
-          !mihomoPicked,
-      nativeTunIpv6: Platform.isAndroid && ipv6ViaVpn,
+          isAndroid && connectionMode == ConnectionMode.tun && !mihomoPicked,
+      nativeTunIpv6: isAndroid && ipv6ViaVpn,
       desktopTun: xrayDesktopTun
           ? DesktopTunOptions(
-              windows: Platform.isWindows,
-              macos: Platform.isMacOS,
+              windows: host.isWindows,
+              macos: host.isMacOS,
               mtu: settings.tun.mtu,
               autoRoute: settings.tun.autoRoute,
               strictRoute: strictRoute,
@@ -1209,7 +1368,7 @@ class VpnStateNotifier extends AsyncNotifier<VpnState> {
             )
           : null,
       resolveTargets: resolveTargets,
-    ), debugName: 'generateSessionConfig', userInteractive: true);
+    ), debugName: 'generateSessionConfig', userInteractive: !idleSnapshot);
     if (expectedIntent != null && _intent != expectedIntent) return null;
     final listedSettings = generated.listedSettings;
     final mihomoConfig = generated.mihomoConfig;
@@ -1230,11 +1389,11 @@ class VpnStateNotifier extends AsyncNotifier<VpnState> {
           : const [],
       serverName: server.displayName,
       modeOverride: connectionMode,
-    );
+    ).copyWith(serverId: server.id);
     return (
       request: session,
       ports: portPlan,
-      creds: creds,
+      creds: effectiveCreds,
       serverId: server.id,
       namesCheck: namesCheck,
       resolvesTargets: resolveTargets,
@@ -1244,13 +1403,17 @@ class VpnStateNotifier extends AsyncNotifier<VpnState> {
   Future<void> cancelConnect() async {
     _intent++;
     _followSelection = false;
+    _namesFallback.stop();
     if (!_connectInFlight) {
       await disconnect();
       return;
     }
+    final prevMode = state.value?.activeMode ?? _live?.request.mode;
     _cancelRequested = true;
     _awaitingSessionStart = false;
-    state = const AsyncData(VpnState(status: VpnStatus.disconnecting));
+    state = AsyncData(
+      VpnState(status: VpnStatus.disconnecting, activeMode: prevMode),
+    );
     try {
       await _stopWatched();
     } catch (e, st) {
@@ -1266,14 +1429,18 @@ class VpnStateNotifier extends AsyncNotifier<VpnState> {
     _intent++;
     _pinsRunId++;
     _followSelection = false;
+    final prevMode = state.value?.activeMode ?? _live?.request.mode;
     _live = null;
+    _namesFallback.stop();
     // посреди подключения это отмена: смена режима на ПК гасила прокси под попыткой, та падала с ошибкой,
     // а connect в новом режиме выкидывался как уже идущий
     if (_connectInFlight || _attempt != null) {
       _cancelRequested = true;
       _awaitingSessionStart = false;
     }
-    state = const AsyncData(VpnState(status: VpnStatus.disconnecting));
+    state = AsyncData(
+      VpnState(status: VpnStatus.disconnecting, activeMode: prevMode),
+    );
     ActiveLocalPorts().clear();
     _persistActiveLocalHttpPort(VpnStatus.disconnecting);
     try {
@@ -1337,7 +1504,10 @@ class VpnStateNotifier extends AsyncNotifier<VpnState> {
       }
       if (!switchedInPlace) {
         if (_intent != switchIntent) return;
-        state = const AsyncData(VpnState(status: VpnStatus.disconnecting));
+        final prevMode = state.value?.activeMode ?? _live?.request.mode;
+        state = AsyncData(
+          VpnState(status: VpnStatus.disconnecting, activeMode: prevMode),
+        );
         await _stopWatched();
         await _waitForDisconnected();
         if (_intent != switchIntent) return;
@@ -1381,6 +1551,7 @@ class VpnStateNotifier extends AsyncNotifier<VpnState> {
       if (!await engine.reloadMihomoConfig(built.request)) return false;
       if (_intent != switchIntent || !identical(_live, live)) return false;
       _live = built;
+      _syncNamesFallback(state.value);
       unawaited(_applyTemplatePins());
       AppLogger.instance.info('Server switched in place, the tunnel stayed up');
       return true;

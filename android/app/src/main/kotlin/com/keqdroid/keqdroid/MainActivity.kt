@@ -75,6 +75,7 @@ class MainActivity : FlutterFragmentActivity() {
         private const val PREFS_WINDOW = "keqdis_window"
         private const val KEY_WINDOW_BACKGROUND = "window_background"
         private const val KEY_LAUNCH_LINK = "launch_link"
+        private const val KEY_LAUNCH_ACTION_HANDLED = "launch_action_handled"
         private const val DEFAULT_SPEED_TEST_URL =
             "https://speed.cloudflare.com/__down?bytes=2000000"
     }
@@ -177,7 +178,10 @@ class MainActivity : FlutterFragmentActivity() {
         // Фон окна цвета приложения, а не системы: NormalTheme переключается тёмной темой системы, и на HyperOS
         // под панелью навигации торчала белая полоска. Запомненный цвет нужен до первого кадра
         rememberedWindowBackground()?.let { applyWindowBackground(it) }
-        pendingDeepLink = deepLinkFrom(intent)?.takeIf { isNewLaunchLink(it) }
+        pendingDeepLink = deepLinkFrom(intent)?.takeIf { isNewLaunchLink(it) }?.also {
+            intent?.data = null
+            intent?.action = Intent.ACTION_MAIN
+        }
         // новый движок не помнит скачанного прежним, нажатие ничего бы не установило
         UpdateNotices.cancelResult(this)
     }
@@ -208,9 +212,6 @@ class MainActivity : FlutterFragmentActivity() {
         if (!prefs.contains(KEY_WINDOW_BACKGROUND)) return null
         return prefs.getInt(KEY_WINDOW_BACKGROUND, 0)
     }
-
-    private fun deepLinkFrom(intent: Intent?): String? =
-        if (intent?.action == Intent.ACTION_VIEW) intent.data?.toString() else null
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
@@ -281,6 +282,20 @@ class MainActivity : FlutterFragmentActivity() {
     private fun readQsVpnError(): String? =
         getSharedPreferences(KeqdisVpnService.PREFS_QS, Context.MODE_PRIVATE)
             .getString(KeqdisVpnService.KEY_QS_ERROR, null)
+
+    private fun readQsTunnelMode(): String? =
+        getSharedPreferences(KeqdisVpnService.PREFS_QS, Context.MODE_PRIVATE)
+            .getString(KeqdisVpnService.KEY_QS_LAST_TUNNEL_MODE, null)
+
+    private fun readQsServerId(): String? =
+        getSharedPreferences(KeqdisVpnService.PREFS_QS, Context.MODE_PRIVATE)
+            .getString(KeqdisVpnService.KEY_QS_LAST_SERVER_ID, null)
+            ?.takeIf { it.isNotBlank() }
+
+    private fun readQsServerName(): String? =
+        getSharedPreferences(KeqdisVpnService.PREFS_QS, Context.MODE_PRIVATE)
+            .getString(KeqdisVpnService.KEY_QS_LAST_SERVER_NAME, null)
+            ?.takeIf { it.isNotBlank() }
 
     // dynamic_color молчит, если OEM не выставил флаг Material You (Realme, OneUI), хотя system_accent1_*
     // заполнены; тогда читаем ресурс сами как запасной сид
@@ -443,6 +458,7 @@ class MainActivity : FlutterFragmentActivity() {
                             val backend = call.argument<String>("vpnBackend") ?: "xray"
                             val socksPort = call.argument<Int>("socksPort") ?: 2080
                             val serverName = call.argument<String>("serverName")
+                            val serverId = call.argument<String>("serverId")
                             val excludePackages = call.argument<List<*>>("excludePackages")
                                 ?.filterIsInstance<String>() ?: emptyList()
                             val includePackages = call.argument<List<*>>("includePackages")
@@ -478,6 +494,7 @@ class MainActivity : FlutterFragmentActivity() {
                                         coreEngine,
                                         tunnelMode = tunnelMode,
                                         dartCredentials = dartCredentials,
+                                        serverId = serverId,
                                     )
                                 }
                                 KeqdisVpnService.VPN_BACKEND_MIHOMO -> {
@@ -499,11 +516,14 @@ class MainActivity : FlutterFragmentActivity() {
                                         "mihomo_config.yaml",
                                         tunnelMode = tunnelMode,
                                         dartCredentials = dartCredentials,
+                                        serverId = serverId,
                                     )
                                 }
                                 else -> result.error("UNSUPPORTED_BACKEND", "Unsupported VPN backend: $backend", null)
                             }
                         }
+                        "syncSessionSnapshot" -> syncIdleSessionSnapshot(call, result)
+                        "clearSessionSnapshot" -> clearIdleSessionSnapshot(result)
                         "stopVpn" -> stopVpn(result)
                         "requestVpnPermission" -> requestVpnPermission(result)
                         "saveDocument" -> saveDocument(
@@ -547,7 +567,11 @@ class MainActivity : FlutterFragmentActivity() {
                             if (config.isNullOrEmpty() || binder == null) {
                                 result.success(false)
                             } else {
-                                binder.reloadMihomoConfig(config, call.argument<String>("serverName")) {
+                                binder.reloadMihomoConfig(
+                                    config,
+                                    call.argument<String>("serverName"),
+                                    call.argument<String>("serverId"),
+                                ) {
                                     result.success(it)
                                 }
                             }
@@ -677,7 +701,7 @@ class MainActivity : FlutterFragmentActivity() {
                         "getSystemAccentColor" -> result.success(collectAccentCandidates())
                         "getLaunchAction" -> result.success(trustedLaunchAction())
                         "clearLaunchAction" -> {
-                            intent?.removeExtra(EXTRA_LAUNCH_ACTION)
+                            clearHandledLaunchAction()
                             result.success(null)
                         }
                         "getPendingDeepLink" -> {
@@ -886,26 +910,47 @@ class MainActivity : FlutterFragmentActivity() {
         errorOverride: String? = null,
     ): Map<String, Any?> {
         val b = vpnServiceBinder
+        val liveBinder = b?.takeIf {
+            it.getStatus() == VpnRunStatus.RUNNING || it.getStatus() == VpnRunStatus.STARTING
+        }
+        val rawStatus = (statusOverride ?: b?.getStatus()?.name?.lowercase() ?: readQsVpnStatus())
+            .lowercase()
+        val modeActive = rawStatus in setOf(
+            "connected", "running", "connecting", "starting", "disconnecting", "stopping",
+        )
+        val connectionMode = if (modeActive) {
+            sessionTunnelMode(liveBinder?.getTunnelMode() ?: readQsTunnelMode())
+        } else {
+            null
+        }
+        val serverId = liveBinder?.getServerId() ?: readQsServerId()
+        val serverName = liveBinder?.getServerName() ?: readQsServerName()
         if (b == null) {
             // статус и ошибка в prefs парой, иначе ошибка без причины
             return mapOf(
-                "status" to (statusOverride ?: readQsVpnStatus()),
+                "status" to rawStatus,
                 "error" to (errorOverride ?: lastStatusError ?: readQsVpnError()),
                 "uploadSpeed" to 0L,
                 "downloadSpeed" to 0L,
                 "totalUpload" to 0L,
                 "totalDownload" to 0L,
                 "durationSeconds" to 0L,
+                "connectionMode" to connectionMode,
+                "serverId" to serverId,
+                "serverName" to serverName,
             )
         }
         return mapOf(
-            "status" to (statusOverride ?: b.getStatus().name.lowercase()),
+            "status" to rawStatus,
             "error" to (errorOverride ?: lastStatusError),
             "uploadSpeed" to b.getUploadSpeed(),
             "downloadSpeed" to b.getDownloadSpeed(),
             "totalUpload" to b.getTotalUpload(),
             "totalDownload" to b.getTotalDownload(),
             "durationSeconds" to b.getDurationSeconds(),
+            "connectionMode" to connectionMode,
+            "serverId" to serverId,
+            "serverName" to serverName,
         )
     }
 
@@ -930,6 +975,7 @@ class MainActivity : FlutterFragmentActivity() {
         configFileName: String = "xray_config.json",
         tunnelMode: String = KeqdisVpnService.TUNNEL_MODE_VPN,
         dartCredentials: ProxyCredentials? = null,
+        serverId: String? = null,
     ) {
         // разрешение VPN только когда поднимаем интерфейс: в режиме прокси establish() не зовётся
         if (tunnelMode != KeqdisVpnService.TUNNEL_MODE_PROXY &&
@@ -981,6 +1027,9 @@ class MainActivity : FlutterFragmentActivity() {
                 putStringArrayListExtra("include_packages", ArrayList(includePackages))
                 if (!serverName.isNullOrBlank()) {
                     putExtra(KeqdisVpnService.EXTRA_SERVER_NAME, serverName)
+                }
+                if (!serverId.isNullOrBlank()) {
+                    putExtra(KeqdisVpnService.EXTRA_SERVER_ID, serverId)
                 }
                 // binder после cleanup() отдаёт пустые строки, поэтому локальные
                 putExtra(KeqdisVpnService.EXTRA_SOCKS_USERNAME, username)
@@ -1077,13 +1126,124 @@ class MainActivity : FlutterFragmentActivity() {
         )
     }
 
+    private fun syncIdleSessionSnapshot(
+        call: io.flutter.plugin.common.MethodCall,
+        result: MethodChannel.Result,
+    ) {
+        if (QuickConnect.liveActive()) {
+            result.success(false)
+            return
+        }
+        val backend = call.argument<String>("vpnBackend") ?: KeqdisVpnService.VPN_BACKEND_XRAY
+        val isMihomo = backend == KeqdisVpnService.VPN_BACKEND_MIHOMO
+        val configText = if (isMihomo) {
+            call.argument<String>("mihomoConfig")
+        } else {
+            call.argument<String>("xrayConfig")
+        }
+        if (configText.isNullOrBlank()) {
+            result.error("INVALID_ARGS", "Missing session snapshot config", null)
+            return
+        }
+        val configFileName = if (isMihomo) "mihomo_config.yaml" else "xray_config.json"
+        val coreKind = if (isMihomo) KeqdisVpnService.CORE_KIND_MIHOMO else KeqdisVpnService.CORE_KIND_XRAY
+        val tunnelMode = sessionTunnelMode(call.argument<String>("tunnelMode"))
+        val socksPort = call.argument<Int>("socksPort") ?: 2080
+        val serverName = call.argument<String>("serverName")?.takeIf { it.isNotBlank() }
+        val serverId = call.argument<String>("serverId")?.takeIf { it.isNotBlank() }
+        val excludePackages = call.argument<List<*>>("excludePackages")
+            ?.filterIsInstance<String>() ?: emptyList()
+        val includePackages = call.argument<List<*>>("includePackages")
+            ?.filterIsInstance<String>() ?: emptyList()
+        val username = call.argument<String>("socksUsername")?.takeIf { it.isNotBlank() }
+            ?: randomToken(16)
+        val password = call.argument<String>("socksPassword")?.takeIf { it.isNotBlank() }
+            ?: randomToken(24)
+
+        mainScope.launch {
+            if (QuickConnect.liveActive()) {
+                result.success(false)
+                return@launch
+            }
+            val configPath = try {
+                withContext(Dispatchers.IO) { writeConfig(configText, configFileName) }
+            } catch (e: IOException) {
+                result.error("IO_ERROR", "Failed to write idle snapshot: ${e.message}", null)
+                return@launch
+            }
+            if (QuickConnect.liveActive()) {
+                result.success(false)
+                return@launch
+            }
+            getSharedPreferences("FlutterSharedPreferences", Context.MODE_PRIVATE)
+                .edit()
+                .putInt("flutter.keqdis_socks_port", socksPort)
+                .apply()
+
+            val prefs = getSharedPreferences(KeqdisVpnService.PREFS_QS, Context.MODE_PRIVATE)
+            SessionSnapshot(
+                backend = if (isMihomo) KeqdisVpnService.VPN_BACKEND_MIHOMO else KeqdisVpnService.VPN_BACKEND_XRAY,
+                tunnelMode = tunnelMode,
+                config = configPath,
+                socksPort = socksPort,
+                exclude = excludePackages.toSet(),
+                include = includePackages.toSet(),
+                username = username,
+                password = password,
+                serverName = serverName,
+                serverId = serverId,
+            ).writeTo(prefs.edit())
+                .putString(KeqdisVpnService.KEY_QS_LAST_CORE_ENGINE, KeqdisVpnService.CORE_ENGINE_CHAIN)
+                .putString(KeqdisVpnService.KEY_QS_LAST_CORE_KIND, coreKind)
+                .putBoolean(KeqdisVpnService.KEY_QS_SESSION_WANTED, false)
+                .apply()
+
+            HomeWidget.refresh(applicationContext)
+            runCatching { contentResolver.notifyChange(VpnStatusProvider.STATUS_URI, null) }
+            result.success(true)
+        }
+    }
+
+    private fun clearIdleSessionSnapshot(result: MethodChannel.Result) {
+        if (QuickConnect.liveActive()) {
+            result.success(false)
+            return
+        }
+        mainScope.launch {
+            if (QuickConnect.liveActive()) {
+                result.success(false)
+                return@launch
+            }
+            val prefs = getSharedPreferences(KeqdisVpnService.PREFS_QS, Context.MODE_PRIVATE)
+            SessionSnapshot.clearFrom(prefs.edit()).apply()
+            withContext(Dispatchers.IO) {
+                runCatching { File(filesDir, "xray_config.json").delete() }
+                runCatching { File(filesDir, "mihomo_config.yaml").delete() }
+            }
+            HomeWidget.store(
+                applicationContext,
+                null,
+                mapOf("key" to null, "name" to null, "flag" to null, "ping" to null),
+            )
+            runCatching { contentResolver.notifyChange(VpnStatusProvider.STATUS_URI, null) }
+            result.success(true)
+        }
+    }
+
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
+        if (isLaunchedFromHistory(intent.flags)) return
+        if (intent.component?.className == LAUNCH_ALIAS) {
+            resetHandledLaunchAction()
+        }
         // иначе getLaunchAction вернёт старый extra, когда тайл открывает уже живое приложение
         setIntent(intent)
         notifyLaunchActionIfNeeded()
         // движок пересоздаётся и канала нет: отложим до getPendingDeepLink
-        deepLinkFrom(intent)?.let { url ->
+        deepLinkFrom(intent)?.takeIf { isNewLaunchLink(it) }?.let { url ->
+            intent.data = null
+            intent.action = Intent.ACTION_MAIN
+            setIntent(intent)
             val ch = methodChannel
             if (ch == null) {
                 pendingDeepLink = url
@@ -1093,8 +1253,37 @@ class MainActivity : FlutterFragmentActivity() {
         }
     }
 
-    private fun trustedLaunchAction(): String? =
-        launchActionFrom(intent?.component?.className) { intent?.getStringExtra(EXTRA_LAUNCH_ACTION) }
+    private fun clearHandledLaunchAction() {
+        val action = trustedLaunchAction()
+        if (action != null) {
+            getSharedPreferences(PREFS_WINDOW, Context.MODE_PRIVATE)
+                .edit()
+                .putString(KEY_LAUNCH_ACTION_HANDLED, launchActionMark(taskId, action))
+                .apply()
+        }
+        intent?.removeExtra(EXTRA_LAUNCH_ACTION)
+        setIntent(Intent(Intent.ACTION_MAIN))
+    }
+
+    private fun resetHandledLaunchAction() {
+        getSharedPreferences(PREFS_WINDOW, Context.MODE_PRIVATE)
+            .edit()
+            .remove(KEY_LAUNCH_ACTION_HANDLED)
+            .apply()
+    }
+
+    private fun trustedLaunchAction(): String? {
+        val raw = launchActionFrom(intent?.component?.className) {
+            intent?.getStringExtra(EXTRA_LAUNCH_ACTION)
+        }
+        return activeLaunchAction(
+            rawAction = raw,
+            flags = intent?.flags ?: 0,
+            taskId = taskId,
+            handledMark = getSharedPreferences(PREFS_WINDOW, Context.MODE_PRIVATE)
+                .getString(KEY_LAUNCH_ACTION_HANDLED, null),
+        )
+    }
 
     private fun notifyLaunchActionIfNeeded() {
         val action = trustedLaunchAction() ?: return
@@ -1598,6 +1787,27 @@ private val LAUNCH_ACTIONS = setOf(
 // extra читаем только у своего алиаса: чужой Bundle может не распаковаться, и getStringExtra упадёт
 internal fun launchActionFrom(className: String?, action: () -> String?): String? =
     if (className == LAUNCH_ALIAS) action()?.takeIf { it in LAUNCH_ACTIONS } else null
+
+internal fun isLaunchedFromHistory(flags: Int): Boolean =
+    (flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) != 0
+
+internal fun launchActionMark(taskId: Int, action: String): String = "$taskId:$action"
+
+internal fun activeLaunchAction(
+    rawAction: String?,
+    flags: Int,
+    taskId: Int,
+    handledMark: String?,
+): String? {
+    if (rawAction == null || isLaunchedFromHistory(flags)) return null
+    if (handledMark == launchActionMark(taskId, rawAction)) return null
+    return rawAction
+}
+
+internal fun deepLinkFrom(intent: Intent?): String? {
+    if (intent == null || isLaunchedFromHistory(intent.flags)) return null
+    return if (intent.action == Intent.ACTION_VIEW) intent.data?.toString() else null
+}
 
 internal fun randomToken(length: Int): String {
     val chars = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"

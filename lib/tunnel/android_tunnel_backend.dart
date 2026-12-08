@@ -115,6 +115,8 @@ class AndroidTunnelBackend implements TunnelBackend {
         'includePackages': request.includePackages,
         if (request.serverName != null && request.serverName!.isNotEmpty)
           'serverName': request.serverName,
+        if (request.serverId != null && request.serverId!.isNotEmpty)
+          'serverId': request.serverId,
       };
 
       await _method.invokeMethod<void>('startVpn', args);
@@ -133,6 +135,8 @@ class AndroidTunnelBackend implements TunnelBackend {
             'mihomoConfig': config,
             if (request.serverName != null && request.serverName!.isNotEmpty)
               'serverName': request.serverName,
+            if (request.serverId != null && request.serverId!.isNotEmpty)
+              'serverId': request.serverId,
           }) ??
           false;
     } on PlatformException catch (e) {

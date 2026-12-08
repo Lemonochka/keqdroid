@@ -17,26 +17,68 @@ abstract final class AppFileDialogs {
 
   static const _cliTools = ['zenity', 'qarma', 'kdialog'];
 
+  @visibleForTesting
+  static bool? debugIsAndroidOverride;
+
+  @visibleForTesting
+  static bool? debugIsLinuxOverride;
+
+  @visibleForTesting
+  static Future<PlatformFile?> Function({
+    String? dialogTitle,
+    required FileType type,
+    List<String>? allowedExtensions,
+  })?
+  debugPickFileOverride;
+
+  @visibleForTesting
+  static Future<String?> Function({
+    String? dialogTitle,
+    required String fileName,
+    required Uint8List bytes,
+  })?
+  debugSaveFileOverride;
+
+  @visibleForTesting
+  static bool isMissingPlatformFilePicker(PlatformException e) {
+    if (e.code == 'explorer_not_found' || e.code == 'SAVE_UNAVAILABLE') {
+      return true;
+    }
+    final msg = e.message ?? '';
+    return msg.contains('ActivityNotFoundException') ||
+        msg.contains('No Activity found to handle Intent');
+  }
+
   static Future<PlatformFile?> pickFile({
     String? dialogTitle,
     FileType type = FileType.any,
     List<String>? allowedExtensions,
   }) async {
-    if (!Platform.isLinux) {
-      return FilePicker.pickFile(
-        dialogTitle: dialogTitle,
-        type: type,
-        allowedExtensions: allowedExtensions,
-      );
+    Future<PlatformFile?> callPicker() =>
+        debugPickFileOverride != null
+        ? debugPickFileOverride!(
+            dialogTitle: dialogTitle,
+            type: type,
+            allowedExtensions: allowedExtensions,
+          )
+        : FilePicker.pickFile(
+            dialogTitle: dialogTitle,
+            type: type,
+            allowedExtensions: allowedExtensions,
+          );
+
+    if (!(debugIsLinuxOverride ?? Platform.isLinux)) {
+      try {
+        return await callPicker();
+      } on PlatformException catch (e) {
+        if (isMissingPlatformFilePicker(e)) {
+          throw FileDialogUnavailableException(cause: e);
+        }
+        rethrow;
+      }
     }
 
-    final portal = await _tryPortal(
-      () => FilePicker.pickFile(
-        dialogTitle: dialogTitle,
-        type: type,
-        allowedExtensions: allowedExtensions,
-      ),
-    );
+    final portal = await _tryPortal(callPicker);
     if (portal.trusted) return portal.value;
 
     final filter = _filterFor(type, allowedExtensions);
@@ -57,29 +99,46 @@ abstract final class AppFileDialogs {
     String? dialogTitle,
     String mimeType = 'application/octet-stream',
   }) async {
-    if (Platform.isAndroid) {
+    if (debugIsAndroidOverride ?? Platform.isAndroid) {
       // пишет нативная часть: file_picker не обрезает файл при перезаписи
-      return _nativeChannel.invokeMethod<String>('saveDocument', {
-        'fileName': fileName,
-        'mimeType': mimeType,
-        'bytes': bytes,
-      });
+      try {
+        return await _nativeChannel.invokeMethod<String>('saveDocument', {
+          'fileName': fileName,
+          'mimeType': mimeType,
+          'bytes': bytes,
+        });
+      } on PlatformException catch (e) {
+        if (isMissingPlatformFilePicker(e)) {
+          throw FileDialogUnavailableException(cause: e);
+        }
+        rethrow;
+      }
     }
-    if (!Platform.isLinux) {
-      return FilePicker.saveFile(
-        dialogTitle: dialogTitle,
-        fileName: fileName,
-        bytes: bytes,
-      );
+    Future<String?> callSaver() =>
+        debugSaveFileOverride != null
+        ? debugSaveFileOverride!(
+            dialogTitle: dialogTitle,
+            fileName: fileName,
+            bytes: bytes,
+          )
+        : FilePicker.saveFile(
+            dialogTitle: dialogTitle,
+            fileName: fileName,
+            bytes: bytes,
+          );
+
+    if (!(debugIsLinuxOverride ?? Platform.isLinux)) {
+      try {
+        return await callSaver();
+      } on PlatformException catch (e) {
+        if (isMissingPlatformFilePicker(e)) {
+          throw FileDialogUnavailableException(cause: e);
+        }
+        rethrow;
+      }
     }
 
-    final portal = await _tryPortal(
-      () => FilePicker.saveFile(
-        dialogTitle: dialogTitle,
-        fileName: fileName,
-        bytes: bytes,
-      ),
-    );
+    final portal = await _tryPortal(callSaver);
     if (portal.trusted) return portal.value;
 
     final cli = await _runCliDialog(

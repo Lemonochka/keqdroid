@@ -29,6 +29,10 @@ class FlutterWindow : public Win32Window {
  private:
   void ReportStartupFailure(HWND hwnd);
   void SetupSystemThemeChannel();
+  void SetupWindowSurfaceChannel();
+  void UpdateSurfaceVisibility(HWND hwnd);
+  void SyncOcclusionTimer(HWND hwnd);
+  void HandleDisplayWake();
 
   // The project to run.
   flutter::DartProject project_;
@@ -39,6 +43,18 @@ class FlutterWindow : public Win32Window {
   std::unique_ptr<flutter::MethodChannel<flutter::EncodableValue>>
       system_theme_channel_;
   bool system_theme_watching_ = false;
+
+  std::unique_ptr<flutter::MethodChannel<flutter::EncodableValue>>
+      window_surface_channel_;
+  HPOWERNOTIFY power_display_notify_ = nullptr;
+  bool wts_registered_ = false;
+  bool window_active_ = true;
+  bool session_locked_ = false;
+  bool monitor_off_ = false;
+  bool system_suspended_ = false;
+  bool window_occluded_ = false;
+  bool surface_visible_ = true;
+  ULONGLONG last_display_wake_ms_ = 0;
 
   // по первому кадру, а не по видимости: при автозапуске в трей окно законно так и не показывается
   bool first_frame_seen_ = false;

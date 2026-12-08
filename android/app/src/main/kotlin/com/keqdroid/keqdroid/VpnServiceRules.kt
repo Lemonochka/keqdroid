@@ -70,6 +70,7 @@ internal data class UnderlyingCandidate<K>(
     val hasDefaultRoute: Boolean,
     val hasAddress: Boolean,
     val transportRank: Int = TRANSPORT_RANK_OTHER,
+    val isValidated: Boolean = false,
 )
 
 internal fun filterIncludeApps(ownPackage: String, include: List<String>): List<String> =
@@ -86,20 +87,29 @@ internal fun shouldHandoverOnNetworkUp(
         elapsedSinceWatchStartMs >= debounceMs &&
         newRank >= maxOtherInternetRank
 
-// при переподключении activeNetwork часто указывает на наш же tun0; при белых списках берём живой маршрут без INTERNET
+// при переподключении activeNetwork часто указывает на наш же tun0; живой VALIDATED бьёт мёртвый Wi-Fi без WAN,
+// а при белых списках без INTERNET берём физический маршрут по умолчанию, отсекая IMS/MMS
 internal fun <K> pickPhysicalUnderlying(
     active: K?,
     candidates: List<UnderlyingCandidate<K>>,
 ): K? {
-    val byNet = candidates.associateBy { it.network }
-    active?.let { net ->
-        val c = byNet[net]
-        if (c != null && !c.isVpn && (c.hasInternet || (c.hasDefaultRoute && c.hasAddress))) {
-            return net
-        }
+    val physical = candidates.filter { !it.isVpn }
+    if (physical.isEmpty()) return null
+
+    fun pickTier(tier: List<UnderlyingCandidate<K>>): K? {
+        if (tier.isEmpty()) return null
+        if (active != null && tier.any { it.network == active }) return active
+        return tier.maxWithOrNull(
+            compareBy<UnderlyingCandidate<K>>(
+                { it.transportRank },
+                { it.hasDefaultRoute && it.hasAddress },
+            ),
+        )?.network
     }
-    return candidates.filter { !it.isVpn && it.hasInternet }.maxByOrNull { it.transportRank }?.network
-        ?: candidates.filter { !it.isVpn && it.hasDefaultRoute && it.hasAddress }.maxByOrNull { it.transportRank }?.network
+
+    pickTier(physical.filter { it.hasInternet && it.isValidated })?.let { return it }
+    pickTier(physical.filter { it.hasInternet })?.let { return it }
+    return pickTier(physical.filter { !it.hasInternet && it.hasDefaultRoute && it.hasAddress })
 }
 
 internal fun ipv4SubnetOf(raw: ByteArray, prefixLength: Int): String? {
@@ -223,8 +233,10 @@ internal fun notificationBody(
     downloadSpeed: Long,
     uploadSpeed: Long,
     connected: String,
+    proxyPrefix: String? = null,
 ): String {
-    val parts = ArrayList<String>(3)
+    val parts = ArrayList<String>(4)
+    if (!proxyPrefix.isNullOrEmpty()) parts.add(proxyPrefix)
     if (showUptime) parts.add(formatUptime(uptimeMs))
     if (showSpeed) {
         parts.add("↓ ${formatSpeed(downloadSpeed)}")

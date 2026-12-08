@@ -158,6 +158,23 @@ class VpnServiceRulesTest {
     }
 
     @Test
+    fun `proxy mode notification keeps local proxy address alongside speed and uptime`() {
+        val prefix = "Прокси · 127.0.0.1:2080"
+        assertEquals(
+            "Прокси · 127.0.0.1:2080",
+            notificationBody(false, false, 65_000, 2048, 10, prefix, proxyPrefix = prefix),
+        )
+        assertEquals(
+            "Прокси · 127.0.0.1:2080  ·  1m 5s  ·  ↓ 2.0 KB/s  ·  ↑ 10 B/s",
+            notificationBody(true, true, 65_000, 2048, 10, prefix, proxyPrefix = prefix),
+        )
+        assertEquals(
+            "Прокси · 127.0.0.1:2080  ·  1m 5s",
+            notificationBody(true, false, 65_000, 2048, 10, prefix, proxyPrefix = prefix),
+        )
+    }
+
+    @Test
     fun `the core log says why a session came back by itself`() {
         assertEquals(
             "the app was updated while the VPN was on, reconnecting",
@@ -218,7 +235,7 @@ class VpnServiceRulesTest {
     @Test
     fun `underlying network never picks VPN itself and falls back to physical link even under carrier whitelist`() {
         val candidates = listOf(
-            UnderlyingCandidate("tun0", isVpn = true, hasInternet = true, hasDefaultRoute = true, hasAddress = true),
+            UnderlyingCandidate("tun0", isVpn = true, hasInternet = true, hasDefaultRoute = true, hasAddress = true, isValidated = true),
             UnderlyingCandidate("ims", isVpn = false, hasInternet = false, hasDefaultRoute = false, hasAddress = true),
             UnderlyingCandidate("lte_wl", isVpn = false, hasInternet = false, hasDefaultRoute = true, hasAddress = true),
         )
@@ -230,7 +247,56 @@ class VpnServiceRulesTest {
             "wifi0", isVpn = false, hasInternet = true, hasDefaultRoute = true, hasAddress = true,
         )
         assertEquals("wifi0", pickPhysicalUnderlying(active = "tun0", candidates = withWifi))
-        assertEquals("lte_wl", pickPhysicalUnderlying(active = "lte_wl", candidates = withWifi))
+        assertEquals("wifi0", pickPhysicalUnderlying(active = "wifi0", candidates = withWifi))
+    }
+
+    @Test
+    fun `validated cellular beats dead unvalidated Wi-Fi, while validated Wi-Fi beats validated cellular`() {
+        val deadWifiLiveLte = listOf(
+            UnderlyingCandidate(
+                "wifi_dead",
+                isVpn = false,
+                hasInternet = true,
+                hasDefaultRoute = true,
+                hasAddress = true,
+                transportRank = TRANSPORT_RANK_WIFI,
+                isValidated = false,
+            ),
+            UnderlyingCandidate(
+                "lte_live",
+                isVpn = false,
+                hasInternet = true,
+                hasDefaultRoute = true,
+                hasAddress = true,
+                transportRank = TRANSPORT_RANK_OTHER,
+                isValidated = true,
+            ),
+        )
+        assertEquals("lte_live", pickPhysicalUnderlying(active = null, candidates = deadWifiLiveLte))
+        assertEquals("lte_live", pickPhysicalUnderlying(active = "wifi_dead", candidates = deadWifiLiveLte))
+
+        val bothValidated = listOf(
+            deadWifiLiveLte[0].copy(network = "wifi_live", isValidated = true),
+            deadWifiLiveLte[1],
+        )
+        assertEquals("wifi_live", pickPhysicalUnderlying(active = null, candidates = bothValidated))
+    }
+
+    @Test
+    fun `callback tracker keeps whitelisted cellular without INTERNET after Wi-Fi loss and rejects IMS`() {
+        val tracker = CallbackNetworkTracker<String>()
+        tracker.onCapabilities("ims", isVpn = false, hasInternet = false, transportRank = TRANSPORT_RANK_OTHER, debounceMs = 2000L)
+        tracker.onLinkProperties("ims", hasDefaultRoute = false, hasAddress = true)
+        assertNull(tracker.pickBest())
+
+        tracker.onCapabilities("lte_wl", isVpn = false, hasInternet = false, transportRank = TRANSPORT_RANK_OTHER, debounceMs = 2000L)
+        tracker.onLinkProperties("lte_wl", hasDefaultRoute = true, hasAddress = true)
+        tracker.onCapabilities("wifi", isVpn = false, hasInternet = true, transportRank = TRANSPORT_RANK_WIFI, debounceMs = 2000L, isValidated = true)
+        tracker.onLinkProperties("wifi", hasDefaultRoute = true, hasAddress = true)
+        assertEquals("wifi", tracker.pickBest())
+
+        tracker.onInternetLost("wifi")
+        assertEquals("lte_wl", tracker.onNetworkLost("wifi"))
     }
 
     @Test

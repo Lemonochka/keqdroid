@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/foundation.dart' show visibleForTesting;
@@ -9,11 +10,28 @@ import 'windows_desktop_service.dart';
 class WindowsSetupUpdater {
   WindowsSetupUpdater._();
 
+  @visibleForTesting
+  static Future<void> Function(List<String> psArgs) launchUpdater =
+      _launchUpdater;
+
+  @visibleForTesting
+  static Future<void> Function() clearCoreProcesses =
+      WindowsDesktopService.clearSessionCoreProcesses;
+
+  @visibleForTesting
+  static Future<void> Function() exitAppProcess = () async {
+    await WindowsDesktopService.exitApp();
+    exit(0);
+  };
+
+  @visibleForTesting
+  static bool? debugIsWindowsOverride;
+
   static Future<bool> runSilentSetup({
     required String setupPath,
     Future<void> Function()? beforeRestart,
   }) async {
-    if (!Platform.isWindows) {
+    if (!(debugIsWindowsOverride ?? Platform.isWindows)) {
       throw StateError('WindowsSetupUpdater is Windows-only');
     }
     final scriptPath = p.join(
@@ -23,13 +41,9 @@ class WindowsSetupUpdater {
     // BOM обязателен: Windows PowerShell 5.1 иначе читает .ps1 в ANSI
     await File(scriptPath).writeAsString('\u{FEFF}$script', flush: true);
 
-    // вне нашего дерева процессов, чтобы пережил exit; права у скрипта наши, с ними же он и вернёт приложение
-    await Process.start('cmd.exe', [
-      '/c',
-      'start',
-      '""',
-      '/min',
-      'powershell.exe',
+    await beforeRestart?.call();
+    await clearCoreProcesses();
+    await launchUpdater([
       '-NoProfile',
       '-ExecutionPolicy',
       'Bypass',
@@ -43,12 +57,20 @@ class WindowsSetupUpdater {
       Platform.resolvedExecutable,
       '-AppPid',
       '$pid',
-    ], mode: ProcessStartMode.detached);
+    ]);
+    await exitAppProcess();
+    return true;
+  }
 
-    await beforeRestart?.call();
-    await WindowsDesktopService.clearSessionCoreProcesses();
-    await WindowsDesktopService.exitApp();
-    exit(0);
+  // в Windows Sandbox PowerShell с DETACHED_PROCESS не выполняет скрипт, обычный дочерний процесс переживает exit(0)
+  static Future<void> _launchUpdater(List<String> psArgs) async {
+    final updater = await Process.start(
+      'powershell.exe',
+      psArgs,
+      mode: ProcessStartMode.normal,
+    );
+    unawaited(updater.stdout.drain<void>());
+    unawaited(updater.stderr.drain<void>());
   }
 
   // установщик ждёт, пока приложение выйдет: в тихом режиме AppMutex сам отвечает Отмена вместо пользователя;

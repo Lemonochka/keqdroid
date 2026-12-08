@@ -13,6 +13,7 @@ class SessionSnapshotTest {
         backend: String = KeqdisVpnService.VPN_BACKEND_MIHOMO,
         tunnelMode: String = KeqdisVpnService.TUNNEL_MODE_PROXY,
         serverName: String? = "Frankfurt",
+        serverId: String? = "srv-frankfurt-1",
     ) = SessionSnapshot(
         backend = backend,
         tunnelMode = tunnelMode,
@@ -23,6 +24,7 @@ class SessionSnapshotTest {
         username = "user",
         password = "pass",
         serverName = serverName,
+        serverId = serverId,
     )
 
     private fun written(s: SessionSnapshot): FakeSharedPreferences {
@@ -43,6 +45,7 @@ class SessionSnapshotTest {
         assertEquals("user", read.username)
         assertEquals("pass", read.password)
         assertEquals("Frankfurt", read.serverName)
+        assertEquals("srv-frankfurt-1", read.serverId)
     }
 
     @Test
@@ -85,6 +88,20 @@ class SessionSnapshotTest {
         assertEquals(2080, read.socksPort)
         assertTrue(read.exclude.isEmpty())
         assertNull(read.serverName)
+        assertNull(read.serverId)
+    }
+
+    @Test
+    fun `clearing the snapshot wipes config, server identity and wanted flag`() {
+        val prefs = written(snapshot())
+        prefs.edit().putBoolean(KeqdisVpnService.KEY_QS_SESSION_WANTED, true).apply()
+
+        SessionSnapshot.clearFrom(prefs.edit()).apply()
+
+        assertNull(SessionSnapshot.read(prefs) { true })
+        assertNull(prefs.getString(KeqdisVpnService.KEY_QS_LAST_SERVER_NAME, null))
+        assertNull(prefs.getString(KeqdisVpnService.KEY_QS_LAST_SERVER_ID, null))
+        assertFalse(prefs.getBoolean(KeqdisVpnService.KEY_QS_SESSION_WANTED, true))
     }
 
     @Test

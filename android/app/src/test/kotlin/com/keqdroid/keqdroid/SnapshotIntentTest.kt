@@ -31,6 +31,7 @@ class SnapshotIntentTest {
             backend = KeqdisVpnService.VPN_BACKEND_MIHOMO,
             exclude = setOf("com.bank.app"),
         )
+        prefs().edit().putString(KeqdisVpnService.KEY_QS_LAST_SERVER_ID, "srv-de-1").commit()
         val intent = KeqdisVpnService.snapshotStartIntent(context)!!
 
         assertEquals(ComponentName(context, KeqdisVpnService::class.java), intent.component)
@@ -44,6 +45,7 @@ class SnapshotIntentTest {
         assertEquals("user", intent.getStringExtra(KeqdisVpnService.EXTRA_SOCKS_USERNAME))
         assertEquals("pass", intent.getStringExtra(KeqdisVpnService.EXTRA_SOCKS_PASSWORD))
         assertEquals("Frankfurt", intent.getStringExtra(KeqdisVpnService.EXTRA_SERVER_NAME))
+        assertEquals("srv-de-1", intent.getStringExtra(KeqdisVpnService.EXTRA_SERVER_ID))
         assertFalse(KeqdisVpnService.startsTunnel(intent))
     }
 
@@ -118,5 +120,22 @@ class SnapshotIntentTest {
             connectIntent.getStringExtra(KeqdisVpnService.EXTRA_TUNNEL_MODE),
         )
         assertFalse(KeqdisVpnService.startsTunnel(connectIntent))
+    }
+
+    @Test
+    fun `clearing snapshot when all servers are deleted routes tile tap to opening app`() {
+        saveSnapshot()
+        SessionSnapshot.clearFrom(prefs().edit()).commit()
+        assertNull(KeqdisVpnService.snapshotStartIntent(context))
+        assertEquals(QuickConnect.Tap.OpenApp, QuickConnect.decide(context, "TEST", click = false))
+    }
+
+    @Test
+    fun `deepLinkFrom rejects VIEW intents launched from Recents history`() {
+        val fresh = Intent(Intent.ACTION_VIEW, android.net.Uri.parse("keqdroid://import/sub"))
+        assertEquals("keqdroid://import/sub", deepLinkFrom(fresh))
+
+        val fromHistory = Intent(fresh).addFlags(Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY)
+        assertNull(deepLinkFrom(fromHistory))
     }
 }

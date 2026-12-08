@@ -1,5 +1,6 @@
 import 'dart:io';
 
+import 'package:flutter/foundation.dart' show visibleForTesting;
 import 'package:flutter/services.dart';
 
 import '../core/app_logger.dart';
@@ -12,6 +13,51 @@ class WindowsDesktopService {
   WindowsDesktopService._();
 
   static const _channel = MethodChannel('keqdroid_vpn_channel');
+
+  @visibleForTesting
+  static const surfaceChannel = MethodChannel('keqdroid/window_surface');
+
+  @visibleForTesting
+  static bool? debugIsWindowsOverride;
+
+  static bool get _isWindowsSurface =>
+      debugIsWindowsOverride ?? Platform.isWindows;
+
+  static void Function(bool visible)? _surfaceVisibilityHandler;
+  static void Function()? _displayWakeHandler;
+
+  static void registerWindowSurfaceHandlers({
+    void Function(bool visible)? onSurfaceVisibilityChanged,
+    void Function()? onDisplayWake,
+  }) {
+    _surfaceVisibilityHandler = onSurfaceVisibilityChanged;
+    _displayWakeHandler = onDisplayWake;
+    if (!_isWindowsSurface) return;
+    if (_surfaceVisibilityHandler == null && _displayWakeHandler == null) {
+      surfaceChannel.setMethodCallHandler(null);
+      return;
+    }
+    surfaceChannel.setMethodCallHandler((call) async {
+      if (call.method == 'onSurfaceVisibilityChanged') {
+        final args = call.arguments;
+        final visible = args is Map ? args['visible'] as bool? ?? true : true;
+        _surfaceVisibilityHandler?.call(visible);
+      } else if (call.method == 'onDisplayWake') {
+        _displayWakeHandler?.call();
+      }
+    });
+  }
+
+  static Future<bool> isSurfaceVisible() async {
+    if (!_isWindowsSurface) return true;
+    try {
+      return await surfaceChannel.invokeMethod<bool>('getSurfaceState') ?? true;
+    } on PlatformException {
+      return true;
+    } on MissingPluginException {
+      return true;
+    }
+  }
 
   static Future<bool> isAutostartLaunch() async {
     if (!Platform.isWindows) return false;

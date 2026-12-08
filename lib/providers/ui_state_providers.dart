@@ -76,11 +76,30 @@ class VpnServerSwitchInProgressNotifier extends Notifier<bool> {
 
 class DesktopWindowVisibleNotifier extends Notifier<bool> {
   static bool initialValue = true;
+  static bool initialSurfaceValue = true;
+
+  bool _trayVisible = true;
+  bool _surfaceVisible = true;
+
+  bool get isTrayVisible => _trayVisible;
+  bool get isSurfaceVisible => _surfaceVisible;
 
   @override
-  bool build() => initialValue;
+  bool build() {
+    _trayVisible = initialValue;
+    _surfaceVisible = initialSurfaceValue;
+    return _trayVisible && _surfaceVisible;
+  }
 
-  void set(bool value) => state = value;
+  void set(bool value) {
+    _trayVisible = value;
+    state = _trayVisible && _surfaceVisible;
+  }
+
+  void setSurfaceVisible(bool value) {
+    _surfaceVisible = value;
+    state = _trayVisible && _surfaceVisible;
+  }
 }
 
 final subscriptionRefreshingIdsProvider =

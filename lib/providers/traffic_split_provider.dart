@@ -7,6 +7,7 @@ import '../models/traffic_split.dart';
 import '../services/traffic_split_service.dart';
 import '../services/traffic_split_store.dart';
 import '../tunnel/tunnel_state.dart';
+import '../tunnel/vpn_backend.dart';
 import '../utils/mihomo_api_session.dart';
 import 'providers.dart';
 
@@ -21,7 +22,10 @@ final trafficSplitProvider = StreamProvider<TrafficSplit?>((ref) {
   final connected = ref.watch(
     vpnStateProvider.select((a) => a.value?.status == VpnStatus.connected),
   );
-  if (!enabled || !connected) return Stream<TrafficSplit?>.value(null);
+  final isMihomo = ref.watch(activeVpnBackendProvider) == VpnBackend.mihomo;
+  if (!enabled || !connected || !isMihomo) {
+    return Stream<TrafficSplit?>.value(null);
+  }
 
   final tracker = TrafficSplitTracker();
   final controller = StreamController<TrafficSplit?>();

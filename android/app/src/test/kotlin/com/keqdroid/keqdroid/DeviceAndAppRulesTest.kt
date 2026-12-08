@@ -1,6 +1,7 @@
 package com.keqdroid.keqdroid
 
 import android.app.ApplicationExitInfo
+import android.content.Intent
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
@@ -86,6 +87,31 @@ class DeviceAndAppRulesTest {
         assertNull(launchActionFrom("com.keqdroid.keqdroid.MainActivity") { read = true; MainActivity.LAUNCH_ACTION_CONNECT })
         assertNull(launchActionFrom(null) { read = true; MainActivity.LAUNCH_ACTION_CONNECT })
         assertFalse(read)
+    }
+
+    @Test
+    fun `recents history flag and handled task mark suppress stale shortcut actions`() {
+        val disconnect = MainActivity.LAUNCH_ACTION_DISCONNECT
+        assertEquals(
+            disconnect,
+            activeLaunchAction(disconnect, flags = 0, taskId = 42, handledMark = null),
+        )
+        assertNull(
+            activeLaunchAction(
+                disconnect,
+                flags = Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY,
+                taskId = 42,
+                handledMark = null,
+            ),
+        )
+        val mark = launchActionMark(42, disconnect)
+        assertNull(activeLaunchAction(disconnect, flags = 0, taskId = 42, handledMark = mark))
+        assertEquals(
+            disconnect,
+            activeLaunchAction(disconnect, flags = 0, taskId = 43, handledMark = mark),
+        )
+        assertTrue(isLaunchedFromHistory(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY))
+        assertFalse(isLaunchedFromHistory(Intent.FLAG_ACTIVITY_NEW_TASK))
     }
 
     @Test

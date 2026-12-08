@@ -23,18 +23,36 @@ Future<({int? status, Object? error})> probeLocalHttpProxy(
     return left;
   }
 
-  final client = HttpClient()..connectionTimeout = timeout;
-  try {
-    configureHttpClientForLocalVpnProxy(client, () => httpPort);
-    final request = await client.getUrl(url ?? _probeUrl).timeout(remaining());
-    final response = await request.close().timeout(remaining());
-    await response.drain<void>().timeout(remaining());
-    return (status: response.statusCode, error: null);
-  } catch (e) {
-    return (status: null, error: e);
-  } finally {
-    client.close(force: true);
+  Future<({int? status, Object? error})> runOnce() async {
+    final client = HttpClient()..connectionTimeout = remaining();
+    try {
+      configureHttpClientForLocalVpnProxy(client, () => httpPort);
+      final request = await client
+          .getUrl(url ?? _probeUrl)
+          .timeout(remaining());
+      final response = await request.close().timeout(remaining());
+      await response.drain<void>().timeout(remaining());
+      return (status: response.statusCode, error: null);
+    } catch (e) {
+      return (status: null, error: e);
+    } finally {
+      client.close(force: true);
+    }
   }
+
+  final first = await runOnce();
+  final sync = localProxyCredentialsSync;
+  if (sync != null &&
+      (first.status == HttpStatus.proxyAuthenticationRequired ||
+          isLocalProxyAuthRefusal(first.error))) {
+    try {
+      await sync().timeout(remaining());
+    } catch (_) {
+      return first;
+    }
+    return runOnce();
+  }
+  return first;
 }
 
 bool probeWentThrough(({int? status, Object? error}) result) =>

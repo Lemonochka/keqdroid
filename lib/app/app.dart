@@ -426,6 +426,7 @@ class KeqdroidApp extends ConsumerWidget {
     // держит провайдер живым: списки по ссылкам обновляются раз в сутки и без открытого экрана
     ref.listen(ruleListsProvider, (_, _) {});
     ref.listen(homeWidgetSyncProvider, (_, _) {});
+    ref.watch(androidSnapshotSyncProvider);
 
     final settings =
         ref.watch(settingsNotifierProvider).value ?? const AppSettings();
@@ -577,6 +578,18 @@ class _UiZoom extends StatelessWidget {
   }
 }
 
+@visibleForTesting
+const int kDesktopImageCacheMaxBytes = 40 << 20;
+
+@visibleForTesting
+const int kDesktopImageCacheMaxCount = 250;
+
+@visibleForTesting
+const int kDesktopSkiaResourceCacheMaxBytes = 48 * 1024 * 1024;
+
+@visibleForTesting
+bool debugUseRealEvictTimer = false;
+
 class _VisibilityTickerGate extends ConsumerStatefulWidget {
   final Widget child;
   const _VisibilityTickerGate({required this.child});
@@ -586,23 +599,118 @@ class _VisibilityTickerGate extends ConsumerStatefulWidget {
       _VisibilityTickerGateState();
 }
 
-class _VisibilityTickerGateState extends ConsumerState<_VisibilityTickerGate> {
+class _VisibilityTickerGateState extends ConsumerState<_VisibilityTickerGate>
+    with WidgetsBindingObserver {
   static final bool _isTest = Platform.environment.containsKey('FLUTTER_TEST');
   Timer? _evictTimer;
+  bool _skiaCachePurged = false;
+
+  Future<void> _setSkiaResourceCacheMaxBytes(int bytes) async {
+    if (!PlatformBootstrap.isDesktop) return;
+    try {
+      await SystemChannels.skia.invokeMethod<void>(
+        'Skia.setResourceCacheMaxBytes',
+        bytes,
+      );
+    } on MissingPluginException {
+      return;
+    } on PlatformException {
+      return;
+    }
+  }
+
+  Future<void> _purgeAndRestoreSkiaCache({required bool restoreActive}) async {
+    await _setSkiaResourceCacheMaxBytes(0);
+    if (!mounted) return;
+    if (restoreActive && ref.read(desktopUiVisibleProvider)) {
+      _skiaCachePurged = false;
+      await _setSkiaResourceCacheMaxBytes(kDesktopSkiaResourceCacheMaxBytes);
+    } else {
+      _skiaCachePurged = true;
+    }
+  }
+
+  void _onSurfaceVisibilityChanged(bool surfaceVisible) {
+    if (!mounted) return;
+    ref
+        .read(desktopWindowVisibleProvider.notifier)
+        .setSurfaceVisible(surfaceVisible);
+  }
+
+  void _onDisplayWake() {
+    if (!mounted) return;
+    PaintingBinding.instance.imageCache.clear();
+    final uiVisible = ref.read(desktopUiVisibleProvider);
+    unawaited(_purgeAndRestoreSkiaCache(restoreActive: uiVisible));
+    if (uiVisible) {
+      SchedulerBinding.instance.scheduleFrame();
+    }
+  }
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    if (PlatformBootstrap.isDesktop) {
+      final imageCache = PaintingBinding.instance.imageCache;
+      imageCache.maximumSizeBytes = kDesktopImageCacheMaxBytes;
+      imageCache.maximumSize = kDesktopImageCacheMaxCount;
+      final initiallyVisible = ref.read(desktopUiVisibleProvider);
+      _skiaCachePurged = !initiallyVisible;
+      unawaited(
+        _setSkiaResourceCacheMaxBytes(
+          initiallyVisible ? kDesktopSkiaResourceCacheMaxBytes : 0,
+        ),
+      );
+    }
+    WindowsDesktopService.registerWindowSurfaceHandlers(
+      onSurfaceVisibilityChanged: _onSurfaceVisibilityChanged,
+      onDisplayWake: _onDisplayWake,
+    );
+    unawaited(
+      WindowsDesktopService.isSurfaceVisible().then((visible) {
+        if (!mounted) return;
+        _onSurfaceVisibilityChanged(visible);
+      }),
+    );
+  }
 
   @override
   void dispose() {
     _evictTimer?.cancel();
     _evictTimer = null;
+    WindowsDesktopService.registerWindowSurfaceHandlers();
+    WidgetsBinding.instance.removeObserver(this);
     super.dispose();
+  }
+
+  @override
+  void didHaveMemoryPressure() {
+    PaintingBinding.instance.imageCache.clear();
+    if (!PlatformBootstrap.isDesktop || !mounted) return;
+    unawaited(
+      _purgeAndRestoreSkiaCache(
+        restoreActive: ref.read(desktopUiVisibleProvider),
+      ),
+    );
   }
 
   void _onUiVisibilityChanged(bool uiVisible) {
     _evictTimer?.cancel();
     _evictTimer = null;
-    if (uiVisible) return;
-    if (_isTest) {
+    if (uiVisible) {
+      if (_skiaCachePurged) {
+        _skiaCachePurged = false;
+        unawaited(
+          _setSkiaResourceCacheMaxBytes(kDesktopSkiaResourceCacheMaxBytes),
+        );
+      }
+      return;
+    }
+    if (_isTest && !debugUseRealEvictTimer) {
       PaintingBinding.instance.imageCache.clear();
+      _skiaCachePurged = true;
+      unawaited(_setSkiaResourceCacheMaxBytes(0));
       return;
     }
     // короткое сворачивание оставляет текстуры в кэше, чтобы разворот окна не декодировал их заново;
@@ -611,6 +719,8 @@ class _VisibilityTickerGateState extends ConsumerState<_VisibilityTickerGate> {
       _evictTimer = null;
       if (!mounted) return;
       PaintingBinding.instance.imageCache.clear();
+      _skiaCachePurged = true;
+      unawaited(_setSkiaResourceCacheMaxBytes(0));
       SchedulerBinding.instance.scheduleFrame();
     });
   }
@@ -623,10 +733,14 @@ class _VisibilityTickerGateState extends ConsumerState<_VisibilityTickerGate> {
     );
     // в трее размер окна прежний и репетиция собирает шейдеры, а у свёрнутого на панель окно 0x0
     final lifecycleVisible = ref.watch(appLifecycleVisibleProvider);
+    final windowVisible = ref.watch(desktopWindowVisibleProvider);
+    final surfaceVisible = ref
+        .read(desktopWindowVisibleProvider.notifier)
+        .isSurfaceVisible;
     final visible =
         lifecycleVisible &&
-        (ref.watch(desktopWindowVisibleProvider) ||
-            ref.watch(connectRehearsalProvider));
+        (windowVisible ||
+            (surfaceVisible && ref.watch(connectRehearsalProvider)));
     return TickerMode(enabled: visible, child: widget.child);
   }
 }

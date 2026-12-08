@@ -144,8 +144,11 @@ class WindowsTrayMenu with TrayListener {
     final settings =
         _ref.read(settingsNotifierProvider).value ?? const AppSettings();
     final serversState = _ref.read(serversProvider);
-    final status =
-        _ref.read(vpnStateProvider).value?.status ?? VpnStatus.disconnected;
+    final vpnState = _ref.read(vpnStateProvider).value;
+    final status = vpnState?.status ?? VpnStatus.disconnected;
+    final effectiveMode = status == VpnStatus.connected
+        ? (vpnState?.activeMode ?? settings.connectionModeEnum)
+        : settings.connectionModeEnum;
     final subs = _ref.read(subscriptionsProvider).value ?? const [];
     final subsTag = Object.hashAll([
       for (final s in subs) Object.hash(s.id, s.name),
@@ -158,7 +161,7 @@ class WindowsTrayMenu with TrayListener {
     return (
       status,
       _busy,
-      settings.connectionModeEnum,
+      effectiveMode,
       localeFromSettings(settings),
       PlatformDispatcher.instance.locale,
       serversTag,
@@ -174,8 +177,11 @@ class WindowsTrayMenu with TrayListener {
     final serversState = _ref.read(serversProvider);
     final servers = serversState.servers;
     final active = serversState.activeServer;
-    final status =
-        _ref.read(vpnStateProvider).value?.status ?? VpnStatus.disconnected;
+    final vpnState = _ref.read(vpnStateProvider).value;
+    final status = vpnState?.status ?? VpnStatus.disconnected;
+    final mode = status == VpnStatus.connected
+        ? (vpnState?.activeMode ?? settings.connectionModeEnum)
+        : settings.connectionModeEnum;
 
     final busy =
         _busy ||
@@ -205,13 +211,13 @@ class WindowsTrayMenu with TrayListener {
       MenuItem.checkbox(
         key: _keyModeProxy,
         label: l10n.trayModeProxy,
-        checked: settings.connectionModeEnum == ConnectionMode.proxy,
+        checked: mode == ConnectionMode.proxy,
         disabled: busy,
       ),
       MenuItem.checkbox(
         key: _keyModeTun,
         label: l10n.trayModeTun,
-        checked: settings.connectionModeEnum == ConnectionMode.tun,
+        checked: mode == ConnectionMode.tun,
         disabled: busy,
       ),
       MenuItem.separator(),

@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:io';
 
+import 'package:flutter/foundation.dart' show visibleForTesting;
 import 'package:flutter/services.dart';
 
 import '../core/app_logger.dart';
@@ -14,7 +15,12 @@ class VpnNativeBridge {
 
   static const channel = MethodChannel('keqdroid_vpn_channel');
 
-  static bool get supportsNotificationLaunch => Platform.isAndroid;
+  @visibleForTesting
+  static bool? debugIsAndroidOverride;
+
+  static bool get isAndroid => debugIsAndroidOverride ?? Platform.isAndroid;
+
+  static bool get supportsNotificationLaunch => isAndroid;
   static bool get supportsDeepLinks =>
       Platform.isAndroid ||
       Platform.isWindows ||
@@ -54,7 +60,7 @@ class VpnNativeBridge {
     Map<String, int>? colors,
     Map<String, Object?>? server,
   }) async {
-    if (!Platform.isAndroid) return;
+    if (!isAndroid) return;
     try {
       await channel.invokeMethod<void>('updateHomeWidget', {
         'colors': ?colors,
@@ -62,6 +68,33 @@ class VpnNativeBridge {
       });
     } on PlatformException catch (e) {
       AppLogger.instance.debug('Home widget not updated', error: e);
+    } on MissingPluginException {
+      return;
+    }
+  }
+
+  static Future<bool> syncSessionSnapshot(Map<String, dynamic> args) async {
+    if (!isAndroid) return false;
+    try {
+      return await channel.invokeMethod<bool>('syncSessionSnapshot', args) ??
+          false;
+    } on PlatformException catch (e) {
+      AppLogger.instance.debug('Session snapshot not synced', error: e);
+      return false;
+    } on MissingPluginException {
+      return false;
+    }
+  }
+
+  static Future<bool> clearSessionSnapshot() async {
+    if (!isAndroid) return false;
+    try {
+      return await channel.invokeMethod<bool>('clearSessionSnapshot') ?? false;
+    } on PlatformException catch (e) {
+      AppLogger.instance.debug('Session snapshot not cleared', error: e);
+      return false;
+    } on MissingPluginException {
+      return false;
     }
   }
 

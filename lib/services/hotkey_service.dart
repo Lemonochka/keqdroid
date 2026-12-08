@@ -52,6 +52,17 @@ class HotkeyService {
   static bool isBound(PhysicalKeyboardKey key, HardwareKeyboard hk) =>
       _bindings.values.any((binding) => binding.matches(key, hk));
 
+  // у EditableText фокус держит внутренний дочерний Focus, поэтому widget у primaryFocus сам не EditableText
+  static bool isEditableTextFocused([FocusNode? focus]) {
+    final ctx = (focus ?? FocusManager.instance.primaryFocus)?.context;
+    if (ctx == null) return false;
+    final widget = ctx.widget;
+    final editable = widget is EditableText
+        ? widget
+        : ctx.findAncestorWidgetOfExactType<EditableText>();
+    return editable != null && !editable.readOnly;
+  }
+
   static Map<HotkeyAction, HotkeyBinding> parseBindings(
     Map<String, String> raw,
   ) {
@@ -98,36 +109,54 @@ class HotkeyService {
     if (descriptions != null) _descriptions = Map.of(descriptions);
     _bindings = Map.of(bindings);
 
-    if (Platform.isWindows) {
-      final payload = <Map<String, Object>>[];
-      bindings.forEach((action, binding) {
-        final vk = binding.windowsKeyCode;
-        if (vk == null) return;
-        payload.add({
-          'action': action.id,
-          'modifiers': binding.windowsModifiers,
-          'keyCode': vk,
-        });
-      });
-      try {
-        final failed = await _channel.invokeListMethod<String>(
-          'setGlobalHotkeys',
-          payload,
-        );
-        return failed ?? const [];
-      } on PlatformException catch (e, st) {
-        AppLogger.instance.warn(
-          'Failed to register global hotkeys',
-          error: e,
-          stackTrace: st,
-        );
-        return const [];
-      }
-    }
+    if (Platform.isWindows) return _applyWindows(bindings);
 
     if (Platform.isLinux) return _applyLinux(bindings);
     if (Platform.isMacOS) return _applyMacos(bindings);
     return const [];
+  }
+
+  static Future<List<String>> _applyWindows(
+    Map<HotkeyAction, HotkeyBinding> bindings,
+  ) async {
+    final payload = <Map<String, Object>>[];
+    final unmapped = <HotkeyAction>{};
+    bindings.forEach((action, binding) {
+      final vk = binding.windowsKeyCode;
+      if (vk == null) {
+        unmapped.add(action);
+        return;
+      }
+      payload.add({
+        'action': action.id,
+        'modifiers': binding.windowsModifiers,
+        'keyCode': vk,
+      });
+    });
+    var failed = const <String>[];
+    try {
+      failed =
+          await _channel.invokeListMethod<String>(
+            'setGlobalHotkeys',
+            payload,
+          ) ??
+          const [];
+    } on MissingPluginException {
+      failed = [for (final a in bindings.keys) a.id];
+    } on PlatformException catch (e, st) {
+      AppLogger.instance.warn(
+        'Failed to register global hotkeys',
+        error: e,
+        stackTrace: st,
+      );
+      failed = [for (final a in bindings.keys) a.id];
+    }
+    _global = {
+      for (final action in bindings.keys)
+        if (!unmapped.contains(action) && !failed.contains(action.id)) action,
+    };
+    _syncKeyHandler();
+    return failed;
   }
 
   static Future<List<String>> _applyMacos(
@@ -306,7 +335,7 @@ class HotkeyService {
     if (captureMode) return false;
     final cb = onPressed;
     if (cb == null || _bindings.isEmpty) return false;
-    if (FocusManager.instance.primaryFocus?.context?.widget is EditableText) {
+    if (isEditableTextFocused()) {
       return false;
     }
     final hk = HardwareKeyboard.instance;

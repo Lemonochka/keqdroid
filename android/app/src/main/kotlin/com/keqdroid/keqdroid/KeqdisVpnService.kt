@@ -54,6 +54,7 @@ class KeqdisVpnService : VpnService() {
         const val EXTRA_SOCKS_USERNAME = "socks_username"
         const val EXTRA_SOCKS_PASSWORD = "socks_password"
         const val EXTRA_SERVER_NAME = "server_name"
+        const val EXTRA_SERVER_ID = "server_id"
         const val EXTRA_VPN_BACKEND = "vpn_backend"
         // строка в лог ядра: откуда сессия, если её поднял не пользователь
         const val EXTRA_LOG_NOTE = "log_note"
@@ -137,6 +138,8 @@ class KeqdisVpnService : VpnService() {
                     caps.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
                     caps.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_NOT_VPN) &&
                     !caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_VPN)
+                val isValidated = !isVpn &&
+                    caps?.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_VALIDATED) == true
                 val rank = when {
                     caps == null -> TRANSPORT_RANK_OTHER
                     caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_ETHERNET) -> TRANSPORT_RANK_ETHERNET
@@ -150,6 +153,7 @@ class KeqdisVpnService : VpnService() {
                     hasDefaultRoute = lp?.routes?.any { it.isDefaultRoute } == true,
                     hasAddress = lp?.linkAddresses?.isNotEmpty() == true,
                     transportRank = rank,
+                    isValidated = isValidated,
                 )
             }
             val chosen = pickPhysicalUnderlying(active, candidates) ?: return@runCatching null
@@ -247,6 +251,7 @@ class KeqdisVpnService : VpnService() {
         // плитка обязана переподключаться тем же режимом, иначе из только прокси поднимала бы полноценный VPN
         const val KEY_QS_LAST_TUNNEL_MODE = "qs_last_tunnel_mode"
         const val KEY_QS_LAST_SERVER_NAME = "qs_last_server_name"
+        const val KEY_QS_LAST_SERVER_ID = "qs_last_server_id"
         const val KEY_QS_LAST_EXCLUDE_PACKAGES = "qs_last_exclude_packages"
         const val KEY_QS_LAST_INCLUDE_PACKAGES = "qs_last_include_packages"
 
@@ -275,6 +280,7 @@ class KeqdisVpnService : VpnService() {
                 putExtra(EXTRA_SOCKS_USERNAME, snapshot.username)
                 putExtra(EXTRA_SOCKS_PASSWORD, snapshot.password)
                 snapshot.serverName?.let { putExtra(EXTRA_SERVER_NAME, it) }
+                snapshot.serverId?.let { putExtra(EXTRA_SERVER_ID, it) }
             }
         }
 
@@ -296,6 +302,7 @@ class KeqdisVpnService : VpnService() {
 
     @Volatile private var status              = VpnRunStatus.STOPPED
     @Volatile private var currentServerName: String? = null
+    @Volatile private var currentServerId: String? = null
     @Volatile private var lastXrayConfigPath: String? = null
     @Volatile private var lastSocksPort: Int = 2080
     @Volatile private var lastCoreEngine: String = CORE_ENGINE_KEQRNEL
@@ -356,9 +363,17 @@ class KeqdisVpnService : VpnService() {
         fun getXrayPid()         = xrayPid
         // текущая сессия, а не настройка: ядро меняют на ходу, а работает то, с которым подключились
         fun getCoreKind()        = lastCoreKind
-        fun reloadMihomoConfig(config: String, serverName: String?, done: (Boolean) -> Unit) {
+        fun getTunnelMode()      = lastTunnelMode
+        fun getServerName()      = currentServerName
+        fun getServerId()        = currentServerId
+        fun reloadMihomoConfig(
+            config: String,
+            serverName: String?,
+            serverId: String? = null,
+            done: (Boolean) -> Unit,
+        ) {
             serviceScope.launch {
-                val ok = this@KeqdisVpnService.reloadMihomoConfig(config, serverName)
+                val ok = this@KeqdisVpnService.reloadMihomoConfig(config, serverName, serverId)
                 withContext(Dispatchers.Main) { done(ok) }
             }
         }
@@ -474,6 +489,7 @@ class KeqdisVpnService : VpnService() {
         val excludePkgs = intent.getStringArrayListExtra("exclude_packages") ?: arrayListOf()
         val includePkgs = intent.getStringArrayListExtra("include_packages") ?: arrayListOf()
         currentServerName = intent.getStringExtra(EXTRA_SERVER_NAME)
+        currentServerId = intent.getStringExtra(EXTRA_SERVER_ID)?.takeIf { it.isNotBlank() }
         lastSocksPort = socksPort
         lastExcludePackages = excludePkgs
         lastIncludePackages = includePkgs
@@ -522,6 +538,7 @@ class KeqdisVpnService : VpnService() {
                 username = socksUsername,
                 password = socksPassword,
                 serverName = currentServerName,
+                serverId = currentServerId,
             ).writeTo(getSharedPreferences(PREFS_QS, Context.MODE_PRIVATE).edit())
                 .putString(KEY_QS_LAST_CORE_ENGINE, coreEngine)
                 .putString(KEY_QS_LAST_CORE_KIND, coreKind)
@@ -672,7 +689,7 @@ class KeqdisVpnService : VpnService() {
         registerNotificationReceiver()
         if (status == VpnRunStatus.RUNNING || status == VpnRunStatus.STARTING) {
             if (status == VpnRunStatus.RUNNING) {
-                showControlNotification(getString(R.string.notif_status_connected), isConnected = true, isTransitioning = false)
+                showControlNotification(runningNotificationBody(), isConnected = true, isTransitioning = false)
             }
             return@withLock
         }
@@ -741,6 +758,7 @@ class KeqdisVpnService : VpnService() {
                         "Config predates the in-core tunnel — reconnect from the app once"
                     )
                 }
+                activeSocksPort = socksPort
                 xrayPid = startXray(
                     getBinaryPath("libxray.so"),
                     xrayConfigPath,
@@ -789,13 +807,12 @@ class KeqdisVpnService : VpnService() {
             setStatus(VpnRunStatus.RUNNING)
             // в режиме прокси ключика VPN в статусбаре нет, без подписи непонятно, работает ли что-то
             showControlNotification(
-                if (proxyOnly) getString(R.string.notif_status_proxy, "127.0.0.1:$socksPort") else getString(R.string.notif_status_connected),
+                connectedNotificationStatus(),
                 isConnected = true,
                 isTransitioning = false,
             )
             startStatsLoop()
             startNetworkWatch()
-            startHyperOsUnderlyingWatch()
 
         } catch (e: Exception) {
             if (e is kotlinx.coroutines.CancellationException) {
@@ -927,6 +944,8 @@ class KeqdisVpnService : VpnService() {
                 !caps.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_NOT_RESTRICTED)
             val hasInternet = !isVpn &&
                 caps.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_INTERNET)
+            val isValidated = !isVpn &&
+                caps.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_VALIDATED)
             val next = physicalWatch.onCapabilitiesReported(network, isVpn = isVpn, hasInternet = hasInternet)
             syncPhysicalGlobals()
             val decision = callbackTracker.onCapabilities(
@@ -935,13 +954,12 @@ class KeqdisVpnService : VpnService() {
                 hasInternet = hasInternet,
                 transportRank = transportRankOf(caps),
                 debounceMs = HANDOVER_DEBOUNCE_MS,
+                isValidated = isValidated,
             )
             (decision.bestUnderlying ?: next) to decision.shouldHandover
         }
-        target?.let {
-            lastPrimaryUnderlying = it
-            applyCachedHuaweiUnderlying(it)
-        }
+        if (target != null) lastPrimaryUnderlying = target
+        syncExplicitUnderlying(target)
         if (handover) scheduleHandover(network, target)
     }
 
@@ -960,10 +978,8 @@ class KeqdisVpnService : VpnService() {
             syncPhysicalGlobals()
             callbackTracker.onLinkProperties(network, hasDefault, hasAddress) ?: next
         }
-        target?.let {
-            lastPrimaryUnderlying = it
-            applyCachedHuaweiUnderlying(it)
-        }
+        if (target != null) lastPrimaryUnderlying = target
+        syncExplicitUnderlying(target)
     }
 
     private fun onInternetCapabilitiesChanged(
@@ -979,19 +995,20 @@ class KeqdisVpnService : VpnService() {
                 !caps.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_NOT_RESTRICTED)
             val hasInternet = !isVpn &&
                 caps.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_INTERNET)
+            val isValidated = !isVpn &&
+                caps.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_VALIDATED)
             val decision = callbackTracker.onCapabilities(
                 network = network,
                 isVpn = isVpn,
                 hasInternet = hasInternet,
                 transportRank = transportRankOf(caps),
                 debounceMs = HANDOVER_DEBOUNCE_MS,
+                isValidated = isValidated,
             )
             decision.bestUnderlying to decision.shouldHandover
         }
-        best?.let {
-            lastPrimaryUnderlying = it
-            applyCachedHuaweiUnderlying(it)
-        }
+        if (best != null) lastPrimaryUnderlying = best
+        syncExplicitUnderlying(best)
         if (handover) scheduleHandover(network, best)
     }
 
@@ -1007,10 +1024,8 @@ class KeqdisVpnService : VpnService() {
             val hasAddress = lp.linkAddresses.isNotEmpty()
             callbackTracker.onLinkProperties(network, hasDefault, hasAddress)
         }
-        best?.let {
-            lastPrimaryUnderlying = it
-            applyCachedHuaweiUnderlying(it)
-        }
+        if (best != null) lastPrimaryUnderlying = best
+        syncExplicitUnderlying(best)
     }
 
     private fun onPhysicalRouteLost(cb: ConnectivityManager.NetworkCallback, network: Network) {
@@ -1023,7 +1038,7 @@ class KeqdisVpnService : VpnService() {
             callbackTracker.onNetworkLost(network)
         }
         lastPrimaryUnderlying = best
-        best?.let { applyCachedHuaweiUnderlying(it) }
+        syncExplicitUnderlying(best)
     }
 
     private fun scheduleHandover(network: Network, best: Network?) {
@@ -1106,7 +1121,7 @@ class KeqdisVpnService : VpnService() {
             watchStartedAt = 0L
             lastPrimaryUnderlying = null
         }
-        stopHyperOsUnderlyingWatch()
+        hyperOsUnderlyingNet = null
     }
 
     // переезд только когда рядом уже была живая сеть: старая никуда не делась, и её соединения рвать нам
@@ -1120,7 +1135,7 @@ class KeqdisVpnService : VpnService() {
         }
         val best = decision.bestUnderlying ?: network
         lastPrimaryUnderlying = best
-        applyCachedHuaweiUnderlying(best)
+        syncExplicitUnderlying(best)
         if (decision.shouldHandover) scheduleHandover(network, best)
     }
 
@@ -1133,7 +1148,7 @@ class KeqdisVpnService : VpnService() {
             callbackTracker.onInternetLost(network) ?: next
         }
         lastPrimaryUnderlying = best
-        best?.let { applyCachedHuaweiUnderlying(it) }
+        syncExplicitUnderlying(best)
     }
 
     // У mihomo есть DELETE /connections, и статус даже не мигнёт. У xray такой команды нет: rmo и sib проверены
@@ -1206,7 +1221,11 @@ class KeqdisVpnService : VpnService() {
 
     // смена сервера без пересборки туннеля: ApplyConfig в mihomo не трогает TUN при том же tun, интерфейс и fd прежние;
     // при false Dart меняет сервер по-старому, остановкой и запуском
-    private suspend fun reloadMihomoConfig(config: String, serverName: String?): Boolean = opMutex.withLock {
+    private suspend fun reloadMihomoConfig(
+        config: String,
+        serverName: String?,
+        serverId: String? = null,
+    ): Boolean = opMutex.withLock {
         if (status != VpnRunStatus.RUNNING || lastCoreKind != CORE_KIND_MIHOMO) return@withLock false
         val path = lastXrayConfigPath ?: return@withLock false
         val (port, secret) = mihomoApiCredentials() ?: return@withLock false
@@ -1230,13 +1249,15 @@ class KeqdisVpnService : VpnService() {
         }
         closeMihomoConnections()
         currentServerName = serverName
+        currentServerId = serverId?.takeIf { it.isNotBlank() }
         getSharedPreferences(PREFS_QS, Context.MODE_PRIVATE).edit()
             .putString(KEY_QS_LAST_SERVER_NAME, serverName)
+            .putString(KEY_QS_LAST_SERVER_ID, currentServerId)
             .apply()
         syncFlutterActiveHttpInbound(
             extractActiveHttpInbound(finalText, CORE_KIND_MIHOMO, socksUsername, socksPassword),
         )
-        showControlNotification(getString(R.string.notif_status_connected), isConnected = true, isTransitioning = false)
+        showControlNotification(runningNotificationBody(), isConnected = true, isTransitioning = false)
         HomeWidget.refresh(this)
         NativeLog.i("KEQDIS", "mihomo reload: server switched in place")
         true
@@ -1440,19 +1461,32 @@ class KeqdisVpnService : VpnService() {
     }
 
     // везде, кроме Huawei/Honor и HyperOS, подложку не трогаем: наш вызов её только ломает, так туннель и стал
-    // подложкой себе; где задали руками, обновляем руками по кэшу NetworkCallback без синхронных запросов к ConnectivityManager
-    private fun applyCachedHuaweiUnderlying(network: Network) {
-        if (!needsExplicitUnderlying(Build.MANUFACTURER)) return
+    // подложкой себе; где задали руками, обновляем по двухканальному callbackTracker (включая LTE с белыми списками)
+    private fun syncExplicitUnderlying(fallback: Network?) {
         if (tunInterface == null) return   // режим прокси: establish() не звался
+        val explicitHuawei = needsExplicitUnderlying(Build.MANUFACTURER)
+        val isHyperOs = hyperOsVersion != null
+        if (!explicitHuawei && !isHyperOs) return
         val target = synchronized(networkWatchLock) {
-            val chosen = callbackTracker.pickBest() ?: network
-            val vpn = cachedCaps[chosen]?.hasTransport(android.net.NetworkCapabilities.TRANSPORT_VPN) == true ||
-                physicalWatch.isKnownVpn(chosen) == true ||
-                callbackTracker.isKnownVpn(chosen) == true
-            if (vpn) null else chosen
-        } ?: return
-        runCatching { setUnderlyingNetworks(arrayOf(target)) }
-            .onFailure { NativeLog.w("KEQDIS", "handover: setUnderlyingNetworks failed: ${it.message}") }
+            val chosen = callbackTracker.pickBest() ?: fallback
+            if (chosen == null) {
+                null
+            } else {
+                val vpn = cachedCaps[chosen]?.hasTransport(android.net.NetworkCapabilities.TRANSPORT_VPN) == true ||
+                    physicalWatch.isKnownVpn(chosen) == true ||
+                    callbackTracker.isKnownVpn(chosen) == true
+                if (vpn) null else chosen
+            }
+        }
+        if (explicitHuawei) {
+            if (target != null) {
+                runCatching { setUnderlyingNetworks(arrayOf(target)) }
+                    .onFailure { NativeLog.w("KEQDIS", "handover: setUnderlyingNetworks failed: ${it.message}") }
+            }
+        } else if (isHyperOs && target != hyperOsUnderlyingNet) {
+            hyperOsUnderlyingNet = target
+            setHyperOsUnderlying(target)
+        }
     }
 
     // HyperOS 4, Xiaomi 17 Ultra (20.10.2026): без подложки исключённые из VPN приложения через пару минут виснут,
@@ -1473,7 +1507,6 @@ class KeqdisVpnService : VpnService() {
             brand = Build.BRAND,
         )
     }
-    @Volatile private var hyperOsUnderlyingCallback: ConnectivityManager.NetworkCallback? = null
     @Volatile private var hyperOsUnderlyingNet: Network? = null
 
     private fun isPhysicalInternet(caps: android.net.NetworkCapabilities) =
@@ -1507,6 +1540,7 @@ class KeqdisVpnService : VpnService() {
                 hasDefaultRoute = lp?.routes?.any { it.isDefaultRoute } == true,
                 hasAddress = lp?.linkAddresses?.isNotEmpty() == true,
                 transportRank = transportRankOf(caps),
+                isValidated = !isVpn && caps?.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_VALIDATED) == true,
             )
         }
         return pickPhysicalUnderlying(active, candidates)
@@ -1521,40 +1555,6 @@ class KeqdisVpnService : VpnService() {
             if (net != null) b.setUnderlyingNetworks(arrayOf(net))
             NativeLog.i("KEQDIS", "underlying: HyperOS $version, start on ${net ?: "system default"}")
         }.onFailure { NativeLog.w("KEQDIS", "underlying: HyperOS start failed: ${it.message}") }
-    }
-
-    // requestNetwork, а не registerNetworkCallback: приходит одна лучшая сеть, а не все живые подряд
-    private fun startHyperOsUnderlyingWatch() {
-        if (hyperOsVersion == null || tunInterface == null || hyperOsUnderlyingCallback != null) return
-        val cm = getSystemService(ConnectivityManager::class.java) ?: return
-        val cb = object : ConnectivityManager.NetworkCallback() {
-            override fun onCapabilitiesChanged(network: Network, caps: android.net.NetworkCapabilities) {
-                if (!isPhysicalInternet(caps) || network == hyperOsUnderlyingNet) return
-                hyperOsUnderlyingNet = network
-                setHyperOsUnderlying(network)
-            }
-
-            override fun onLost(network: Network) {
-                if (network != hyperOsUnderlyingNet) return
-                hyperOsUnderlyingNet = null
-                setHyperOsUnderlying(null)
-            }
-        }
-        val request = android.net.NetworkRequest.Builder()
-            .addCapability(android.net.NetworkCapabilities.NET_CAPABILITY_INTERNET)
-            .addCapability(android.net.NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
-            .build()
-        runCatching { cm.requestNetwork(request, cb) }
-            .onSuccess { hyperOsUnderlyingCallback = cb }
-            .onFailure { NativeLog.w("KEQDIS", "underlying: requestNetwork failed: ${it.message}") }
-    }
-
-    private fun stopHyperOsUnderlyingWatch() {
-        hyperOsUnderlyingCallback?.let { cb ->
-            runCatching { getSystemService(ConnectivityManager::class.java)?.unregisterNetworkCallback(cb) }
-        }
-        hyperOsUnderlyingCallback = null
-        hyperOsUnderlyingNet = null
     }
 
     // null отдаёт выбор системе, а пустой массив оставил бы VPN совсем без сети
@@ -1773,6 +1773,28 @@ class KeqdisVpnService : VpnService() {
         return pid
     }
 
+    private fun connectedNotificationStatus(): String =
+        if (lastTunnelMode == TUNNEL_MODE_PROXY) {
+            getString(R.string.notif_status_proxy, "127.0.0.1:$activeSocksPort")
+        } else {
+            getString(R.string.notif_status_connected)
+        }
+
+    private fun runningNotificationBody(): String {
+        val prefs = readNotifBodyPrefs()
+        val statusText = connectedNotificationStatus()
+        val uptimeMs = if (startTime > 0L) (System.currentTimeMillis() - startTime).coerceAtLeast(0L) else 0L
+        return notificationBody(
+            showUptime = prefs.showUptime,
+            showSpeed = prefs.showSpeed,
+            uptimeMs = uptimeMs,
+            downloadSpeed = downloadSpeed.get(),
+            uploadSpeed = uploadSpeed.get(),
+            connected = statusText,
+            proxyPrefix = if (lastTunnelMode == TUNNEL_MODE_PROXY) statusText else null,
+        )
+    }
+
     private fun startStatsLoop() {
         serviceScope.launch {
             val uid = android.os.Process.myUid()
@@ -1802,15 +1824,7 @@ class KeqdisVpnService : VpnService() {
                 // на Connected; при погашенном экране не обновляем, 30 IPC в минуту всю ночь ни к чему
                 tick++
                 if (status == VpnRunStatus.RUNNING && tick % 2 == 0 && pm.isInteractive) {
-                    val prefs = readNotifBodyPrefs()
-                    val body = notificationBody(
-                        showUptime = prefs.showUptime,
-                        showSpeed = prefs.showSpeed,
-                        uptimeMs = System.currentTimeMillis() - startTime,
-                        downloadSpeed = downloadSpeed.get(),
-                        uploadSpeed = uploadSpeed.get(),
-                        connected = getString(R.string.notif_status_connected),
-                    )
+                    val body = runningNotificationBody()
                     runCatching {
                         (getSystemService(NOTIFICATION_SERVICE) as NotificationManager).notify(
                             NOTIFICATION_ID,
@@ -2009,6 +2023,9 @@ class KeqdisVpnService : VpnService() {
                         putExtra(EXTRA_SOCKS_PASSWORD, socksPassword)
                         currentServerName?.takeIf { it.isNotBlank() }?.let {
                             putExtra(EXTRA_SERVER_NAME, it)
+                        }
+                        currentServerId?.takeIf { it.isNotBlank() }?.let {
+                            putExtra(EXTRA_SERVER_ID, it)
                         }
                     }
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
@@ -2213,6 +2230,7 @@ internal class CallbackNetworkTracker<K> {
         val isVpn: Boolean,
         val hasInternet: Boolean,
         val transportRank: Int,
+        val isValidated: Boolean = false,
     )
 
     data class LinkSnapshot(
@@ -2257,6 +2275,7 @@ internal class CallbackNetworkTracker<K> {
                 hasDefaultRoute = lp?.hasDefaultRoute == true,
                 hasAddress = lp?.hasAddress == true,
                 transportRank = caps?.transportRank ?: TRANSPORT_RANK_OTHER,
+                isValidated = caps != null && !caps.isVpn && caps.isValidated,
             )
         }
         return pickPhysicalUnderlying(active = null, candidates = candidates)
@@ -2299,11 +2318,13 @@ internal class CallbackNetworkTracker<K> {
         hasInternet: Boolean,
         transportRank: Int,
         debounceMs: Long,
+        isValidated: Boolean = false,
     ): Decision<K> {
         capsByNet[network] = CapsSnapshot(
             isVpn = isVpn,
             hasInternet = hasInternet,
             transportRank = transportRank,
+            isValidated = !isVpn && isValidated,
         )
         val pending = if (!isVpn && hasInternet) pendingUp.remove(network) else null
         val handover = pending != null && shouldHandoverOnNetworkUp(
@@ -2331,8 +2352,8 @@ internal class CallbackNetworkTracker<K> {
     fun onInternetLost(network: K): K? {
         pendingUp.remove(network)
         capsByNet[network]?.let { prev ->
-            if (prev.hasInternet) {
-                capsByNet[network] = prev.copy(hasInternet = false)
+            if (prev.hasInternet || prev.isValidated) {
+                capsByNet[network] = prev.copy(hasInternet = false, isValidated = false)
             }
         }
         return pickBest()
