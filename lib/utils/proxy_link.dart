@@ -38,12 +38,28 @@ abstract final class ProxyLink {
     final beforeHash = hashIdx >= 0 ? rest.substring(0, hashIdx) : rest;
     final queryIdx = beforeHash.indexOf('?');
     final query = queryIdx >= 0 ? beforeHash.substring(queryIdx) : '';
-    var body = (queryIdx >= 0 ? beforeHash.substring(0, queryIdx) : beforeHash)
-        .trim();
+    final rawBody =
+        (queryIdx >= 0 ? beforeHash.substring(0, queryIdx) : beforeHash).trim();
+    if (rawBody.contains('@')) {
+      final at = rawBody.lastIndexOf('@');
+      final userPart = rawBody.substring(0, at);
+      if (userPart.contains('/') ||
+          userPart.contains('[') ||
+          userPart.contains(']')) {
+        final escapedUser = userPart
+            .replaceAll('/', '%2F')
+            .replaceAll('[', '%5B')
+            .replaceAll(']', '%5D');
+        final hostPart = rawBody.substring(at + 1);
+        return '${trimmed.substring(0, 5)}$escapedUser@$hostPart$query$fragment';
+      }
+      return trimmed;
+    }
+    var body = rawBody;
     while (body.endsWith('/')) {
       body = body.substring(0, body.length - 1).trimRight();
     }
-    if (body.isEmpty || body.contains('@')) return trimmed;
+    if (body.isEmpty) return trimmed;
     try {
       final padded = base64.normalize(
         body.replaceAll('-', '+').replaceAll('_', '/'),
@@ -102,7 +118,9 @@ abstract final class ProxyLink {
       final uuid = uri.userInfo.trim();
       final host = uri.host.trim();
       final port = uri.port;
-      if (uuid.isEmpty || host.isEmpty || port <= 0) return null;
+      if (uuid.isEmpty || host.isEmpty || port <= 0 || port > 65535) {
+        return null;
+      }
       return (
         uri: uri,
         uuid: Uri.decodeComponent(uuid),

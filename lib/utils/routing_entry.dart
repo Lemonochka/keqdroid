@@ -1,14 +1,38 @@
-final _ipV4 = RegExp(r'^(\d{1,3}\.){3}\d{1,3}(/\d{1,2})?$');
-final _ipV6 = RegExp(r'^[0-9a-fA-F:]+(/\d{1,3})?$');
+import 'dart:io' show InternetAddress, InternetAddressType;
 
-bool looksLikeIpOrCidr(String value) {
-  final v = value.trim();
-  if (v.isEmpty) return false;
-  if (_ipV4.hasMatch(v)) return true;
-  // у IPv6 обязательно двоеточие, иначе regex ловил бы голые имена
-  if (v.contains(':') && _ipV6.hasMatch(v)) return true;
-  return false;
+String? normalizeIpOrCidr(String raw) {
+  final v = raw.trim();
+  if (v.isEmpty) return null;
+  if (v.startsWith('[')) {
+    final close = v.indexOf(']');
+    if (close <= 1) return null;
+    final host = v.substring(1, close);
+    final tail = v.substring(close + 1);
+    final addr = InternetAddress.tryParse(host);
+    if (addr == null || addr.type != InternetAddressType.IPv6) return null;
+    if (tail.isEmpty) return host;
+    if (!tail.startsWith('/')) return null;
+    final prefixStr = tail.substring(1);
+    if (!RegExp(r'^\d{1,3}$').hasMatch(prefixStr)) return null;
+    final prefix = int.tryParse(prefixStr);
+    if (prefix == null || prefix < 0 || prefix > 128) return null;
+    return '$host/$prefix';
+  }
+  if (v.contains('[') || v.contains(']')) return null;
+  final slash = v.indexOf('/');
+  final ipPart = slash < 0 ? v : v.substring(0, slash);
+  final addr = InternetAddress.tryParse(ipPart);
+  if (addr == null) return null;
+  if (slash < 0) return ipPart;
+  final prefixStr = v.substring(slash + 1);
+  if (!RegExp(r'^\d{1,3}$').hasMatch(prefixStr)) return null;
+  final prefix = int.tryParse(prefixStr);
+  final maxBits = addr.type == InternetAddressType.IPv6 ? 128 : 32;
+  if (prefix == null || prefix < 0 || prefix > maxBits) return null;
+  return '$ipPart/$prefix';
 }
+
+bool looksLikeIpOrCidr(String value) => normalizeIpOrCidr(value) != null;
 
 // своими адресами не считаем: у многих они в обходе со времён пресета, и стратегия резолва подниматься не должна;
 // список общий на оба генератора
@@ -37,13 +61,19 @@ const Set<String> kBasePrivateRanges = {
   for (final raw in entries) {
     final v = raw.trim();
     if (v.isEmpty) continue;
-    if (v.toLowerCase().startsWith('geoip:')) {
+    final lower = v.toLowerCase();
+    if (lower.startsWith('geoip:')) {
       ips.add(v);
       continue;
     }
-    if (looksLikeIpOrCidr(v)) {
-      ips.add(v);
+    final normalizedIp = normalizeIpOrCidr(v);
+    if (normalizedIp != null) {
+      ips.add(normalizedIp);
       continue;
+    }
+    if (!lower.startsWith('regexp:')) {
+      if (v.contains('[') || v.contains(']') || v.contains('/')) continue;
+      if (v.replaceAll('*', '').replaceAll('.', '').trim().isEmpty) continue;
     }
     domains.add(v);
   }

@@ -15,6 +15,10 @@ int migrateDeprecatedXrayFields(Map<String, dynamic> config) {
     final protocol = outbound['protocol']?.toString().toLowerCase();
     if (protocol == 'dns' && _migrateDnsOutbound(outbound)) migrated++;
     if (protocol == 'freedom' && _migrateFreedomStrategy(outbound)) migrated++;
+    if (!const {'freedom', 'blackhole', 'dns', 'loopback'}.contains(protocol) &&
+        _migrateProxySettings(outbound)) {
+      migrated++;
+    }
     final rawStream = outbound['streamSettings'];
     if (rawStream is Map) {
       final stream = Map<String, dynamic>.from(rawStream);
@@ -123,6 +127,42 @@ bool _migrateFreedomStrategy(Map<String, dynamic> outbound) {
       ? Map<String, dynamic>.from(rawSockopt)
       : <String, dynamic>{};
   sockopt['domainStrategy'] = value;
+  return true;
+}
+
+bool _migrateProxySettings(Map<String, dynamic> outbound) {
+  final proxyKeys = [
+    for (final k in outbound.keys)
+      if (k.toLowerCase() == 'proxysettings') k,
+  ];
+  if (proxyKeys.isEmpty) return false;
+  final rawProxy = outbound[proxyKeys.first];
+  if (rawProxy != null && rawProxy is! Map) return false;
+  var hopTag = '';
+  if (rawProxy is Map) {
+    for (final e in rawProxy.entries) {
+      if (e.key.toString().toLowerCase() == 'tag') {
+        if (e.value != null && e.value is! String) return false;
+        hopTag = (e.value as String?)?.trim() ?? '';
+      }
+    }
+  }
+  for (final k in proxyKeys) {
+    outbound.remove(k);
+  }
+  if (hopTag.isEmpty) return true;
+  final rawStream = outbound['streamSettings'];
+  final stream = outbound['streamSettings'] = rawStream is Map
+      ? Map<String, dynamic>.from(rawStream)
+      : <String, dynamic>{};
+  final rawSockopt = stream['sockopt'];
+  final sockopt = stream['sockopt'] = rawSockopt is Map
+      ? Map<String, dynamic>.from(rawSockopt)
+      : <String, dynamic>{};
+  final existing = sockopt['dialerProxy'];
+  if (existing is! String || existing.trim().isEmpty) {
+    sockopt['dialerProxy'] = hopTag;
+  }
   return true;
 }
 

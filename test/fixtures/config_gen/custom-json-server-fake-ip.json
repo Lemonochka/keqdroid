@@ -223,6 +223,15 @@
             "pass": "p"
           }
         ]
+      },
+      "sniffing": {
+        "enabled": true,
+        "destOverride": [
+          "http",
+          "tls",
+          "quic"
+        ],
+        "routeOnly": false
       }
     }
   ],
@@ -232,9 +241,7 @@
         "type": "field",
         "ruleTag": "dns-out-tun",
         "inboundTag": [
-          "tun-in",
-          "socks-in",
-          "http-in"
+          "tun-in"
         ],
         "ip": [
           "172.19.0.2/32"
@@ -255,9 +262,7 @@
         "type": "field",
         "ruleTag": "dns-out",
         "inboundTag": [
-          "tun-in",
-          "socks-in",
-          "http-in"
+          "tun-in"
         ],
         "port": "53",
         "network": "tcp,udp",

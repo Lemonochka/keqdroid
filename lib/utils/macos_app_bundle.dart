@@ -9,19 +9,27 @@ abstract final class MacosAppBundle {
     r'<key>\s*CFBundleExecutable\s*</key>\s*<string>([^<]*)</string>',
   );
 
-  // File picker returns the .app package, while both cores see its executable.
-  static Future<String> resolveProcessPath(String raw) async {
-    if (!Platform.isMacOS) return raw;
+  static String? bundleRootPath(String raw) {
     final trimmed = raw.trim().replaceAll('"', '');
-    if (trimmed.isEmpty) return raw;
-    final path = p.posix.normalize(trimmed);
-    if (!path.toLowerCase().endsWith('.app')) return raw;
+    if (trimmed.isEmpty) return null;
+    final slashPath = trimmed.replaceAll(r'\', '/');
+    final normalized = p.posix.normalize(slashPath);
+    final segments = p.posix.split(normalized);
+    for (var i = 0; i < segments.length; i++) {
+      final seg = segments[i];
+      if (seg.length > 4 && seg.toLowerCase().endsWith('.app')) {
+        return p.posix.joinAll(segments.sublist(0, i + 1));
+      }
+    }
+    return null;
+  }
 
-    final name = await executableName(path);
-    if (name == null) return raw;
-    final executable = executablePath(path, name);
-    if (executable == null || !File(executable).existsSync()) return raw;
-    return executable;
+  static Future<String> resolveProcessPath(
+    String raw, {
+    bool? isMacOS,
+  }) async {
+    if (!(isMacOS ?? Platform.isMacOS)) return raw;
+    return bundleRootPath(raw) ?? raw;
   }
 
   @visibleForTesting

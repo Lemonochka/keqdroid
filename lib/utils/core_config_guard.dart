@@ -43,6 +43,7 @@ class CoreConfigGuard {
     'xdrivesettings',
     'remotefolder',
     'masquerade',
+    'reverse',
   };
 
   static const mihomoDeniedTopSections = {
@@ -105,6 +106,45 @@ class CoreConfigGuard {
     'geo-update-interval',
     'geox-url',
   };
+
+  static final _xrayEnvValueRe = RegExp(
+    r'(?:^|[,\s-])env:',
+    caseSensitive: false,
+  );
+
+  // infra/conf/common.go подставляет переменные окружения из строк с префиксом env: в адресах и списках портов
+  static bool hasXrayEnvReference(
+    Object? node, {
+    Set<String> ignoredStringKeys = const {'remarks', 'ps'},
+  }) {
+    if (node is String) {
+      return _xrayEnvValueRe.hasMatch(node.trim());
+    }
+    if (node is Map) {
+      for (final entry in node.entries) {
+        final keyLower = foldGoAsciiKey('${entry.key}');
+        if (ignoredStringKeys.contains(keyLower) && entry.value is String) {
+          continue;
+        }
+        if (hasXrayEnvReference(
+          entry.value,
+          ignoredStringKeys: ignoredStringKeys,
+        )) {
+          return true;
+        }
+      }
+    } else if (node is Iterable) {
+      for (final item in node) {
+        if (hasXrayEnvReference(
+          item,
+          ignoredStringKeys: ignoredStringKeys,
+        )) {
+          return true;
+        }
+      }
+    }
+    return false;
+  }
 
   static bool isAsciiJsonKey(String key) {
     for (var i = 0; i < key.length; i++) {
@@ -719,6 +759,7 @@ class CoreConfigGuard {
       return true;
     }
 
+    if (xrayLog && hasXrayEnvReference(decoded)) return false;
     if (!checkNode(decoded, 0, top: true)) return false;
     if (hasExternalController && (!hasSecret || invalidSecret)) return false;
     return true;

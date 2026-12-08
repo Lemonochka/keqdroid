@@ -254,9 +254,17 @@ ProviderRouting? _fromXrayRouting(Map<String, dynamic> json) {
       for (final e in rawIps)
         if (e != '0.0.0.0/0' && e != '::/0' && e != '::0/0') ?_entry(e),
     ];
-    // в xray домен и ip в одном правиле связаны через И, терять часть нельзя
+    // в чистом правиле xray домен и ip связаны через И, а у маршрутов v2RayTun (__name__, id, domains) они списком ИЛИ
+    final isV2rayTunRoute =
+        rule.containsKey('__name__') ||
+        rule.containsKey('id') ||
+        rule.containsKey('domains') ||
+        json.containsKey('id');
     if ((hasDomainKey && cleanedDomains.isEmpty) ||
-        (hasIpKey && cleanedIps.isEmpty)) {
+        (hasIpKey && cleanedIps.isEmpty) ||
+        (!isV2rayTunRoute &&
+            cleanedDomains.isNotEmpty &&
+            cleanedIps.isNotEmpty)) {
       continue;
     }
     final entries = [...cleanedDomains, ...cleanedIps];

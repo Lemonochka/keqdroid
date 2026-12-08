@@ -41,7 +41,8 @@ class CustomClashConfig {
     return _fromMap(decoded);
   }
 
-  static CustomClashConfig? _fromMap(Map<String, dynamic> map) {
+  static CustomClashConfig? _fromMap(Map<String, dynamic> rawMap) {
+    final map = _normalizeClashMap(rawMap);
     if (proxiesOf(
       map,
     ).any((p) => p['type'] != null && serverOf(p).address.isNotEmpty)) {
@@ -103,7 +104,8 @@ class CustomClashConfig {
     final text = raw.trim();
     if (text.isEmpty) return 'empty response';
     try {
-      loadYaml(text);
+      final doc = loadYaml(text);
+      _plain(doc, yamlMerge: true);
       return null;
     } on Object catch (e) {
       final message = e.toString().replaceAll(RegExp(r'\s+'), ' ').trim();
@@ -159,34 +161,315 @@ class CustomClashConfig {
     }
   }
 
+  static const int _maxPlainNodes = 50000;
+
   // слияние << из YAML 1.1: package:yaml его не знает, а go-yaml у mihomo раскрывает; без этого узлы на якорях теряли type
-  static Object? _plain(Object? node, {bool yamlMerge = false}) {
+  static Object? _plain(
+    Object? node, {
+    bool yamlMerge = false,
+    Set<Object>? activeAncestors,
+    List<int>? nodeCount,
+  }) {
+    final counter = nodeCount ?? <int>[0];
+    if (++counter[0] > _maxPlainNodes) {
+      throw const FormatException('YAML alias expansion limit exceeded');
+    }
     if (node is Map) {
-      final out = <String, dynamic>{};
-      for (final entry in node.entries) {
-        final key = entry.key.toString();
-        if (!yamlMerge || key != '<<') {
-          out[key] = _plain(entry.value, yamlMerge: yamlMerge);
-          continue;
-        }
-        final sources = entry.value;
-        for (final source in sources is List ? sources : [sources]) {
-          if (source is! Map) continue;
-          final merged =
-              _plain(source, yamlMerge: true) as Map<String, dynamic>;
-          for (final m in merged.entries) {
-            if (!node.containsKey(m.key) && !out.containsKey(m.key)) {
-              out[m.key] = m.value;
+      final ancestors = activeAncestors ?? Set<Object>.identity();
+      if (!ancestors.add(node)) {
+        throw const FormatException('Cyclic YAML alias');
+      }
+      try {
+        final out = <String, dynamic>{};
+        for (final entry in node.entries) {
+          final key = entry.key.toString();
+          if (!yamlMerge || key != '<<') {
+            out[key] = _plain(
+              entry.value,
+              yamlMerge: yamlMerge,
+              activeAncestors: ancestors,
+              nodeCount: counter,
+            );
+            continue;
+          }
+          final sources = entry.value;
+          for (final source in sources is List ? sources : [sources]) {
+            if (source is! Map) continue;
+            final merged =
+                _plain(
+                      source,
+                      yamlMerge: true,
+                      activeAncestors: ancestors,
+                      nodeCount: counter,
+                    )
+                    as Map<String, dynamic>;
+            for (final m in merged.entries) {
+              if (!node.containsKey(m.key) && !out.containsKey(m.key)) {
+                out[m.key] = m.value;
+              }
             }
           }
         }
+        return out;
+      } finally {
+        ancestors.remove(node);
       }
-      return out;
     }
-    if (node is List) {
-      return [for (final item in node) _plain(item, yamlMerge: yamlMerge)];
+    if (node is Iterable) {
+      final ancestors = activeAncestors ?? Set<Object>.identity();
+      if (!ancestors.add(node)) {
+        throw const FormatException('Cyclic YAML alias');
+      }
+      try {
+        return [
+          for (final item in node)
+            _plain(
+              item,
+              yamlMerge: yamlMerge,
+              activeAncestors: ancestors,
+              nodeCount: counter,
+            ),
+        ];
+      } finally {
+        ancestors.remove(node);
+      }
     }
     return node;
+  }
+
+  static const _reservedProxyNodeNames = {
+    'GLOBAL',
+    ..._builtinTargets,
+  };
+
+  static Object? _scalarToString(Object? v) =>
+      (v is num || v is bool) ? v.toString() : v;
+
+  static Map<String, dynamic> _normalizeClashMap(Map<String, dynamic> rawMap) {
+    final map = Map<String, dynamic>.from(rawMap);
+    final rawProxies = map['proxies'];
+    final proxyList = rawProxies is List
+        ? [
+            for (final item in rawProxies)
+              item is Map ? Map<String, dynamic>.from(item) : item,
+          ]
+        : null;
+    if (proxyList != null) {
+      for (final item in proxyList) {
+        if (item is! Map<String, dynamic>) continue;
+        for (final key in const ['name', 'dialer-proxy']) {
+          if (item.containsKey(key)) {
+            item[key] = _scalarToString(item[key]);
+          }
+        }
+      }
+      map['proxies'] = proxyList;
+    }
+
+    final rawGroups = map['proxy-groups'];
+    final groupList = rawGroups is List
+        ? [
+            for (final item in rawGroups)
+              item is Map ? Map<String, dynamic>.from(item) : item,
+          ]
+        : null;
+    if (groupList != null) {
+      for (final item in groupList) {
+        if (item is! Map<String, dynamic>) continue;
+        for (final key in const [
+          'name',
+          'dialer-proxy',
+          'default-selected',
+          'empty-fallback',
+        ]) {
+          if (item.containsKey(key)) {
+            item[key] = _scalarToString(item[key]);
+          }
+        }
+        final members = item['proxies'];
+        if (members is List) {
+          item['proxies'] = [for (final m in members) _scalarToString(m)];
+        }
+      }
+      map['proxy-groups'] = groupList;
+    }
+
+    final proxyMaps = [
+      if (proxyList != null)
+        for (final p in proxyList)
+          if (p is Map<String, dynamic>) p,
+    ];
+    final groupMaps = [
+      if (groupList != null)
+        for (final g in groupList)
+          if (g is Map<String, dynamic>) g,
+    ];
+    final hasReservedProxy = proxyMaps.any(
+      (p) => _reservedProxyNodeNames.contains(
+        (p['name']?.toString() ?? '').trim(),
+      ),
+    );
+    final hasReservedGroup = groupMaps.any(
+      (g) => _builtinTargets.contains((g['name']?.toString() ?? '').trim()),
+    );
+    if (!hasReservedProxy && !hasReservedGroup) return map;
+
+    final taken = <String>{
+      ..._reservedProxyNodeNames,
+      for (final p in proxyMaps)
+        if (p['name'] is String) ...[
+          p['name'] as String,
+          (p['name'] as String).trim(),
+        ],
+      for (final g in groupMaps)
+        if (g['name'] is String) ...[
+          g['name'] as String,
+          (g['name'] as String).trim(),
+        ],
+    };
+    String freshName(String base) {
+      var i = 2;
+      var candidate = '$base-$i';
+      while (taken.contains(candidate)) {
+        i++;
+        candidate = '$base-$i';
+      }
+      taken.add(candidate);
+      return candidate;
+    }
+
+    final hasGlobalGroup = groupMaps.any(
+      (g) => (g['name']?.toString() ?? '').trim() == 'GLOBAL',
+    );
+    for (final g in groupMaps) {
+      final rawName = g['name']?.toString() ?? '';
+      final trimmed = rawName.trim();
+      if (_builtinTargets.contains(trimmed)) {
+        g['name'] = freshName(trimmed);
+      }
+    }
+
+    final refRenames = <String, String>{};
+    String? renamedGlobalNode;
+    for (final p in proxyMaps) {
+      final rawName = p['name']?.toString() ?? '';
+      final trimmed = rawName.trim();
+      if (!_reservedProxyNodeNames.contains(trimmed)) continue;
+      final next = freshName(trimmed);
+      p['name'] = next;
+      if (trimmed == 'GLOBAL') {
+        renamedGlobalNode ??= next;
+        if (!hasGlobalGroup) {
+          refRenames[rawName] = next;
+          refRenames['GLOBAL'] = next;
+        } else if (rawName != 'GLOBAL') {
+          refRenames[rawName] = next;
+        }
+      } else if (rawName != trimmed) {
+        refRenames[rawName] = next;
+      }
+    }
+
+    if (renamedGlobalNode != null && hasGlobalGroup) {
+      for (final p in proxyMaps) {
+        if (p['dialer-proxy']?.toString().trim() == 'GLOBAL') {
+          p['dialer-proxy'] = renamedGlobalNode;
+        }
+      }
+      for (final g in groupMaps) {
+        if ((g['name']?.toString() ?? '').trim() != 'GLOBAL') continue;
+        final members = g['proxies'];
+        if (members is List) {
+          g['proxies'] = [
+            for (final m in members)
+              m.toString().trim() == 'GLOBAL' ? renamedGlobalNode : m,
+          ];
+        }
+        for (final key in const ['default-selected', 'empty-fallback']) {
+          if (g[key]?.toString().trim() == 'GLOBAL') {
+            g[key] = renamedGlobalNode;
+          }
+        }
+      }
+    }
+
+    if (refRenames.isNotEmpty) {
+      String? mapped(Object? raw) {
+        if (raw == null) return null;
+        final s = raw.toString();
+        return refRenames[s] ?? refRenames[s.trim()];
+      }
+
+      for (final p in proxyMaps) {
+        final next = mapped(p['dialer-proxy']);
+        if (next != null) p['dialer-proxy'] = next;
+      }
+      for (final g in groupMaps) {
+        final members = g['proxies'];
+        if (members is List) {
+          g['proxies'] = [for (final m in members) mapped(m) ?? m];
+        }
+        for (final key in const [
+          'dialer-proxy',
+          'default-selected',
+          'empty-fallback',
+        ]) {
+          final next = mapped(g[key]);
+          if (next != null) g[key] = next;
+        }
+      }
+      if (map['rules'] is List) {
+        map['rules'] = [
+          for (final r in map['rules'] as List)
+            _rewriteRuleTarget(r.toString(), refRenames),
+        ];
+      }
+      final subRules = map['sub-rules'];
+      if (subRules is Map) {
+        map['sub-rules'] = {
+          for (final MapEntry(:key, :value) in subRules.entries)
+            key.toString(): value is List
+                ? [
+                    for (final r in value)
+                      _rewriteRuleTarget(r.toString(), refRenames),
+                  ]
+                : value,
+        };
+      }
+    }
+    return map;
+  }
+
+  static String _rewriteRuleTarget(
+    String rule,
+    Map<String, String> refRenames,
+  ) {
+    final parts = rule.split(',');
+    if (parts.length < 2) return rule;
+    final tp = parts[0].trim().toUpperCase();
+    if (tp == 'SUB-RULE') return rule;
+    final int idx;
+    if (tp == 'MATCH') {
+      idx = 1;
+    } else if (const {
+      'NOT',
+      'OR',
+      'AND',
+      'DOMAIN-REGEX',
+      'PROCESS-NAME-REGEX',
+      'PROCESS-PATH-REGEX',
+    }.contains(tp)) {
+      if (parts.length < 3) return rule;
+      idx = parts.length - 1;
+    } else {
+      if (parts.length < 3) return rule;
+      idx = 2;
+    }
+    final rawTarget = parts[idx];
+    final next = refRenames[rawTarget] ?? refRenames[rawTarget.trim()];
+    if (next == null) return rule;
+    parts[idx] = next;
+    return parts.join(',');
   }
 
   String encode() => const JsonEncoder.withIndent('  ').convert(map);
@@ -215,6 +498,16 @@ class CustomClashConfig {
     final name = _primaryName?.trim() ?? '';
     return name.isEmpty ? 'DIRECT' : name;
   }
+
+  String finalTarget(String finalOutbound) => switch (finalOutbound) {
+    'direct' => 'DIRECT',
+    'block' => 'REJECT',
+    _ => primaryTarget,
+  };
+
+  bool get hasMatchRule => _rulesOf(map).any(_isTerminalMatchRule);
+
+  Set<String> get hopGroups => _hopGroups;
 
   // без обрезки: в списках и группах узел зовут по точному имени, обрезанное годится только правилу
   String? get _primaryName {
@@ -275,6 +568,10 @@ class CustomClashConfig {
   ]) {
     final trimmed = rawName.trim();
     if (trimmed.isEmpty || _builtinTargets.contains(trimmed.toUpperCase())) {
+      return true;
+    }
+    if (trimmed == 'GLOBAL' &&
+        !groupsByName.keys.any((k) => k.trim() == 'GLOBAL')) {
       return true;
     }
     Map<String, dynamic>? proxy = proxiesByName[rawName];
@@ -358,7 +655,10 @@ class CustomClashConfig {
           passOnly = true;
           break;
         }
-        if (candidate.isEmpty || _builtinTargets.contains(upper)) {
+        if (candidate.isEmpty ||
+            _builtinTargets.contains(upper) ||
+            (candidate == 'GLOBAL' &&
+                !groupsByName.keys.any((k) => k.trim() == 'GLOBAL'))) {
           continue;
         }
         if (groups is List) {
@@ -1228,15 +1528,20 @@ class CustomClashConfig {
     return [for (final rule in raw) rule.toString()];
   }
 
+  static bool _isTerminalMatchRule(String rule) {
+    final parsed = _parseRule(rule);
+    if (parsed == null || parsed.type != 'MATCH') return false;
+    final upper = parsed.target.trim().toUpperCase();
+    return upper != 'PASS' && upper != 'PASS-RULE';
+  }
+
   // своего MATCH не добавляем: без авторского ядро само шлёт в DIRECT, это его решение
   static List<String> _mergeRules({
     required List<String> authorRules,
     required List<String> prepend,
     required List<String> append,
   }) {
-    final matchIndex = authorRules.indexWhere(
-      (rule) => rule.trimLeft().toUpperCase().startsWith('MATCH'),
-    );
+    final matchIndex = authorRules.indexWhere(_isTerminalMatchRule);
     if (matchIndex < 0) {
       return [...prepend, ...authorRules, ...append];
     }

@@ -34,6 +34,10 @@ class AwgProfile {
     'i3': 'i3',
     'i4': 'i4',
     'i5': 'i5',
+    'j1': 'j1',
+    'j2': 'j2',
+    'j3': 'j3',
+    'itime': 'itime',
     'headerprotectionkey': 'header_protection_key',
     'contentpaddingaddition': 'content_padding_addition',
     'rekeyaftertime': 'rekey_after_time',
@@ -131,12 +135,41 @@ class AwgProfile {
       _uapiValue(entry.key, entry.value);
     }
 
+    const v15Keys = {'j1', 'j2', 'j3', 'itime'};
+    const v3Keys = {
+      'headerprotectionkey',
+      'contentpaddingaddition',
+      'rekeyaftertime',
+      'rekeytimeout',
+      'rejectaftertime',
+      'keepalivetimeout',
+      'maxhandshakeattempts',
+      'randomtrailers',
+      'disablecookies',
+    };
+    final hasV3 =
+        awgParams.keys.any(v3Keys.contains) ||
+        const ['h1', 'h2', 'h3', 'h4'].any(
+          (h) => awgParams[h] != null && int.tryParse(awgParams[h]!.trim()) == null,
+        ) ||
+        peers.any(
+          (p) => (p['persistentkeepalive']?.trim() ?? '').contains('-'),
+        );
+    final conflictingV15 = <String, String>{};
+    if (hasV3) {
+      for (final k in v15Keys) {
+        final removed = awgParams.remove(k);
+        if (removed != null) conflictingV15[k] = removed;
+      }
+    }
+
     final iface = AwgInterface(
       privateKey: privateKey,
       addresses: _splitCsv(interfaceKv['address']),
       dns: _splitCsv(interfaceKv['dns']),
       mtu: int.tryParse(interfaceKv['mtu'] ?? ''),
       awgParams: awgParams,
+      conflictingV15Params: conflictingV15,
     );
 
     final parsedPeers = peers.map((p) {
@@ -147,6 +180,12 @@ class AwgProfile {
       }
       if (endpoint.isEmpty) {
         throw ArgumentError('AmneziaWG config: Peer.Endpoint is required');
+      }
+      final (host, port) = _parseEndpointStrict(endpoint);
+      if (host.isEmpty || port <= 0 || port > 65535) {
+        throw ArgumentError(
+          'AmneziaWG config: Peer.Endpoint port must be within 1..65535',
+        );
       }
       return AwgPeer(
         publicKey: publicKey,
@@ -191,6 +230,22 @@ class AwgProfile {
         return _boolFlag(raw, 'RandomTrailers');
       case 'disablecookies':
         return _boolFlag(raw, 'DisableCookies');
+      case 'itime':
+        final v = int.tryParse(raw.trim());
+        if (v == null || v < 0) {
+          throw ArgumentError(
+            'AmneziaWG config: Itime must be a non-negative integer, got "$raw"',
+          );
+        }
+        return '$v';
+      case 'j1' || 'j2' || 'j3':
+        final v = raw.trim();
+        if (v.isEmpty) {
+          throw ArgumentError(
+            'AmneziaWG config: ${key.toUpperCase()} must not be empty',
+          );
+        }
+        return v;
       default:
         return raw;
     }
@@ -314,7 +369,31 @@ class AwgProfile {
         .toList();
   }
 
+  static (String, int) _parseEndpointStrict(String endpoint) {
+    final ep = endpoint.trim();
+    if (ep.startsWith('[')) {
+      final close = ep.indexOf(']');
+      if (close <= 1) return ('', 0);
+      final host = ep.substring(1, close).trim();
+      final rest = ep.substring(close + 1).trim();
+      if (rest.isEmpty) return (host, 51820);
+      if (!rest.startsWith(':')) return ('', 0);
+      final port = int.tryParse(rest.substring(1));
+      if (port == null || port <= 0 || port > 65535) return (host, 0);
+      return (host, port);
+    }
+    if (':'.allMatches(ep).length > 1) return ('', 0);
+    final idx = ep.lastIndexOf(':');
+    if (idx < 0) return (ep, 51820);
+    final host = ep.substring(0, idx).trim();
+    final port = int.tryParse(ep.substring(idx + 1));
+    if (port == null || port <= 0 || port > 65535) return (host, 0);
+    return (host, port);
+  }
+
   static (String, int) splitEndpoint(String endpoint) {
+    final strict = _parseEndpointStrict(endpoint);
+    if (strict.$1.isNotEmpty && strict.$2 > 0) return strict;
     final ep = endpoint.trim();
     if (ep.startsWith('[')) {
       final close = ep.indexOf(']');
@@ -322,16 +401,16 @@ class AwgProfile {
         final host = ep.substring(1, close);
         final rest = ep.substring(close + 1);
         final port = rest.startsWith(':')
-            ? int.tryParse(rest.substring(1))
-            : null;
-        return (host, port ?? 51820);
+            ? (int.tryParse(rest.substring(1)) ?? 0)
+            : 51820;
+        return (host, port >= 1 && port <= 65535 ? port : 0);
       }
     }
     final idx = ep.lastIndexOf(':');
     if (idx < 0) return (ep, 51820);
     final host = ep.substring(0, idx);
-    final port = int.tryParse(ep.substring(idx + 1)) ?? 51820;
-    return (host, port);
+    final port = int.tryParse(ep.substring(idx + 1)) ?? 0;
+    return (host, port >= 1 && port <= 65535 ? port : 0);
   }
 
   static String _b64ToHex(String b64) {
@@ -351,6 +430,7 @@ class AwgInterface {
   final int? mtu;
 
   final Map<String, String> awgParams;
+  final Map<String, String> conflictingV15Params;
 
   const AwgInterface({
     required this.privateKey,
@@ -358,6 +438,7 @@ class AwgInterface {
     required this.dns,
     required this.mtu,
     required this.awgParams,
+    this.conflictingV15Params = const {},
   });
 }
 

@@ -1,5 +1,5 @@
 import 'dart:convert';
-import 'dart:io' show InternetAddress;
+import 'dart:io' show InternetAddress, Platform;
 
 import '../models/app_settings.dart';
 import '../models/traffic_route.dart';
@@ -36,6 +36,7 @@ class ConfigGeneratorV2 {
     bool nativeTunInbound = false,
     bool nativeTunIpv6 = false,
     DesktopTunOptions? desktopTun,
+    bool? macos,
     GeoAssetIndex? geoIndex,
     List<RouteServerOutbound> routeServers = const [],
     List<RouteAppRules> appRoutes = const [],
@@ -53,6 +54,7 @@ class ConfigGeneratorV2 {
       nativeTunInbound: nativeTunInbound,
       tunPassesIpv6: tunPassesIpv6,
       desktopTun: desktopTun,
+      macos: macos,
       geoIndex: geoIndex,
       routeServers: routeServers,
       appRoutes: appRoutes,
@@ -68,6 +70,64 @@ class ConfigGeneratorV2 {
       );
     }
     return const JsonEncoder.withIndent('  ').convert(config);
+  }
+
+  static String? extractMacosAppBundleRoot(String raw) {
+    final trimmed = raw.trim();
+    if (!trimmed.contains('/') || trimmed.contains(r'\')) return null;
+    final segments = trimmed.split('/');
+    final out = <String>[];
+    for (var i = 0; i < segments.length; i++) {
+      final seg = segments[i];
+      if (seg.isEmpty) {
+        if (i == 0) out.add('');
+        continue;
+      }
+      out.add(seg);
+      if (seg.length > 4 && seg.toLowerCase().endsWith('.app')) {
+        return out.join('/');
+      }
+    }
+    return null;
+  }
+
+  static List<String> expandProcessEntries(
+    Iterable<String> entries, {
+    bool macos = false,
+  }) {
+    final out = <String>[];
+    void addUnique(String value) {
+      if (value.isNotEmpty && !out.contains(value)) out.add(value);
+    }
+
+    for (final raw in entries) {
+      final entry = raw.trim();
+      if (entry.isEmpty) continue;
+      final appRoot = extractMacosAppBundleRoot(entry);
+      if (appRoot != null) {
+        addUnique('$appRoot/');
+        if (appRoot.toLowerCase().endsWith('/safari.app')) {
+          addUnique('com.apple.WebKit.Networking');
+        }
+        continue;
+      }
+      addUnique(entry);
+      if (macos &&
+          !entry.contains('/') &&
+          !entry.contains(r'\') &&
+          !entry.toLowerCase().endsWith('.exe')) {
+        final lower = entry.toLowerCase();
+        if (lower == 'safari') {
+          addUnique('com.apple.WebKit.Networking');
+        } else if (lower != 'com.apple.webkit.networking') {
+          addUnique('$entry Helper');
+          addUnique('$entry Helper (Renderer)');
+          addUnique('$entry Helper (GPU)');
+          addUnique('$entry Helper (Plugin)');
+        }
+      }
+    }
+    return out;
   }
 
   // узел не обслуживает имена (NamesFallback): адрес ищет само ядро своим DNS, а не нашедши, шлёт имя как раньше.
@@ -394,6 +454,7 @@ class ConfigGeneratorV2 {
     bool nativeTunInbound = false,
     bool tunPassesIpv6 = false,
     DesktopTunOptions? desktopTun,
+    bool? macos,
     GeoAssetIndex? geoIndex,
     List<RouteServerOutbound> routeServers = const [],
     List<RouteAppRules> appRoutes = const [],
@@ -401,6 +462,9 @@ class ConfigGeneratorV2 {
   }) {
     final trimmed = input.trim();
     final pc = pingSocksPort == null ? desktopTun : null;
+    final isMacos =
+        macos ??
+        (pc != null ? pc.macos : (Platform.isMacOS && !nativeTunInbound));
     final tunInbound = nativeTunInbound || pc != null;
     final passesIpv6 = pingSocksPort == null && tunPassesIpv6;
     final guard = pingSocksPort == null && nativeTunInbound && pc == null
@@ -426,6 +490,7 @@ class ConfigGeneratorV2 {
         nativeTunInbound: tunInbound,
         tunPassesIpv6: passesIpv6,
         desktopTun: pc,
+        macos: isMacos,
         routeServers: routeServers,
         appRoutes: appRoutes,
         ownerGuard: guard,
@@ -451,6 +516,7 @@ class ConfigGeneratorV2 {
         nativeTunInbound: tunInbound,
         tunPassesIpv6: passesIpv6,
         desktopTun: pc,
+        macos: isMacos,
         geoIndex: geoIndex,
         routeServers: routeServers,
         appRoutes: appRoutes,
@@ -474,6 +540,7 @@ class ConfigGeneratorV2 {
         nativeTunInbound: tunInbound,
         tunPassesIpv6: passesIpv6,
         desktopTun: pc,
+        macos: isMacos,
         routeServers: routeServers,
         appRoutes: appRoutes,
         ownerGuard: guard,
@@ -551,11 +618,11 @@ class ConfigGeneratorV2 {
     String getParam(String key, [String def = '']) {
       if (vmessConfig != null) {
         if (key == 'type' && vmessConfig.containsKey('net')) {
-          final value = vmessConfig['net'];
-          return value == null ? def : value.toString();
+          final value = vmessConfig['net']?.toString().trim() ?? '';
+          return value.isEmpty ? def : value;
         }
-        final value = vmessConfig[key];
-        if (value != null) return value.toString();
+        final value = vmessConfig[key]?.toString().trim() ?? '';
+        return value.isEmpty ? def : value;
       }
       // base64 в запросе: queryParameters превращает + в пробел, а панели + не кодируют. fm и extra тоже json с base64
       if (key == 'ech' ||
@@ -564,7 +631,13 @@ class ConfigGeneratorV2 {
           key == 'pinSHA256' ||
           key == 'pbk' ||
           key == 'pqv' ||
-          key == 'extra') {
+          key == 'extra' ||
+          key == 'password' ||
+          key == 'auth' ||
+          key == 'obfs-password' ||
+          key == 'obfs_password' ||
+          key == 'obfspassword' ||
+          key == 'seed') {
         final raw = _rawQueryParam(uri, key, '');
         return raw.isNotEmpty ? raw : def;
       }
@@ -685,6 +758,7 @@ class ConfigGeneratorV2 {
     bool nativeTunInbound = false,
     bool tunPassesIpv6 = false,
     DesktopTunOptions? desktopTun,
+    bool macos = false,
     List<RouteServerOutbound> routeServers = const [],
     List<RouteAppRules> appRoutes = const [],
     OwnerGuard ownerGuard = OwnerGuard.off,
@@ -732,6 +806,7 @@ class ConfigGeneratorV2 {
       nativeTunInbound: nativeTunInbound,
       tunPassesIpv6: tunPassesIpv6,
       desktopTun: pcOrNull(desktopTun, pingSocksPort),
+      macos: macos,
       routeServers: routeServers,
       appRoutes: appRoutes,
       ownerGuard: ownerGuard,
@@ -872,7 +947,14 @@ class ConfigGeneratorV2 {
     return (
       domains: [
         ..._normalizeDomains(split.domains),
-        for (final d in listDomains) 'domain:$d',
+        for (final d in listDomains)
+          if (d.trim() case final t
+              when t.isNotEmpty &&
+                  !t.contains('[') &&
+                  !t.contains(']') &&
+                  !t.contains('/') &&
+                  t.replaceAll('*', '').replaceAll('.', '').isNotEmpty)
+            'domain:$t',
       ],
       geoip: geo.geoipCodes,
       ips: geo.plainIps
@@ -913,8 +995,10 @@ class ConfigGeneratorV2 {
   static List<Map<String, dynamic>> _appRouteRules(
     List<RouteAppRules> routes,
     String Function(RouteAppRules route) target,
-    Map<String, dynamic> Function(String tag, Map<String, dynamic> fields) rule,
-  ) => [
+    Map<String, dynamic> Function(String tag, Map<String, dynamic> fields)
+    rule, {
+    bool macos = false,
+  }) => [
     for (final route in routes)
       ...() {
         Map<String, dynamic> fields([Map<String, dynamic> what = const {}]) => {
@@ -926,7 +1010,8 @@ class ConfigGeneratorV2 {
               for (final (from, to) in route.ports)
                 from == to ? '$from' : '$from-$to',
             ].join(','),
-          if (!route.forAllApps) 'process': route.apps,
+          if (!route.forAllApps)
+            'process': expandProcessEntries(route.apps, macos: macos),
           'outboundTag': target(route),
         };
         if (route.allTraffic) return [rule(route.tag, fields())];
@@ -1115,25 +1200,48 @@ class ConfigGeneratorV2 {
     'outboundTag': outboundTag,
   };
 
-  static List<String> _normalizeDomains(List<String> domains) => domains.map((
-    d,
-  ) {
-    final trimmed = d.trim();
-    final c = trimmed.toLowerCase();
-    if (c.startsWith('regexp:')) {
-      return 'regexp:${trimmed.substring('regexp:'.length)}';
+  static List<String> _normalizeDomains(List<String> domains) {
+    final out = <String>[];
+    for (final d in domains) {
+      final trimmed = d.trim();
+      if (trimmed.isEmpty) continue;
+      final c = trimmed.toLowerCase();
+      if (c.startsWith('regexp:')) {
+        final pattern = trimmed.substring('regexp:'.length).trim();
+        if (pattern.isNotEmpty) out.add('regexp:$pattern');
+        continue;
+      }
+      if (c.startsWith('domain:') ||
+          c.startsWith('full:') ||
+          c.startsWith('geosite:')) {
+        final colon = c.indexOf(':');
+        final body = c.substring(colon + 1).trim();
+        if (body.isNotEmpty &&
+            !body.contains('[') &&
+            !body.contains(']') &&
+            body.replaceAll('*', '').replaceAll('.', '').isNotEmpty) {
+          out.add('${c.substring(0, colon + 1)}$body');
+        }
+        continue;
+      }
+      if (c.contains('[') || c.contains(']') || c.contains('/')) continue;
+      // звёздочку xray сравнивает буквально (strmatcher), *.vk.com не совпадало ни с чем
+      var body = c;
+      while (body.startsWith('*.') || body.startsWith('.')) {
+        body = body.startsWith('*.') ? body.substring(2) : body.substring(1);
+      }
+      if (body.isEmpty ||
+          body.replaceAll('*', '').replaceAll('.', '').isEmpty) {
+        continue;
+      }
+      if (!body.contains('.')) {
+        out.add('regexp:.*\\.${RegExp.escape(body)}\$');
+      } else {
+        out.add('domain:$body');
+      }
     }
-    if (c.startsWith('domain:') ||
-        c.startsWith('full:') ||
-        c.startsWith('geosite:')) {
-      return c;
-    }
-    if (!c.contains('.')) return 'regexp:.*\\.$c\$';
-    // звёздочку xray сравнивает буквально (strmatcher), *.vk.com не совпадало ни с чем
-    if (c.startsWith('*.')) return 'domain:${c.substring(2)}';
-    if (c.startsWith('.')) return 'domain:${c.substring(1)}';
-    return 'domain:$c';
-  }).toList();
+    return out;
+  }
 
   static const _pingDirectTag = 'keq-ping-direct';
 
@@ -1246,6 +1354,7 @@ class ConfigGeneratorV2 {
     bool nativeTunInbound = false,
     bool tunPassesIpv6 = false,
     DesktopTunOptions? desktopTun,
+    bool macos = false,
     GeoAssetIndex? geoIndex,
     List<RouteServerOutbound> routeServers = const [],
     List<RouteAppRules> appRoutes = const [],
@@ -1348,6 +1457,7 @@ class ConfigGeneratorV2 {
         appRoutes,
         nativeTunInbound: nativeTunInbound,
       ),
+      macos: macos,
     );
     final placedDns = _placedDnsDomains(_placedRoutes(appRoutes));
 
@@ -1400,11 +1510,17 @@ class ConfigGeneratorV2 {
         : CustomXrayConfig.mergeDns(custom.authorDns, fallbackDns) ??
               fallbackDns;
 
-    final usesFakeDns =
+    final sessionFakeDns = _fakeDnsApplies(
+      settings,
+      nativeTunInbound: nativeTunInbound,
+      isPingMode: false,
+    );
+    final authorHasFakeDns =
         (!ownDns &&
             (custom.json.containsKey('fakedns') ||
                 custom.json.containsKey('fakeDns'))) ||
         _dnsUsesFakeIp(effectiveDns);
+    final usesFakeDns = sessionFakeDns || authorHasFakeDns;
 
     final inbounds = _buildInbounds(
       settings,
@@ -1580,12 +1696,7 @@ class ConfigGeneratorV2 {
           : {for (final k in customSessionHosts.keys) k.toLowerCase()},
     );
 
-    if (!usesFakeDns &&
-        _fakeDnsApplies(
-          settings,
-          nativeTunInbound: nativeTunInbound,
-          isPingMode: false,
-        )) {
+    if (sessionFakeDns && !authorHasFakeDns) {
       final dns = config['dns'];
       if (dns is Map) {
         final fakeDnsMap = _withFakeDns(dns.cast<String, dynamic>());
@@ -1675,6 +1786,7 @@ class ConfigGeneratorV2 {
     required String blockTag,
     List<RouteServerOutbound> routeServers = const [],
     List<RouteAppRules> appRoutes = const [],
+    bool macos = false,
   }) {
     final rules = <Map<String, dynamic>>[];
     Map<String, dynamic> rule(String tag, Map<String, dynamic> fields) => {
@@ -1702,6 +1814,7 @@ class ConfigGeneratorV2 {
       ],
       appTarget,
       rule,
+      macos: macos,
     );
 
     void addGroup(String source, String outboundTag, String tagPrefix) {
@@ -1740,7 +1853,7 @@ class ConfigGeneratorV2 {
 
     addGroup(settings.blockedRules, blockTag, 'user-block');
     rules
-      ..addAll(_appRouteRules(appBlock, appTarget, rule))
+      ..addAll(_appRouteRules(appBlock, appTarget, rule, macos: macos))
       ..addAll(protocol(RouteTarget.block));
     if (appOther.isNotEmpty) {
       rules.add(
@@ -1749,12 +1862,14 @@ class ConfigGeneratorV2 {
           'outboundTag': directTag,
         }),
       );
-      rules.addAll(_appRouteRules(appOther, appTarget, rule));
+      rules.addAll(_appRouteRules(appOther, appTarget, rule, macos: macos));
     }
     rules.addAll(protocol(RouteTarget.direct));
     addGroup(settings.directRules, directTag, 'user-direct');
     rules
-      ..addAll(_appRouteRules(_placedRoutes(appRoutes), appTarget, rule))
+      ..addAll(
+        _appRouteRules(_placedRoutes(appRoutes), appTarget, rule, macos: macos),
+      )
       ..addAll(protocol(RouteTarget.server))
       ..addAll(_routeServerRules(routeServers, rule))
       ..addAll(protocol(RouteTarget.vpn));
@@ -1850,12 +1965,18 @@ class ConfigGeneratorV2 {
   }
 
   // extra у xray замещает весь блок XHTTP, от внешнего остаются host, path и mode
-  static ({Map<String, dynamic>? extra, String extractedHost}) _xhttpExtra(
-    String raw,
-    String paddingBytes,
-  ) {
+  static ({
+    Map<String, dynamic>? extra,
+    String extractedHost,
+    String extractedPath,
+    String extractedMode,
+  })
+  _xhttpExtra(String raw, String paddingBytes) {
     Map<String, dynamic>? extra;
     var extractedHost = '';
+    var extractedPath = '';
+    var extractedMode = '';
+    var headerHost = '';
     final trimmed = raw.trim();
     if (trimmed.isNotEmpty) {
       try {
@@ -1863,6 +1984,21 @@ class ConfigGeneratorV2 {
         if (decoded is Map) {
           extra = Map<String, dynamic>.from(decoded);
           CoreConfigGuard.stripXrayDeniedKeys(extra, asciiKeysOnly: true);
+          final rawHost = extra['host'];
+          if (rawHost is String) {
+            extractedHost = rawHost.trim();
+            extra.remove('host');
+          }
+          final rawPath = extra['path'];
+          if (rawPath is String) {
+            extractedPath = rawPath.trim();
+            extra.remove('path');
+          }
+          final rawMode = extra['mode'];
+          if (rawMode is String) {
+            extractedMode = rawMode.trim();
+            extra.remove('mode');
+          }
           final headers = extra['headers'];
           if (headers is Map) {
             final hostKeys = [
@@ -1871,7 +2007,7 @@ class ConfigGeneratorV2 {
             ];
             if (hostKeys.isNotEmpty &&
                 hostKeys.every((k) => headers[k] is String)) {
-              extractedHost = (headers[hostKeys.first] as String).trim();
+              headerHost = (headers[hostKeys.first] as String).trim();
               final copyHeaders = Map<String, dynamic>.from(headers);
               for (final k in hostKeys) {
                 copyHeaders.remove(k.toString());
@@ -1882,6 +2018,9 @@ class ConfigGeneratorV2 {
                 extra['headers'] = copyHeaders;
               }
             }
+          }
+          if (extractedHost.isEmpty && headerHost.isNotEmpty) {
+            extractedHost = headerHost;
           }
         }
       } on FormatException {
@@ -1903,6 +2042,8 @@ class ConfigGeneratorV2 {
     return (
       extra: (extra == null || extra.isEmpty) ? null : extra,
       extractedHost: extractedHost,
+      extractedPath: extractedPath,
+      extractedMode: extractedMode,
     );
   }
 
@@ -2047,12 +2188,17 @@ class ConfigGeneratorV2 {
       throw ArgumentError('VMess requires id in payload');
     }
 
+    String nonEmptyField(Object? v) => v?.toString().trim() ?? '';
+    final cfgSecurity = nonEmptyField(vmessConfig?['security']);
+    final cfgScy = nonEmptyField(vmessConfig?['scy']);
     // у AEAD-ссылки шифр в encryption, так его читает и mihomo
-    final vmessSecurity =
-        vmessConfig?['security']?.toString() ??
-        vmessConfig?['scy']?.toString() ??
-        (vmessConfig == null ? getParam('encryption', 'auto') : 'auto');
-    final flow = vmessConfig?['flow']?.toString() ?? getParam('flow');
+    final vmessSecurity = cfgSecurity.isNotEmpty
+        ? cfgSecurity
+        : (cfgScy.isNotEmpty
+              ? cfgScy
+              : (vmessConfig == null ? getParam('encryption', 'auto') : 'auto'));
+    final cfgFlow = nonEmptyField(vmessConfig?['flow']);
+    final flow = cfgFlow.isNotEmpty ? cfgFlow : getParam('flow');
 
     return {
       'tag': 'proxy',
@@ -2084,7 +2230,7 @@ class ConfigGeneratorV2 {
       // extra приезжает вложенным объектом, а дальше его ждёт jsonDecode
       return (value is Map || value is List)
           ? jsonEncode(value)
-          : value.toString();
+          : value.toString().trim();
     }
 
     return (String key, [String def = '']) {
@@ -2144,7 +2290,7 @@ class ConfigGeneratorV2 {
       address,
       streamSettings,
       defaultSecurity: 'tls',
-      sniFallback: address,
+      sniFallback: getParam('peer', getParam('host', address)),
     );
 
     return {
@@ -2193,7 +2339,7 @@ class ConfigGeneratorV2 {
       method = _unescaped(userInfo.substring(0, splitIdx));
       password = _unescaped(userInfo.substring(splitIdx + 1));
     } else {
-      final decoded = _decodeBase64UrlCompat(userInfo);
+      final decoded = _decodeBase64UrlCompat(_unescaped(userInfo));
       final splitIdx = decoded.indexOf(':');
       if (splitIdx <= 0 || splitIdx >= decoded.length - 1) {
         throw ArgumentError('Invalid Shadowsocks userInfo format');
@@ -2324,7 +2470,9 @@ class ConfigGeneratorV2 {
 
   // меньше 5 с xray не принимает и роняет конфиг, mihomo поднимает до 5, делаем так же
   static String? _hopInterval(String raw) {
-    final match = RegExp(r'^\s*(\d+)\s*(?:-\s*(\d+)\s*)?$').firstMatch(raw);
+    final match = RegExp(
+      r'^\s*(\d+)\s*[sS]?\s*(?:-\s*(\d+)\s*[sS]?\s*)?$',
+    ).firstMatch(raw);
     if (match == null) return null;
     int? atLeast5(String? value) {
       final seconds = int.tryParse(value ?? '');
@@ -2409,10 +2557,20 @@ class ConfigGeneratorV2 {
             : (extraResult.extractedHost.isNotEmpty
                   ? extraResult.extractedHost
                   : sni);
+        final queryPath = getParam('path');
+        final effectivePath = queryPath.isNotEmpty
+            ? queryPath
+            : (extraResult.extractedPath.isNotEmpty
+                  ? extraResult.extractedPath
+                  : '/');
+        final queryMode = getParam('mode');
+        final effectiveMode = queryMode.isNotEmpty
+            ? queryMode
+            : extraResult.extractedMode;
         stream['xhttpSettings'] = {
-          'path': getParam('path', '/'),
+          'path': effectivePath,
           'host': effectiveHost,
-          if (getParam('mode').isNotEmpty) 'mode': getParam('mode'),
+          if (effectiveMode.isNotEmpty) 'mode': effectiveMode,
           'extra': ?extraResult.extra,
         };
       case 'httpupgrade':
@@ -2524,6 +2682,7 @@ class ConfigGeneratorV2 {
     bool nativeTunInbound = false,
     bool tunPassesIpv6 = false,
     DesktopTunOptions? desktopTun,
+    bool macos = false,
     List<RouteServerOutbound> routeServers = const [],
     List<RouteAppRules> appRoutes = const [],
     OwnerGuard ownerGuard = OwnerGuard.off,
@@ -2676,6 +2835,7 @@ class ConfigGeneratorV2 {
       ],
       appTarget,
       rule,
+      macos: macos,
     );
 
     if (desktopTun != null) {
@@ -2832,7 +2992,7 @@ class ConfigGeneratorV2 {
         );
       }
       rules
-        ..addAll(_appRouteRules(appBlock, appTarget, rule))
+        ..addAll(_appRouteRules(appBlock, appTarget, rule, macos: macos))
         ..addAll(protocol(RouteTarget.block));
       final isServerIp = _isIpLiteral(serverAddress);
       if (isServerIp) {
@@ -2868,7 +3028,7 @@ class ConfigGeneratorV2 {
             'outboundTag': 'direct',
           }),
         );
-        rules.addAll(_appRouteRules(appOther, appTarget, rule));
+        rules.addAll(_appRouteRules(appOther, appTarget, rule, macos: macos));
       }
       rules.addAll(protocol(RouteTarget.direct));
       if (directDomains.isNotEmpty) {
@@ -2898,7 +3058,7 @@ class ConfigGeneratorV2 {
           _visionRejectsQuic(proxyOutbounds);
       // общий block-quic стоит ниже и этих правил уже не увидит, поэтому QUIC режется у каждого, что ведёт в proxy
       for (final route in placed) {
-        final own = _appRouteRules([route], appTarget, rule);
+        final own = _appRouteRules([route], appTarget, rule, macos: macos);
         if (quicBlocked && appTarget(route) == 'proxy') {
           rules.addAll([for (final r in own) ?_quicBlock(r)]);
         }
@@ -3101,10 +3261,10 @@ class ConfigGeneratorV2 {
           ...fields,
         });
     final app = tun.appProcessName.trim();
-    final selected = [
-      for (final name in tun.managedProcessNames)
-        if (name.trim().isNotEmpty) name.trim(),
-    ];
+    final selected = expandProcessEntries(
+      tun.managedProcessNames,
+      macos: tun.macos,
+    );
     return [
       if (dnsOutTag != null)
         fromTun('tun-dns', {
@@ -3184,6 +3344,14 @@ class ConfigGeneratorV2 {
     if (tun.udpTimeoutSec == TunSettings.defaultUdpTimeoutSec) return;
     final policy = {...?(config['policy'] as Map?)?.cast<String, dynamic>()};
     final levels = {...?(policy['levels'] as Map?)?.cast<String, dynamic>()};
+    if (tun.udpTimeoutSec > TunSettings.defaultUdpTimeoutSec) {
+      final level0 = {...?(levels['0'] as Map?)?.cast<String, dynamic>()};
+      final existingIdle = level0['connIdle'];
+      if (existingIdle is! num || existingIdle < tun.udpTimeoutSec) {
+        level0['connIdle'] = tun.udpTimeoutSec;
+      }
+      levels['0'] = level0;
+    }
     levels['1'] = {
       'handshake': 60,
       'connIdle': tun.udpTimeoutSec,
@@ -3305,6 +3473,7 @@ class ConfigGeneratorV2 {
                     },
                   ],
                 },
+          'sniffing': core.buildSniffing(),
         },
         if (settings.lanSharing) ...[
           {
@@ -3342,6 +3511,7 @@ class ConfigGeneratorV2 {
                     ],
                   }
                 : {'allowTransparent': false},
+            'sniffing': core.buildSniffing(),
           },
         ],
       ],

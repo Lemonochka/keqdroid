@@ -32,13 +32,34 @@ class CustomXrayConfig {
   // geodata по расписанию перезаписывает файлы в каталоге геобаз, а на Windows там каталог программы
   static const _providerKeys = CoreConfigGuard.xrayProviderTopSections;
 
-  static bool looksLikeJson(String raw) => raw.trimLeft().startsWith('{');
+  static bool looksLikeJson(String raw) {
+    final trimmed = raw.startsWith('\uFEFF')
+        ? raw.substring(1).trimLeft()
+        : raw.trimLeft();
+    if (trimmed.isEmpty) return false;
+    if (trimmed.startsWith('{')) return true;
+    if (trimmed.startsWith('//') ||
+        trimmed.startsWith('/*') ||
+        trimmed.startsWith('#')) {
+      return _withoutComments(trimmed).trimLeft().startsWith('{');
+    }
+    return false;
+  }
+
+  static Object? _decodeJsonOrJsonc(String raw) {
+    final text = raw.startsWith('\uFEFF') ? raw.substring(1) : raw;
+    try {
+      return jsonDecode(text);
+    } on FormatException {
+      return jsonDecode(_withoutComments(text));
+    }
+  }
 
   static CustomXrayConfig? tryParse(String raw) {
     if (!looksLikeJson(raw)) return null;
     final Object? decoded;
     try {
-      decoded = jsonDecode(raw);
+      decoded = _decodeJsonOrJsonc(raw);
     } on Object {
       return null;
     }
@@ -47,7 +68,9 @@ class CustomXrayConfig {
     return _fromMap(map);
   }
 
-  static CustomXrayConfig? _fromMap(Map<String, dynamic> map) {
+  static CustomXrayConfig? _fromMap(Map<String, dynamic> rawMap) {
+    if (CoreConfigGuard.hasXrayEnvReference(rawMap)) return null;
+    final map = _normalizeXrayTags(_deepCopy(rawMap));
     final outbounds = _outboundsOf(map);
     if (outbounds.isEmpty) return null;
     // у sing-box аутбаунд различается по type, у xray по protocol, а protocol у SSR-узла sing-box задаёт обфускацию
@@ -59,12 +82,16 @@ class CustomXrayConfig {
     if (!looksLikeJson(raw)) return 'Not a JSON object';
     final Object? decoded;
     try {
-      decoded = jsonDecode(raw);
+      decoded = _decodeJsonOrJsonc(raw);
     } on Object catch (e) {
       return 'Invalid JSON: $e';
     }
     if (decoded is! Map) return 'JSON config must be an object';
     final map = _asStringMap(decoded);
+    if (CoreConfigGuard.hasXrayEnvReference(map)) {
+      return 'Xray config references environment variables (env:), '
+          'which is not allowed';
+    }
     final outbounds = _outboundsOf(map);
     if (outbounds.isEmpty) {
       return 'JSON config has no "outbounds" — this is not an Xray config';
@@ -114,25 +141,25 @@ class CustomXrayConfig {
     return const [];
   }
 
-  // сам xray читает // /* */ и # вне строк (infra/conf/json/reader.go), примеры Xray-examples ими полны
+  // сам xray читает // /* */ и # вне строк в двойных кавычках (infra/conf/json/reader.go)
   static String _withoutComments(String text) {
     final out = StringBuffer();
-    String? quote;
+    var inString = false;
     var i = 0;
     while (i < text.length) {
       final c = text[i];
       final next = i + 1 < text.length ? text[i + 1] : '';
-      if (quote != null) {
+      if (inString) {
         out.write(c);
         if (c == '\\' && next.isNotEmpty) {
           out.write(next);
           i += 2;
           continue;
         }
-        if (c == quote) quote = null;
+        if (c == '"') inString = false;
         i++;
-      } else if (c == '"' || c == "'") {
-        quote = c;
+      } else if (c == '"') {
+        inString = true;
         out.write(c);
         i++;
       } else if (c == '#' || (c == '/' && next == '/')) {
@@ -140,14 +167,112 @@ class CustomXrayConfig {
           i++;
         }
       } else if (c == '/' && next == '*') {
-        final end = text.indexOf('*/', i + 2);
-        i = end < 0 ? text.length : end + 2;
+        i += 2;
+        while (i < text.length) {
+          if (text[i] == '*' && i + 1 < text.length && text[i + 1] == '/') {
+            i += 2;
+            break;
+          }
+          if (text[i] == '\n') out.write('\n');
+          i++;
+        }
       } else {
         out.write(c);
         i++;
       }
     }
     return out.toString();
+  }
+
+  static Map<String, dynamic> _normalizeXrayTags(Map<String, dynamic> map) {
+    void trimDialerSubtree(Object? node) {
+      if (node is Map) {
+        for (final key in node.keys.toList()) {
+          final val = node[key];
+          if (CoreConfigGuard.foldGoAsciiKey('$key') == 'dialerproxy' &&
+              val is String) {
+            node[key] = val.trim();
+          } else {
+            trimDialerSubtree(val);
+          }
+        }
+      } else if (node is List) {
+        for (final item in node) {
+          trimDialerSubtree(item);
+        }
+      }
+    }
+
+    final outbounds = map['outbounds'];
+    if (outbounds is List) {
+      for (final item in outbounds) {
+        if (item is! Map) continue;
+        if (item['tag'] is String) item['tag'] = (item['tag'] as String).trim();
+        final ps = item['proxySettings'];
+        if (ps is Map && ps['tag'] is String) {
+          ps['tag'] = (ps['tag'] as String).trim();
+        }
+        trimDialerSubtree(item);
+      }
+    }
+    final inbounds = map['inbounds'];
+    if (inbounds is List) {
+      for (final item in inbounds) {
+        if (item is Map && item['tag'] is String) {
+          item['tag'] = (item['tag'] as String).trim();
+        }
+      }
+    }
+    final routing = map['routing'];
+    if (routing is Map) {
+      final rules = routing['rules'];
+      if (rules is List) {
+        for (final rule in rules) {
+          if (rule is! Map) continue;
+          if (rule['outboundTag'] is String) {
+            rule['outboundTag'] = (rule['outboundTag'] as String).trim();
+          }
+          if (rule['balancerTag'] is String) {
+            rule['balancerTag'] = (rule['balancerTag'] as String).trim();
+          }
+          if (rule['inboundTag'] is List) {
+            rule['inboundTag'] = [
+              for (final t in rule['inboundTag'] as List)
+                t is String ? t.trim() : t,
+            ];
+          }
+        }
+      }
+      final balancers = routing['balancers'];
+      if (balancers is List) {
+        for (final b in balancers) {
+          if (b is! Map) continue;
+          if (b['tag'] is String) b['tag'] = (b['tag'] as String).trim();
+          if (b['fallbackTag'] is String) {
+            b['fallbackTag'] = (b['fallbackTag'] as String).trim();
+          }
+          if (b['selector'] is List) {
+            b['selector'] = [
+              for (final s in b['selector'] as List) s is String ? s.trim() : s,
+            ];
+          }
+        }
+      }
+    }
+    for (final obsKey in const [
+      'observatory',
+      'burstObservatory',
+      'burstobservatory',
+    ]) {
+      final obs = map[obsKey];
+      if (obs is Map && obs['subjectSelector'] is List) {
+        obs['subjectSelector'] = [
+          for (final s in obs['subjectSelector'] as List)
+            s is String ? s.trim() : s,
+        ];
+      }
+    }
+    return map;
   }
 
   String encode() => const JsonEncoder.withIndent('  ').convert(json);
@@ -170,10 +295,7 @@ class CustomXrayConfig {
     return outbounds.isEmpty ? null : outbounds.first;
   }
 
-  String get primaryOutboundTag {
-    final tag = primaryOutbound?['tag']?.toString().trim() ?? '';
-    return tag.isEmpty ? 'proxy' : tag;
-  }
+  String get primaryOutboundTag => _choosePrimaryTag(_outboundsOf(json));
 
   // в маршрут идёт главный выход и те, через которые он ходит сам, под тегами tag, tag-1...
   // теги автора совпали бы с тегами сессии. null, если dialerProxy ведёт мимо его выходов
@@ -185,21 +307,20 @@ class CustomXrayConfig {
     if (primary == null) return null;
     final byTag = <String, Map<String, dynamic>>{
       for (final outbound in _outboundsOf(json))
-        if ((outbound['tag']?.toString() ?? '').isNotEmpty)
-          outbound['tag'].toString(): outbound,
+        if ((outbound['tag']?.toString().trim() ?? '').isNotEmpty)
+          outbound['tag'].toString().trim(): outbound,
     };
     final picked = [primary];
-    final tags = <String, String>{
-      if ((primary['tag']?.toString() ?? '').isNotEmpty)
-        primary['tag'].toString(): tag,
-    };
+    final primaryTag = primary['tag']?.toString().trim() ?? '';
+    final tags = <String, String>{if (primaryTag.isNotEmpty) primaryTag: tag};
     for (var i = 0; i < picked.length; i++) {
-      final dialer = _dialerProxyOf(picked[i]);
-      if (dialer == null || tags.containsKey(dialer)) continue;
-      final next = byTag[dialer];
-      if (next == null) return null;
-      tags[dialer] = '$tag-${picked.length}';
-      picked.add(next);
+      for (final dialer in _dialerProxiesOf(picked[i])) {
+        if (tags.containsKey(dialer)) continue;
+        final next = byTag[dialer];
+        if (next == null) return null;
+        tags[dialer] = '$tag-${picked.length}';
+        picked.add(next);
+      }
     }
 
     final out = <Map<String, dynamic>>[];
@@ -207,19 +328,19 @@ class CustomXrayConfig {
       final copy = _withoutReverse(
         (jsonDecode(jsonEncode(picked[i])) as Map).cast<String, dynamic>(),
       );
-      copy['tag'] = i == 0 ? tag : tags[picked[i]['tag'].toString()];
-      final sockopt = (copy['streamSettings'] as Map?)?['sockopt'];
-      final dialer = _dialerProxyOf(copy);
-      if (sockopt is Map && dialer != null) {
-        sockopt['dialerProxy'] = tags[dialer];
-      } else if (domainStrategy != null) {
-        _ensureOutboundDomainStrategy(copy, domainStrategy);
-      }
+      copy['tag'] =
+          i == 0 ? tag : tags[picked[i]['tag'].toString().trim()];
       out.add(copy);
     }
     final wrapped = <String, dynamic>{'outbounds': out};
     stripRemovedTlsFields(wrapped);
     migrateDeprecatedXrayFields(wrapped);
+    for (final copy in out) {
+      _renameDialerProxies(copy, tags);
+      if (domainStrategy != null && _topDialerProxyOf(copy) == null) {
+        _ensureOutboundDomainStrategy(copy, domainStrategy);
+      }
+    }
     return out;
   }
 
@@ -259,7 +380,7 @@ class CustomXrayConfig {
   }) {
     final protocol = outbound['protocol']?.toString().toLowerCase() ?? '';
     if (_localOutboundProtocols.contains(protocol)) return;
-    if (_dialerProxyOf(outbound) != null) return;
+    if (_topDialerProxyOf(outbound) != null) return;
     final hasDomain = _allEndpointsOf(outbound).any((ep) {
       final host = ProxyLink.unbracketHost(ep.address.trim());
       if (host.isEmpty || InternetAddress.tryParse(host) != null) return false;
@@ -283,20 +404,52 @@ class CustomXrayConfig {
     }
   }
 
-  static void _ensurePrimaryTag(List<Object?> outbounds) {
-    if (outbounds.isEmpty) return;
-    Map<String, dynamic>? primary;
-    for (final item in outbounds) {
-      if (item is! Map<String, dynamic>) continue;
+  static int _primaryOutboundIndex(List<Object?> outbounds) {
+    var firstMap = -1;
+    for (var i = 0; i < outbounds.length; i++) {
+      final item = outbounds[i];
+      if (item is! Map) continue;
+      if (firstMap < 0) firstMap = i;
       final proto = item['protocol']?.toString().toLowerCase() ?? '';
-      if (!_localOutboundProtocols.contains(proto)) {
-        primary = item;
-        break;
-      }
+      if (!_localOutboundProtocols.contains(proto)) return i;
     }
-    primary ??= outbounds.whereType<Map<String, dynamic>>().firstOrNull;
-    if (primary != null && (primary['tag']?.toString().trim() ?? '').isEmpty) {
-      primary['tag'] = 'proxy';
+    return firstMap;
+  }
+
+  static String _choosePrimaryTag(List<Object?> outbounds) {
+    final idx = _primaryOutboundIndex(outbounds);
+    if (idx < 0) return 'proxy';
+    final primary = outbounds[idx] as Map;
+    final own = primary['tag']?.toString().trim() ?? '';
+    if (own.isNotEmpty) return own;
+    final taken = <String>{
+      for (var i = 0; i < outbounds.length; i++)
+        if (i != idx && outbounds[i] is Map)
+          if (((outbounds[i] as Map)['tag']?.toString().trim() ?? '')
+              case final String t when t.isNotEmpty)
+            t,
+      'keq-direct',
+      'keq-block',
+      'keq-dns-out',
+      'keq-ping-direct',
+      'keq-udp-per-exit',
+    };
+    if (!taken.contains('proxy')) return 'proxy';
+    if (!taken.contains('keq-primary')) return 'keq-primary';
+    var n = 2;
+    while (taken.contains('keq-primary-$n')) {
+      n++;
+    }
+    return 'keq-primary-$n';
+  }
+
+  static void _ensurePrimaryTag(List<Object?> outbounds) {
+    final idx = _primaryOutboundIndex(outbounds);
+    if (idx < 0) return;
+    final primary = outbounds[idx];
+    if (primary is Map<String, dynamic> &&
+        (primary['tag']?.toString().trim() ?? '').isEmpty) {
+      primary['tag'] = _choosePrimaryTag(outbounds);
     }
   }
 
@@ -309,13 +462,76 @@ class CustomXrayConfig {
     return out;
   }
 
-  static String? _dialerProxyOf(Map<String, dynamic> outbound) {
+  static String? _topDialerProxyOf(Map<String, dynamic> outbound) {
     final stream = outbound['streamSettings'];
-    if (stream is! Map) return null;
-    final sockopt = stream['sockopt'];
-    if (sockopt is! Map) return null;
-    final dialer = sockopt['dialerProxy']?.toString().trim() ?? '';
-    return dialer.isEmpty ? null : dialer;
+    if (stream is Map) {
+      final sockopt = stream['sockopt'];
+      if (sockopt is Map) {
+        final dialer = sockopt['dialerProxy']?.toString().trim() ?? '';
+        if (dialer.isNotEmpty) return dialer;
+      }
+    }
+    final ps = outbound['proxySettings'];
+    if (ps is Map) {
+      final tag = ps['tag']?.toString().trim() ?? '';
+      if (tag.isNotEmpty) return tag;
+    }
+    return null;
+  }
+
+  static List<String> _dialerProxiesOf(Map<String, dynamic> outbound) {
+    final found = <String>[];
+    void add(String raw) {
+      final t = raw.trim();
+      if (t.isNotEmpty && !found.contains(t)) found.add(t);
+    }
+
+    void walk(Object? node) {
+      if (node is Map) {
+        for (final entry in node.entries) {
+          final keyLower = CoreConfigGuard.foldGoAsciiKey('${entry.key}');
+          final val = entry.value;
+          if (keyLower == 'dialerproxy' && val is String) {
+            add(val);
+          } else {
+            walk(val);
+          }
+        }
+      } else if (node is List) {
+        for (final item in node) {
+          walk(item);
+        }
+      }
+    }
+
+    walk(outbound);
+    final ps = outbound['proxySettings'];
+    if (ps is Map && ps['tag'] is String) {
+      add(ps['tag'] as String);
+    }
+    return found;
+  }
+
+  static void _renameDialerProxies(
+    Object? node,
+    Map<String, String> renamed,
+  ) {
+    if (node is Map) {
+      for (final key in node.keys.toList()) {
+        final val = node[key];
+        if (CoreConfigGuard.foldGoAsciiKey('$key') == 'dialerproxy' &&
+            val is String) {
+          final next = renamed[val.trim()];
+          if (next != null) node[key] = next;
+        } else {
+          _renameDialerProxies(val, renamed);
+        }
+      }
+    } else if (node is List) {
+      for (final item in node) {
+        _renameDialerProxies(item, renamed);
+      }
+    }
   }
 
   // по адресу tcp-пинг и исключение сервера из TUN, иначе коннект ядра к серверу уйдёт в петлю
@@ -479,7 +695,7 @@ class CustomXrayConfig {
     bool hasBypass(String tag) {
       final o = outboundsByTag[tag];
       if (o == null) return false;
-      if (_dialerProxyOf(o) != null) return true;
+      if (_dialerProxiesOf(o).isNotEmpty) return true;
       final stream = o['streamSettings'];
       if (stream is! Map) return false;
       final mask = stream['finalmask'];
@@ -497,7 +713,7 @@ class CustomXrayConfig {
       final netRaw = stream is Map ? (stream['network']?.toString() ?? '') : '';
       final net = netRaw.isEmpty ? 'tcp' : netRaw;
       final sec = stream is Map ? (stream['security']?.toString() ?? '') : '';
-      final dialer = _dialerProxyOf(o) ?? '';
+      final dialer = _dialerProxiesOf(o).join(',');
       var sni = '';
       var extraTransport = '';
       var maskSig = '';

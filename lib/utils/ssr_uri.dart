@@ -42,7 +42,7 @@ class SsrLink {
     final parts = head.split(':');
     if (parts.length != 6) return null;
     final port = int.tryParse(parts[1].trim());
-    if (port == null || port <= 0) return null;
+    if (port == null || port <= 0 || port > 65535) return null;
 
     final params = _params(query);
     return SsrLink(

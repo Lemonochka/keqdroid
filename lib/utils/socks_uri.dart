@@ -40,9 +40,13 @@ class SocksLink {
     if (query >= 0) rest = rest.substring(0, query);
     if (rest.endsWith('/')) rest = rest.substring(0, rest.length - 1);
 
+    var fromWholeBase64 = false;
     if (!rest.contains('@')) {
       final whole = _base64(rest);
-      if (whole != null && whole.contains('@')) rest = whole;
+      if (whole != null && whole.contains('@')) {
+        rest = whole;
+        fromWholeBase64 = true;
+      }
     }
     final at = rest.lastIndexOf('@');
     final userInfo = at < 0 ? '' : rest.substring(0, at);
@@ -60,11 +64,23 @@ class SocksLink {
     var username = '';
     var password = '';
     if (userInfo.isNotEmpty) {
-      final plain = userInfo.contains(':') ? userInfo : _base64(userInfo);
-      if (plain == null) return null;
-      final split = plain.indexOf(':');
-      username = _decode(split < 0 ? plain : plain.substring(0, split));
-      password = split < 0 ? '' : _decode(plain.substring(split + 1));
+      if (userInfo.contains(':')) {
+        final split = userInfo.indexOf(':');
+        final rawUser = userInfo.substring(0, split);
+        final rawPass = userInfo.substring(split + 1);
+        username = fromWholeBase64 ? rawUser : _decode(rawUser);
+        password = fromWholeBase64 ? rawPass : _decode(rawPass);
+      } else {
+        final decodedB64 = fromWholeBase64 ? null : _base64(userInfo);
+        if (decodedB64 != null && decodedB64.contains(':')) {
+          final split = decodedB64.indexOf(':');
+          username = decodedB64.substring(0, split);
+          password = decodedB64.substring(split + 1);
+        } else {
+          username = fromWholeBase64 ? userInfo : _decode(userInfo);
+          password = '';
+        }
+      }
     }
 
     return SocksLink(

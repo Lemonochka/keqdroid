@@ -27,8 +27,8 @@ abstract final class MultiPingConfig {
       final probeInbounds = <Map<String, dynamic>>[];
       for (final raw in (config['inbounds'] as List? ?? const [])) {
         final inbound = Map<String, dynamic>.from(raw as Map);
-        final tag = inbound['tag']?.toString();
-        if (tag != null) {
+        final tag = inbound['tag']?.toString().trim();
+        if (tag != null && tag.isNotEmpty) {
           renamed[tag] = '$tag$suffix';
           inbound['tag'] = '$tag$suffix';
         }
@@ -61,14 +61,22 @@ abstract final class MultiPingConfig {
 
       for (final raw in (routing?['rules'] as List? ?? const [])) {
         final rule = Map<String, dynamic>.from(raw as Map);
-        final outboundTag = rule['outboundTag']?.toString();
-        if (outboundTag != null && renamed.containsKey(outboundTag)) {
-          rule['outboundTag'] = renamed[outboundTag];
+        final outboundTag = rule['outboundTag']?.toString().trim();
+        if (outboundTag != null && outboundTag.isNotEmpty) {
+          rule['outboundTag'] = renamed[outboundTag] ?? outboundTag;
+        }
+        final balancerTag = rule['balancerTag']?.toString().trim();
+        if (balancerTag != null && balancerTag.isNotEmpty) {
+          rule['balancerTag'] = renamed[balancerTag] ?? balancerTag;
         }
         final ruleInbounds = rule['inboundTag'];
         if (ruleInbounds is List) {
           rule['inboundTag'] = [
-            for (final tag in ruleInbounds) renamed[tag.toString()] ?? tag,
+            for (final tag in ruleInbounds)
+              () {
+                final t = tag.toString().trim();
+                return renamed[t] ?? t;
+              }(),
           ];
         } else {
           // без inboundTag правило действовало бы на все пробы разом
@@ -166,8 +174,8 @@ abstract final class MultiPingConfig {
       for (final key in node.keys.toList()) {
         final value = node[key];
         if (key == 'dialerProxy' && value is String) {
-          final next = renamed[value];
-          if (next != null) node[key] = next;
+          final trimmed = value.trim();
+          node[key] = renamed[trimmed] ?? trimmed;
           continue;
         }
         _renameDialerProxies(value, renamed);

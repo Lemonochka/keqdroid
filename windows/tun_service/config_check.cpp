@@ -2,6 +2,7 @@
 
 #include <cstddef>
 #include <initializer_list>
+#include <unordered_set>
 
 namespace {
 
@@ -21,7 +22,7 @@ const Policy kXray = {
     {},
     // script читает файл и гоняет Lua, webhook шлёт наружу, certificateFile/keyFile/masterKeyLog/xdrive/masquerade читают и пишут диск
     {"script", "webhook", "certificatefile", "keyfile", "masterkeylog",
-     "xdrivesettings", "remotefolder", "masquerade"},
+     "xdrivesettings", "remotefolder", "masquerade", "reverse"},
     true,
     true,
 };
@@ -75,12 +76,14 @@ class Scanner {
     if (depth > 512 || !Consume('{')) return false;
     SkipSpace();
     if (Consume('}')) return true;
+    std::unordered_set<std::string> seen;
     while (true) {
       std::string key;
       bool ascii = true;
       if (!String(&key, &ascii)) return false;
       if (!ascii && policy_.ascii_keys_only) return false;
       const std::string name = Lower(key);
+      if (!RecordKey(&seen, key, name)) return false;
       if (Listed(policy_.denied_anywhere, name)) return false;
       if (top && Listed(policy_.top_denied, name)) return false;
       if (top && policy_.top_allowed.size() > 0 &&
@@ -109,7 +112,7 @@ class Scanner {
                  (name == "rule-providers" || name == "proxy-providers")) {
         ok = ProvidersValue(depth + 1);
       } else {
-        ok = Value(depth + 1);
+        ok = Value(depth + 1, name == "remarks" || name == "ps");
       }
       if (!ok) return false;
       SkipSpace();
@@ -127,11 +130,13 @@ class Scanner {
     ++i_;
     SkipSpace();
     if (Consume('}')) return true;
+    std::unordered_set<std::string> seen;
     while (true) {
       std::string key;
       bool ascii = true;
       if (!String(&key, &ascii) || !ascii) return false;
       const std::string name = Lower(key);
+      if (!RecordKey(&seen, key, name)) return false;
       if (Listed(policy_.denied_anywhere, name)) return false;
       SkipSpace();
       if (!Consume(':')) return false;
@@ -145,7 +150,7 @@ class Scanner {
           if (!String(&value, &value_ascii)) return false;
           if (!value.empty() && Lower(value) != "none") return false;
         }
-      } else if (!Value(depth + 1)) {
+      } else if (!Value(depth + 1, name == "remarks" || name == "ps")) {
         return false;
       }
       SkipSpace();
@@ -164,11 +169,13 @@ class Scanner {
     ++i_;
     SkipSpace();
     if (Consume('}')) return true;
+    std::unordered_set<std::string> seen;
     while (true) {
       std::string key;
       bool ascii = true;
       if (!String(&key, &ascii) || !ascii) return false;
       const std::string name = Lower(key);
+      if (!RecordKey(&seen, key, name)) return false;
       if (Listed(policy_.denied_anywhere, name)) return false;
       SkipSpace();
       if (!Consume(':')) return false;
@@ -184,7 +191,7 @@ class Scanner {
             return false;
           }
         }
-      } else if (!Value(depth + 1)) {
+      } else if (!Value(depth + 1, name == "remarks" || name == "ps")) {
         return false;
       }
       SkipSpace();
@@ -216,11 +223,13 @@ class Scanner {
     if (depth > 512 || !Consume('{')) return false;
     SkipSpace();
     if (Consume('}')) return true;
+    std::unordered_set<std::string> seen;
     while (true) {
       std::string key;
       bool ascii = true;
       if (!String(&key, &ascii) || !ascii) return false;
       const std::string name = Lower(key);
+      if (!RecordKey(&seen, key, name)) return false;
       if (Listed(policy_.denied_anywhere, name)) return false;
       SkipSpace();
       if (!Consume(':')) return false;
@@ -234,7 +243,7 @@ class Scanner {
           if (!String(&value, &value_ascii) || !value_ascii) return false;
           if (!IsSafeInboundListen(Lower(value))) return false;
         }
-      } else if (!Value(depth + 1)) {
+      } else if (!Value(depth + 1, name == "remarks" || name == "ps")) {
         return false;
       }
       SkipSpace();
@@ -293,11 +302,13 @@ class Scanner {
     SkipSpace();
     if (Consume('}')) return false;
     bool allowed_type = false;
+    std::unordered_set<std::string> seen;
     while (true) {
       std::string key;
       bool ascii = true;
       if (!String(&key, &ascii)) return false;
       const std::string name = Lower(key);
+      if (!RecordKey(&seen, key, name)) return false;
       if (Listed(policy_.denied_anywhere, name)) return false;
       SkipSpace();
       if (!Consume(':')) return false;
@@ -309,7 +320,7 @@ class Scanner {
         const std::string t = Lower(value);
         if (t != "socks" && t != "http" && t != "mixed") return false;
         allowed_type = true;
-      } else if (!Value(depth + 1)) {
+      } else if (!Value(depth + 1, name == "remarks" || name == "ps")) {
         return false;
       }
       SkipSpace();
@@ -326,11 +337,14 @@ class Scanner {
     if (depth > 512 || !Consume('{')) return false;
     SkipSpace();
     if (Consume('}')) return true;
+    std::unordered_set<std::string> seen;
     while (true) {
       std::string key;
       bool ascii = true;
       if (!String(&key, &ascii)) return false;
-      if (Listed(policy_.denied_anywhere, Lower(key))) return false;
+      const std::string name = Lower(key);
+      if (!RecordKey(&seen, key, name)) return false;
+      if (Listed(policy_.denied_anywhere, name)) return false;
       SkipSpace();
       if (!Consume(':')) return false;
       SkipSpace();
@@ -348,11 +362,13 @@ class Scanner {
     if (depth > 512 || !Consume('{')) return false;
     SkipSpace();
     if (Consume('}')) return true;
+    std::unordered_set<std::string> seen;
     while (true) {
       std::string key;
       bool ascii = true;
       if (!String(&key, &ascii)) return false;
       const std::string name = Lower(key);
+      if (!RecordKey(&seen, key, name)) return false;
       if (Listed(policy_.denied_anywhere, name) || name == "path") return false;
       SkipSpace();
       if (!Consume(':')) return false;
@@ -362,7 +378,7 @@ class Scanner {
         bool value_ascii = true;
         if (!String(&value, &value_ascii)) return false;
         if (TrimSpace(Lower(value)) == "file") return false;
-      } else if (!Value(depth + 1)) {
+      } else if (!Value(depth + 1, name == "remarks" || name == "ps")) {
         return false;
       }
       SkipSpace();
@@ -374,7 +390,7 @@ class Scanner {
     }
   }
 
-  bool Value(int depth) {
+  bool Value(int depth, bool allow_env = false) {
     if (depth > 512) return false;
     const char c = Peek();
     if (c == '{') return Object(depth, false);
@@ -383,7 +399,7 @@ class Scanner {
       SkipSpace();
       if (Consume(']')) return true;
       while (true) {
-        if (!Value(depth + 1)) return false;
+        if (!Value(depth + 1, false)) return false;
         SkipSpace();
         if (Consume(',')) {
           SkipSpace();
@@ -393,9 +409,13 @@ class Scanner {
       }
     }
     if (c == '"') {
-      std::string ignored;
+      std::string str_val;
       bool ascii = true;
-      return String(&ignored, &ascii);
+      if (!String(&str_val, &ascii)) return false;
+      if (policy_.xray_log && !allow_env && HasXrayEnvReference(str_val)) {
+        return false;
+      }
+      return true;
     }
     if (c == 't') return Literal("true");
     if (c == 'f') return Literal("false");
@@ -434,24 +454,31 @@ class Scanner {
           out->push_back(' ');
           break;
         case 'u': {
-          if (i_ + 4 > s_.size()) return false;
           unsigned code = 0;
-          for (int k = 0; k < 4; ++k) {
-            const char h = s_[i_++];
-            code <<= 4;
-            if (h >= '0' && h <= '9') {
-              code |= static_cast<unsigned>(h - '0');
-            } else if (h >= 'a' && h <= 'f') {
-              code |= static_cast<unsigned>(h - 'a' + 10);
-            } else if (h >= 'A' && h <= 'F') {
-              code |= static_cast<unsigned>(h - 'A' + 10);
-            } else {
-              return false;
-            }
-          }
-          if (code >= 0x80) {
+          if (!ReadHex4(&code)) return false;
+          if (code < 0x80) {
+            if (code < 0x20) *ascii = false;
+            out->push_back(static_cast<char>(code));
+          } else {
             *ascii = false;
-            if (code < 0x800) {
+            if (code >= 0xD800 && code <= 0xDBFF) {
+              if (i_ + 2 > s_.size() || s_[i_] != '\\' || s_[i_ + 1] != 'u') {
+                return false;
+              }
+              i_ += 2;
+              unsigned low = 0;
+              if (!ReadHex4(&low) || low < 0xDC00 || low > 0xDFFF) {
+                return false;
+              }
+              const unsigned cp =
+                  0x10000 + ((code - 0xD800) << 10) + (low - 0xDC00);
+              out->push_back(static_cast<char>(0xF0 | (cp >> 18)));
+              out->push_back(static_cast<char>(0x80 | ((cp >> 12) & 0x3F)));
+              out->push_back(static_cast<char>(0x80 | ((cp >> 6) & 0x3F)));
+              out->push_back(static_cast<char>(0x80 | (cp & 0x3F)));
+            } else if (code >= 0xDC00 && code <= 0xDFFF) {
+              return false;
+            } else if (code < 0x800) {
               out->push_back(static_cast<char>(0xC0 | (code >> 6)));
               out->push_back(static_cast<char>(0x80 | (code & 0x3F)));
             } else {
@@ -459,8 +486,6 @@ class Scanner {
               out->push_back(static_cast<char>(0x80 | ((code >> 6) & 0x3F)));
               out->push_back(static_cast<char>(0x80 | (code & 0x3F)));
             }
-          } else {
-            out->push_back(static_cast<char>(code));
           }
           break;
         }
@@ -471,18 +496,64 @@ class Scanner {
     return false;
   }
 
+  bool ReadHex4(unsigned* out) {
+    if (i_ + 4 > s_.size()) return false;
+    unsigned code = 0;
+    for (int k = 0; k < 4; ++k) {
+      const char h = s_[i_++];
+      code <<= 4;
+      if (h >= '0' && h <= '9') {
+        code |= static_cast<unsigned>(h - '0');
+      } else if (h >= 'a' && h <= 'f') {
+        code |= static_cast<unsigned>(h - 'a' + 10);
+      } else if (h >= 'A' && h <= 'F') {
+        code |= static_cast<unsigned>(h - 'A' + 10);
+      } else {
+        return false;
+      }
+    }
+    *out = code;
+    return true;
+  }
+
+  bool RecordKey(std::unordered_set<std::string>* seen,
+                 const std::string& key,
+                 const std::string& lower_name) const {
+    return seen->insert(policy_.xray_log ? lower_name : key).second;
+  }
+
   bool Number() {
-    const std::size_t start = i_;
-    while (i_ < s_.size()) {
+    if (i_ < s_.size() && s_[i_] == '-') ++i_;
+    if (i_ >= s_.size()) return false;
+    if (s_[i_] == '0') {
+      ++i_;
+    } else if (s_[i_] >= '1' && s_[i_] <= '9') {
+      ++i_;
+      while (i_ < s_.size() && s_[i_] >= '0' && s_[i_] <= '9') ++i_;
+    } else {
+      return false;
+    }
+    if (i_ < s_.size() && s_[i_] == '.') {
+      ++i_;
+      if (i_ >= s_.size() || s_[i_] < '0' || s_[i_] > '9') return false;
+      ++i_;
+      while (i_ < s_.size() && s_[i_] >= '0' && s_[i_] <= '9') ++i_;
+    }
+    if (i_ < s_.size() && (s_[i_] == 'e' || s_[i_] == 'E')) {
+      ++i_;
+      if (i_ < s_.size() && (s_[i_] == '+' || s_[i_] == '-')) ++i_;
+      if (i_ >= s_.size() || s_[i_] < '0' || s_[i_] > '9') return false;
+      ++i_;
+      while (i_ < s_.size() && s_[i_] >= '0' && s_[i_] <= '9') ++i_;
+    }
+    if (i_ < s_.size()) {
       const char c = s_[i_];
       if ((c >= '0' && c <= '9') || c == '.' || c == 'e' || c == 'E' ||
           c == '+' || c == '-') {
-        ++i_;
-      } else {
-        break;
+        return false;
       }
     }
-    return i_ > start;
+    return true;
   }
 
   bool Literal(const char* word) {
@@ -544,6 +615,21 @@ class Scanner {
       }
     }
     return out;
+  }
+
+  static bool HasXrayEnvReference(const std::string& v) {
+    const std::string low = Lower(TrimSpace(v));
+    std::size_t pos = 0;
+    while ((pos = low.find("env:", pos)) != std::string::npos) {
+      if (pos == 0) return true;
+      const char prev = low[pos - 1];
+      if (prev == ',' || prev == '-' || prev == ' ' || prev == '\t' ||
+          prev == '\n' || prev == '\r') {
+        return true;
+      }
+      pos += 4;
+    }
+    return false;
   }
 
   static std::string TrimSpace(const std::string& v) {

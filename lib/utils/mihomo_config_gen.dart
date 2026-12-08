@@ -8,6 +8,7 @@ import '../models/xray_core_settings.dart';
 import '../tunnel/app_routing_mode.dart';
 import 'app_routes.dart';
 import 'awg_profile.dart';
+import 'config_gen.dart' show ConfigGeneratorV2;
 import 'custom_clash_config.dart';
 import 'desktop_tun.dart';
 import 'exit_ip_probe.dart';
@@ -92,6 +93,7 @@ class MihomoConfigGen {
     List<String> managedProcessNames = const [],
     String appProcessName = '',
     bool? windows,
+    bool? macos,
     RuleListDomains ruleLists = RuleListDomains.none,
     List<RouteServerOutbound> routeServers = const [],
     List<RouteAppRules> appRoutes = const [],
@@ -113,6 +115,7 @@ class MihomoConfigGen {
       managedProcessNames: managedProcessNames,
       appProcessName: appProcessName,
       windows: windows,
+      macos: macos,
       ruleLists: ruleLists,
       routeServers: routeServers,
       appRoutes: appRoutes,
@@ -137,6 +140,7 @@ class MihomoConfigGen {
     List<String> managedProcessNames = const [],
     String appProcessName = '',
     bool? windows,
+    bool? macos,
     RuleListDomains ruleLists = RuleListDomains.none,
     List<RouteServerOutbound> routeServers = const [],
     List<RouteAppRules> appRoutes = const [],
@@ -144,6 +148,9 @@ class MihomoConfigGen {
     GeoAssetIndex? geoIndex,
     bool systemDirectFallback = false,
   }) {
+    final isMacos =
+        macos ??
+        (windows == true ? false : (tun != null ? tun.macos : Platform.isMacOS));
     // сплит по процессам только на десктопном TUN: на Android его исполняет VpnService
     final processRules = tun != null && !tun.fromFileDescriptor;
     // на Android владельца ядро спрашивает у приложения (mihomo-android-uid-owner.patch)
@@ -194,6 +201,7 @@ class MihomoConfigGen {
         processRules: processRules,
         fakeIp: fakeIp,
         windows: windows,
+        macos: isMacos,
         ruleLists: ruleLists,
         routeServers: routeServers,
         appRoutes: appRules,
@@ -263,6 +271,7 @@ class MihomoConfigGen {
             proxyTarget: proxyName,
             routeServers: routeServers,
             blockQuic: _visionRejectsQuic(proxies),
+            macos: isMacos,
           ),
         },
       'proxies': [...proxies, ...buildRouteServerProxies(routeServers)],
@@ -285,6 +294,7 @@ class MihomoConfigGen {
         tunOwned: tun != null,
         closeTunIpv6: tun?.closesIpv6 ?? false,
         windows: windows,
+        macos: isMacos,
         ruleLists: ruleLists,
         routeServers: routeServers,
         appRoutes: appRules,
@@ -332,6 +342,7 @@ class MihomoConfigGen {
     bool processRules = false,
     bool fakeIp = false,
     bool? windows,
+    bool macos = false,
     RuleListDomains ruleLists = RuleListDomains.none,
     List<RouteServerOutbound> routeServers = const [],
     List<RouteAppRules> appRoutes = const [],
@@ -370,6 +381,7 @@ class MihomoConfigGen {
             managedProcessNames: managedProcessNames,
             appProcessName: appProcessName,
             windows: windows,
+            macos: macos,
           ),
         ...buildServerDirectRules(
           serverAddress: clash.address,
@@ -386,10 +398,11 @@ class MihomoConfigGen {
           ruleLists: ruleLists,
           routeServers: routeServers,
           appRoutes: appRoutes,
+          macos: macos,
         ),
         if (tun?.closesIpv6 ?? false) closedTunIpv6Rule,
-        // MATCH провайдера выброшен вместе с его правилами, остальное решает пользователь
-        if (settings.ignoreProviderRules)
+        // без финального MATCH несовпавший пакет в режиме rule молча уходит в DIRECT (tunnel.go:709)
+        if (settings.ignoreProviderRules || !clash.hasMatchRule)
           'MATCH,${_customFinalTarget(settings, clash, routingMode, managedProcessNames)}',
       ],
       extraProxies: buildRouteServerProxies(routeServers),
@@ -445,6 +458,7 @@ class MihomoConfigGen {
               appRoutes,
               proxyTarget: clash.primaryTarget,
               routeServers: routeServers,
+              macos: macos,
             ),
           },
       },
@@ -811,7 +825,15 @@ class MihomoConfigGen {
     return host;
   }
 
-  static const _dnsSchemes = {'https', 'tls', 'quic', 'tcp', 'udp', 'dhcp'};
+  static const _dnsSchemes = {
+    'https',
+    'tls',
+    'quic',
+    'doq',
+    'tcp',
+    'udp',
+    'dhcp',
+  };
 
   static String? _dnsAddress(String raw) {
     final v = raw.trim();
@@ -828,7 +850,8 @@ class MihomoConfigGen {
     final rest = name == 'dhcp'
         ? v.substring(scheme.end)
         : _bracketBareIpv6InRest(v.substring(scheme.end));
-    return '$name://$rest${local ? '#DIRECT' : ''}';
+    final outName = name == 'doq' ? 'quic' : name;
+    return '$outName://$rest${local ? '#DIRECT' : ''}';
   }
 
   static String _bracketBareIpv6InRest(String rest) {
@@ -1060,14 +1083,15 @@ class MihomoConfigGen {
         }
       case 'ws':
         final early = _earlyData(uri, _param(uri, 'path', '/'));
+        final hasEarly = early.size != null && early.size! > 0;
         final wsHost = _param(uri, 'host', host);
         out['network'] = 'ws';
         out['ws-opts'] = {
           'path': early.path,
           if (wsHost.isNotEmpty) 'headers': {'Host': wsHost},
-          if (early.size != null) 'max-early-data': early.size,
+          if (hasEarly) 'max-early-data': early.size,
           // без имени заголовка ядро ранние данные не отправит, а ссылки его обычно не называют
-          if (early.size != null || early.header != null)
+          if (hasEarly || early.header != null)
             'early-data-header-name': early.header ?? 'Sec-WebSocket-Protocol',
         };
       case 'grpc':
@@ -1087,7 +1111,8 @@ class MihomoConfigGen {
         out['ws-opts'] = {
           'path': upgrade.path,
           'v2ray-http-upgrade': true,
-          if (upgrade.size != null) 'v2ray-http-upgrade-fast-open': true,
+          if (upgrade.size != null && upgrade.size! > 0)
+            'v2ray-http-upgrade-fast-open': true,
           if (host.isNotEmpty) 'headers': {'Host': _param(uri, 'host', host)},
         };
       case 'xhttp' || 'splithttp':
@@ -1162,7 +1187,9 @@ class MihomoConfigGen {
       return extra[extraKey]?.toString().trim() ?? '';
     }
 
-    final host = pick('host', 'host');
+    final parsedHeaders = _headersAndHost(extra['headers']);
+    var host = pick('host', 'host');
+    if (host.isEmpty) host = parsedHeaders.host;
     final path = pick('path', 'path');
     final mode = pick('mode', 'mode');
     final padding = pick('x_padding_bytes', 'xPaddingBytes');
@@ -1184,7 +1211,7 @@ class MihomoConfigGen {
     }
     _applyXPaddingObfsDefaults(opts);
 
-    final headers = _headers(extra['headers']);
+    final headers = parsedHeaders.headers;
     if (headers != null) opts['headers'] = headers;
 
     final reuse = _xmux(extra);
@@ -1271,9 +1298,23 @@ class MihomoConfigGen {
     return out.isEmpty ? null : out;
   }
 
-  static Map<String, String>? _headers(Object? raw) {
-    if (raw is! Map || raw.isEmpty) return null;
-    return {for (final e in raw.entries) e.key.toString(): e.value.toString()};
+  // net/http у клиента xhttp в mihomo игнорирует Host внутри headers и берёт req.Host только из поля host
+  static ({Map<String, String>? headers, String host}) _headersAndHost(
+    Object? raw,
+  ) {
+    if (raw is! Map || raw.isEmpty) return (headers: null, host: '');
+    final out = <String, String>{};
+    var host = '';
+    for (final e in raw.entries) {
+      final k = e.key.toString();
+      final v = e.value.toString();
+      if (k.toLowerCase() == 'host') {
+        if (host.isEmpty && v.trim().isNotEmpty) host = v.trim();
+        continue;
+      }
+      out[k] = v;
+    }
+    return (headers: out.isEmpty ? null : out, host: host);
   }
 
   // у xray эти поля полностью описывают подключение, а mihomo незаданное берёт у основного, и скачивание
@@ -1304,7 +1345,12 @@ class MihomoConfigGen {
     // свой extra у скачивания замещает его настройки, кроме host и path
     final nested = obj(xhttp['extra']);
     final shape = nested.isNotEmpty ? nested : xhttp;
-    final path = str(xhttp, 'path');
+    final parsedHeaders = _headersAndHost(shape['headers']);
+    var dlHost = str(xhttp, 'host');
+    if (dlHost.isEmpty) dlHost = str(nested, 'host');
+    if (dlHost.isEmpty) dlHost = parsedHeaders.host;
+    var path = str(xhttp, 'path');
+    if (path.isEmpty) path = str(nested, 'path');
     // ключ REALITY у xray бывает и в password, тогда главнее он
     final password = str(tls, 'password');
     final publicKey = password.isNotEmpty ? password : str(tls, 'publicKey');
@@ -1313,7 +1359,7 @@ class MihomoConfigGen {
       if (address.isNotEmpty) 'server': address,
       'port': ?int.tryParse(str(ds, 'port')),
       'tls': isTls,
-      'host': str(xhttp, 'host'),
+      'host': dlHost,
       'path': path.isEmpty ? '/' : path,
       // пустой ключ единственный способ сказать mihomo без REALITY
       'reality-opts': reality
@@ -1353,7 +1399,7 @@ class MihomoConfigGen {
       out['alpn'] = const ['http/1.1'];
       if (uplinkHasEch) out['ech-opts'] = const {'enable': false};
     }
-    final headers = _headers(shape['headers']);
+    final headers = parsedHeaders.headers;
     if (headers != null) {
       out['headers'] = headers;
     } else if (uplinkHasHeaders) {
@@ -1486,7 +1532,10 @@ class MihomoConfigGen {
     }
 
     final json = cfg;
-    String s(String key, [String def = '']) => json[key]?.toString() ?? def;
+    String s(String key, [String def = '']) {
+      final v = json[key]?.toString().trim() ?? '';
+      return v.isEmpty ? def : v;
+    }
 
     final host = ProxyLink.unbracketHost(s('add').trim());
     final sni = s('sni', s('host'));
@@ -1564,7 +1613,11 @@ class MihomoConfigGen {
     final password = _decodedUserInfo(uri);
     if (password.isEmpty) throw ArgumentError('Trojan requires password');
 
-    final sni = _param(uri, 'sni', uri.host);
+    final sni = _param(
+      uri,
+      'sni',
+      _param(uri, 'peer', _param(uri, 'host', uri.host)),
+    );
     final fp = _param(uri, 'fp');
     final out = <String, dynamic>{
       'name': proxyName,
@@ -1631,7 +1684,7 @@ class MihomoConfigGen {
       method = _unescaped(userInfo.substring(0, i));
       password = _unescaped(userInfo.substring(i + 1));
     } else {
-      var n = userInfo.replaceAll('-', '+').replaceAll('_', '/');
+      var n = _unescaped(userInfo).replaceAll('-', '+').replaceAll('_', '/');
       while (n.length % 4 != 0) {
         n += '=';
       }
@@ -1681,49 +1734,90 @@ class MihomoConfigGen {
       params['uot'] == '1' ||
       params['uot']?.toLowerCase() == 'true';
 
-  // разбор без замены + на пробел: в path и host у плагина бывает +, а флаг tls стоит отдельным полем
+  static List<String> _splitSip002Options(String raw) {
+    final tokens = <String>[];
+    final cur = StringBuffer();
+    for (var i = 0; i < raw.length; i++) {
+      final ch = raw[i];
+      if (ch == r'\' && i + 1 < raw.length) {
+        cur.write(raw[++i]);
+      } else if (ch == ';') {
+        tokens.add(cur.toString());
+        cur.clear();
+      } else {
+        cur.write(ch);
+      }
+    }
+    tokens.add(cur.toString());
+    return tokens;
+  }
+
+  // params['plugin'] уже прошёл через _unescaped: повторный декод ломал %2B и %25
   static Map<String, dynamic>? _ssPlugin(String raw) {
     final value = raw.trim();
-    if (!value.contains(';')) return null;
+    if (value.isEmpty) return null;
     final opts = <String, String>{};
     var tlsFlag = false;
-    final tokens = value.split(';');
-    final name = _unescaped(tokens.first.trim());
+    var muxFlag = false;
+    final tokens = _splitSip002Options(value);
+    final name = tokens.first.trim();
     for (final token in tokens.skip(1)) {
       final t = token.trim();
       if (t.isEmpty) continue;
       final eq = t.indexOf('=');
       if (eq < 0) {
-        if (_unescaped(t).trim().toLowerCase() == 'tls') tlsFlag = true;
+        final lower = t.toLowerCase();
+        if (lower == 'tls') tlsFlag = true;
+        if (lower == 'mux') muxFlag = true;
         continue;
       }
-      final k = _unescaped(t.substring(0, eq)).trim();
-      final v = _unescaped(t.substring(eq + 1)).trim();
-      opts[k] = v;
+      final k = t.substring(0, eq).trim();
+      final v = t.substring(eq + 1).trim();
+      opts[k.toLowerCase()] = v;
       if (k.toLowerCase() == 'tls') {
         tlsFlag = v.toLowerCase() == 'true' || v == '1';
       }
     }
     String pick(String key, [String alias = '']) {
-      final direct = opts[key]?.trim() ?? '';
+      final direct = opts[key.toLowerCase()]?.trim() ?? '';
       if (direct.isNotEmpty || alias.isEmpty) return direct;
-      return opts[alias]?.trim() ?? '';
+      return opts[alias.toLowerCase()]?.trim() ?? '';
     }
 
     if (name.contains('obfs') && !name.contains('v2ray-plugin')) {
+      final host = pick('obfs-host', 'host');
       return {
         'plugin': 'obfs',
-        'plugin-opts': {'mode': pick('obfs'), 'host': pick('obfs-host')},
+        'plugin-opts': {
+          'mode': pick('obfs', 'mode'),
+          if (host.isNotEmpty) 'host': host,
+        },
       };
     }
     if (name.contains('v2ray-plugin')) {
+      final mode = pick('mode', 'obfs');
+      final host = pick('host', 'obfs-host');
+      final path = pick('path');
+      bool? mux;
+      if (opts.containsKey('mux')) {
+        final mv = opts['mux']!.trim().toLowerCase();
+        if (const {'0', 'false', 'off', 'no'}.contains(mv)) {
+          mux = false;
+        } else if (const {'1', 'true', 'on', 'yes'}.contains(mv) ||
+            (int.tryParse(mv) ?? 0) > 0) {
+          mux = true;
+        }
+      } else if (muxFlag) {
+        mux = true;
+      }
       return {
         'plugin': 'v2ray-plugin',
         'plugin-opts': {
-          'mode': pick('mode', 'obfs'),
-          'host': pick('host', 'obfs-host'),
-          'path': pick('path'),
+          'mode': mode.isEmpty ? 'websocket' : mode,
+          if (host.isNotEmpty) 'host': host,
+          if (path.isNotEmpty) 'path': path,
           'tls': tlsFlag,
+          'mux': ?mux,
         },
       };
     }
@@ -1736,15 +1830,16 @@ class MihomoConfigGen {
     final uri = _parse(HysteriaLinkParams.splitPorts(link).$1);
     var password = _decodedUserInfo(uri);
     if (password.isEmpty) {
-      password = _param(uri, 'password', _param(uri, 'auth'));
+      final rawPwd = _rawParam(uri, 'password');
+      password = rawPwd.isNotEmpty ? rawPwd : _rawParam(uri, 'auth');
     }
     if (password.isEmpty) throw ArgumentError('Hysteria2 requires password');
 
     final sni = params.sni.isNotEmpty ? params.sni : uri.host;
-    final obfs = params.obfsType;
+    final obfs = params.obfsType.toLowerCase() == 'none' ? '' : params.obfsType;
     final obfsPassword = params.obfsPassword.isNotEmpty
         ? params.obfsPassword
-        : _param(uri, 'obfsParam');
+        : _rawParam(uri, 'obfsParam');
     final out = <String, dynamic>{
       'name': proxyName,
       'type': 'hysteria2',
@@ -1759,16 +1854,23 @@ class MihomoConfigGen {
       if (obfs.toLowerCase() == 'gecko' && params.obfsMaxPacketSize != null)
         'obfs-max-packet-size': params.obfsMaxPacketSize,
     };
-    if (params.up.isNotEmpty) out['up'] = params.up;
-    if (params.down.isNotEmpty) out['down'] = params.down;
+    if (params.up.isNotEmpty) {
+      out['up'] = HysteriaLinkParams.normalizeBandwidthUnits(params.up);
+    }
+    if (params.down.isNotEmpty) {
+      out['down'] = HysteriaLinkParams.normalizeBandwidthUnits(params.down);
+    }
     final alpn = _alpn(_param(uri, 'alpn'));
     if (alpn != null) out['alpn'] = alpn;
     final ech = _echOpts(_rawParam(uri, 'ech'));
     if (ech != null) out['ech-opts'] = ech;
     if (params.mport.isNotEmpty) {
       out['ports'] = params.mport;
-      if (params.hopInterval.isNotEmpty) {
-        out['hop-interval'] = params.hopInterval;
+      final hopInterval = HysteriaLinkParams.normalizeHopInterval(
+        params.hopInterval,
+      );
+      if (hopInterval.isNotEmpty) {
+        out['hop-interval'] = hopInterval;
       }
     }
     _applyCertPinning(out, uri);
@@ -1877,6 +1979,11 @@ class MihomoConfigGen {
   static Map<String, dynamic> _amneziaWg(String conf) {
     final profile = AwgProfile.parse(conf);
     final iface = profile.iface;
+    if (iface.conflictingV15Params.isNotEmpty) {
+      throw ArgumentError(
+        'AmneziaWG v1.5 options (j1-j3, itime) cannot be combined with v3 options',
+      );
+    }
 
     String? v4;
     String? v6;
@@ -1973,6 +2080,10 @@ class MihomoConfigGen {
     'i3': 'i3',
     'i4': 'i4',
     'i5': 'i5',
+    'j1': 'j1',
+    'j2': 'j2',
+    'j3': 'j3',
+    'itime': 'itime',
     'headerprotectionkey': 'header-protection-key',
     'contentpaddingaddition': 'content-padding-addition',
     'rekeyaftertime': 'rekey-after-time',
@@ -1986,7 +2097,21 @@ class MihomoConfigGen {
 
   static Map<String, dynamic>? _awgOption(Map<String, String> params) {
     if (params.isEmpty) return null;
-    final out = <String, dynamic>{'version': 3};
+    const v15Only = {'j1', 'j2', 'j3', 'itime'};
+    const v3Only = {
+      'header-protection-key',
+      'content-padding-addition',
+      'rekey-after-time',
+      'rekey-timeout',
+      'reject-after-time',
+      'keepalive-timeout',
+      'max-handshake-attempts',
+      'random-trailers',
+      'disable-cookies',
+    };
+    var hasV15Only = false;
+    var hasV3Only = false;
+    final out = <String, dynamic>{};
     for (final MapEntry(:key, :value) in params.entries) {
       final name = _awgOptionNames[key];
       // ключ без имени потерялся бы молча, и сервер получил бы пакеты не той формы
@@ -1996,8 +2121,14 @@ class MihomoConfigGen {
         );
       }
       final v = value.trim();
+      if (v15Only.contains(name)) hasV15Only = true;
+      if (v3Only.contains(name)) hasV3Only = true;
+      if (const {'h1', 'h2', 'h3', 'h4'}.contains(name) &&
+          int.tryParse(v) == null) {
+        hasV3Only = true;
+      }
       out[name] = switch (key) {
-        'jc' || 'jmin' || 'jmax' || 's1' || 's2' || 's3' || 's4' =>
+        'jc' || 'jmin' || 'jmax' || 's1' || 's2' || 's3' || 's4' || 'itime' =>
           int.tryParse(v) ??
               (throw ArgumentError('AmneziaWG config: $key must be a number')),
         'randomtrailers' || 'disablecookies' => const {
@@ -2011,7 +2142,12 @@ class MihomoConfigGen {
         _ => v,
       };
     }
-    return out;
+    if (hasV15Only && hasV3Only) {
+      throw ArgumentError(
+        'AmneziaWG v1.5 options (j1-j3, itime) cannot be combined with v3 options',
+      );
+    }
+    return <String, dynamic>{'version': hasV15Only ? 1 : 3, ...out};
   }
 
   static Map<String, dynamic> _ssr(String link) {
@@ -2161,16 +2297,27 @@ class MihomoConfigGen {
   static String _routeServerListSet(RouteServerOutbound server) =>
       'keq-list-${server.tag}';
 
+  static bool _isCleanDomainToken(String raw) {
+    final t = raw.trim();
+    if (t.isEmpty || t.contains('[') || t.contains(']') || t.contains('/')) {
+      return false;
+    }
+    return t.replaceAll('*', '').replaceAll('.', '').isNotEmpty;
+  }
+
   // у каждого сервера свой набор, по той же причине, что у полей (buildRuleListProviders)
   static Map<String, dynamic> buildRouteServerProviders(
     List<RouteServerOutbound> servers,
   ) => {
     for (final server in servers)
-      if (server.listDomains.isNotEmpty)
+      if (server.listDomains.any(_isCleanDomainToken))
         _routeServerListSet(server): {
           'type': 'inline',
           'behavior': 'domain',
-          'payload': [for (final d in server.listDomains) '+.$d'],
+          'payload': [
+            for (final d in server.listDomains)
+              if (_isCleanDomainToken(d)) '+.${d.trim()}',
+          ],
         },
   };
 
@@ -2184,12 +2331,17 @@ class MihomoConfigGen {
     Map<String, dynamic> set(List<String> domains) => {
       'type': 'inline',
       'behavior': 'domain',
-      'payload': [for (final d in domains) '+.$d'],
+      'payload': [
+        for (final d in domains)
+          if (_isCleanDomainToken(d)) '+.${d.trim()}',
+      ],
     };
     return {
-      if (lists.blocked.isNotEmpty) blockListSet: set(lists.blocked),
-      if (lists.direct.isNotEmpty) directListSet: set(lists.direct),
-      if (lists.proxy.isNotEmpty) proxyListSet: set(lists.proxy),
+      if (lists.blocked.any(_isCleanDomainToken))
+        blockListSet: set(lists.blocked),
+      if (lists.direct.any(_isCleanDomainToken))
+        directListSet: set(lists.direct),
+      if (lists.proxy.any(_isCleanDomainToken)) proxyListSet: set(lists.proxy),
     };
   }
 
@@ -2219,12 +2371,15 @@ class MihomoConfigGen {
     bool tunOwned = false,
     bool closeTunIpv6 = false,
     bool? windows,
+    bool? macos,
     RuleListDomains ruleLists = RuleListDomains.none,
     List<RouteServerOutbound> routeServers = const [],
     List<RouteAppRules> appRoutes = const [],
     OwnerGuard ownerGuard = OwnerGuard.off,
     bool blockQuic = false,
   }) {
+    final isMacos =
+        macos ?? (windows != null ? false : Platform.isMacOS);
     final rules = <String>[
       ?outsideVpnRule(ownerGuard),
       exitIpProbeRule(proxyTarget),
@@ -2233,6 +2388,7 @@ class MihomoConfigGen {
         managedProcessNames: managedProcessNames,
         appProcessName: appProcessName,
         windows: windows,
+        macos: isMacos,
       ),
       ...buildUserRules(
         settings,
@@ -2241,6 +2397,7 @@ class MihomoConfigGen {
         ruleLists: ruleLists,
         routeServers: routeServers,
         appRoutes: appRoutes,
+        macos: isMacos,
       ),
       ...buildServerDirectRules(
         serverAddress: serverAddress,
@@ -2260,6 +2417,7 @@ class MihomoConfigGen {
         routeServers: routeServers,
         appRoutes: appRoutes,
         blockQuic: blockQuic,
+        macos: isMacos,
       ),
     ];
 
@@ -2320,6 +2478,80 @@ class MihomoConfigGen {
 
   static const fakeIpFilter = kFakeIpFilter;
 
+  static String _escapeMihomoRegex(String text) {
+    final out = StringBuffer();
+    for (final rune in text.runes) {
+      switch (rune) {
+        case 0x28 || 0x29 || 0x2c:
+          out.write('\\x${rune.toRadixString(16).padLeft(2, '0')}');
+        case 0x5c ||
+            0x2e ||
+            0x2b ||
+            0x2a ||
+            0x3f ||
+            0x5e ||
+            0x24 ||
+            0x5b ||
+            0x5d ||
+            0x7b ||
+            0x7d ||
+            0x7c:
+          out
+            ..write(r'\')
+            ..writeCharCode(rune);
+        default:
+          out.writeCharCode(rune);
+      }
+    }
+    return out.toString();
+  }
+
+  static List<String> macosProcessConditions(
+    Iterable<String> entries, {
+    bool macos = false,
+  }) {
+    final conds = <String>[];
+    void addUnique(String rule) {
+      if (rule.isNotEmpty && !conds.contains(rule)) conds.add(rule);
+    }
+
+    for (final raw in entries) {
+      final entry = raw.trim();
+      if (entry.isEmpty) continue;
+      final appRoot = ConfigGeneratorV2.extractMacosAppBundleRoot(entry);
+      if (appRoot != null) {
+        addUnique('PROCESS-PATH-REGEX,(?i)^${_escapeMihomoRegex(appRoot)}/');
+        if (appRoot.toLowerCase().endsWith('/safari.app')) {
+          addUnique('PROCESS-NAME,com.apple.WebKit.Networking');
+        }
+        continue;
+      }
+      if (isProcessPathEntry(entry)) {
+        addUnique('PROCESS-PATH-REGEX,^${processPathPattern(entry)}\$');
+        continue;
+      }
+      if (macos && !entry.toLowerCase().endsWith('.exe')) {
+        if (entry.toLowerCase() == 'com.apple.webkit.networking') {
+          addUnique('PROCESS-NAME,com.apple.WebKit.Networking');
+        } else {
+          addUnique(
+            'PROCESS-NAME-REGEX,(?i)^${_escapeMihomoRegex(entry)}( Helper( \\(.*\\))?)?\$',
+          );
+          if (entry.toLowerCase() == 'safari') {
+            addUnique('PROCESS-NAME,com.apple.WebKit.Networking');
+          }
+        }
+        continue;
+      }
+      addUnique('PROCESS-NAME-REGEX,^${processRegexLiteral(entry)}\$');
+    }
+    return conds;
+  }
+
+  static String _combineOrConditions(List<String> conds) => conds.length == 1
+      ? conds.single
+      : 'OR,(${conds.map((c) => '($c)').join(',')})';
+
   // свой процесс и чужие VPN раньше сплита, иначе режим кроме выбранных утащил бы в туннель наши пинг-сокеты;
   // имя сравнивается без регистра (EqualFold), вариантов регистра, как у sing-box, не нужно
   static List<String> buildProcessRules({
@@ -2327,12 +2559,15 @@ class MihomoConfigGen {
     required List<String> managedProcessNames,
     required String appProcessName,
     bool? windows,
+    bool? macos,
   }) {
     final app = appProcessName.trim();
     if (app.isEmpty && managedProcessNames.isEmpty) return const [];
 
     // ОС параметром: фикстура, снятая на Windows, иначе падала бы на linux-раннере
-    final exe = (windows ?? Platform.isWindows) ? '.exe' : '';
+    final isWin = windows ?? (macos == true ? false : Platform.isWindows);
+    final isMacos = macos ?? (windows != null ? false : Platform.isMacOS);
+    final exe = isWin ? '.exe' : '';
 
     final rules = <String>[
       // наши сокеты мимо туннеля, иначе пинг мерил бы локальный конец; только пришедшие из TUN, потому что на HTTP-вход
@@ -2355,6 +2590,30 @@ class MihomoConfigGen {
     // одной регуляркой: ядро режет правило по запятым и считает скобки, и exe с запятой в имени ронял весь конфиг;
     // только из TUN, на HTTP-вход приложение шлёт подписки и апдейтер, а невыбранное мимо уводило их напрямую
     String fromTun(String rule) => 'AND,((IN-TYPE,TUN),($rule)),DIRECT';
+    final hasMacosEntry =
+        isMacos ||
+        managedProcessNames.any(
+          (p) => ConfigGeneratorV2.extractMacosAppBundleRoot(p) != null,
+        );
+    if (hasMacosEntry) {
+      final conds = macosProcessConditions(
+        managedProcessNames,
+        macos: isMacos,
+      );
+      if (conds.isEmpty) return rules;
+      switch (routingMode) {
+        case AppRoutingMode.onlySelected:
+          rules.add(fromTun('NOT,((${_combineOrConditions(conds)}))'));
+        case AppRoutingMode.allExceptSelected:
+          for (final cond in conds) {
+            rules.add(fromTun(cond));
+          }
+        case AppRoutingMode.allProxy:
+          break;
+      }
+      return rules;
+    }
+
     final names = <String>[];
     final paths = <String>[];
     for (final process in managedProcessNames) {
@@ -2404,11 +2663,24 @@ class MihomoConfigGen {
 
   // тип входа проверяется первым, у остальных процесс не ищется вовсе;
   // порты через /, потому что запятая разрезала бы правило на поля (ParseRulePayload)
-  static String _appRouteCondition(RouteAppRules route) {
+  static String _appRouteCondition(
+    RouteAppRules route, {
+    bool macos = false,
+  }) {
     final parts = [
       if (!route.forAllApps) ...[
         'IN-TYPE,TUN',
         () {
+          final hasMacosEntry =
+              macos ||
+              route.apps.any(
+                (a) => ConfigGeneratorV2.extractMacosAppBundleRoot(a) != null,
+              );
+          if (hasMacosEntry) {
+            return _combineOrConditions(
+              macosProcessConditions(route.apps, macos: macos),
+            );
+          }
           final any = _processAlternatives(route.apps);
           return '${any.type},^(?:${any.alts})\$';
         }(),
@@ -2458,8 +2730,8 @@ class MihomoConfigGen {
     String ipSuffix,
   ) => [
     for (final d in splitDomainsAndIps(_parseRuleList(route.entries)).domains)
-      '${_domainRule(d)},$target',
-    if (route.listDomains.isNotEmpty)
+      if (_domainRuleOrNull(d) case final String dr) '$dr,$target',
+    if (route.listDomains.any(_isCleanDomainToken))
       'RULE-SET,${_appRouteListSet(route)},$target',
     ..._ipRules(route.entries, target, ipSuffix),
   ];
@@ -2469,17 +2741,18 @@ class MihomoConfigGen {
   static List<String> _appRouteRules(
     List<RouteAppRules> routes,
     String proxyTarget,
-    String suffix,
-  ) => [
+    String suffix, {
+    bool macos = false,
+  }) => [
     for (final route in routes)
       if (route.allTraffic)
-        '${_appRouteCondition(route)},${_appRouteTarget(route, proxyTarget)}'
+        '${_appRouteCondition(route, macos: macos)},${_appRouteTarget(route, proxyTarget)}'
       else if (_appRouteBody(
         route,
         _appRouteTarget(route, proxyTarget),
         suffix,
       ).isNotEmpty)
-        'SUB-RULE,(${_appRouteCondition(route)}),${route.tag}',
+        'SUB-RULE,(${_appRouteCondition(route, macos: macos)}),${route.tag}',
   ];
 
   // все маршруты сразу: от них зависит стратегия резолва, она обязана совпасть с buildUserRules
@@ -2489,6 +2762,7 @@ class MihomoConfigGen {
     required String proxyTarget,
     List<RouteServerOutbound> routeServers = const [],
     bool blockQuic = false,
+    bool macos = false,
   }) {
     final strategy = _ipRuleStrategy(settings, routeServers, routes);
     final suffix = _ipSuffix(strategy);
@@ -2539,11 +2813,14 @@ class MihomoConfigGen {
     List<RouteAppRules> routes,
   ) => {
     for (final route in routes)
-      if (!route.allTraffic && route.listDomains.isNotEmpty)
+      if (!route.allTraffic && route.listDomains.any(_isCleanDomainToken))
         _appRouteListSet(route): {
           'type': 'inline',
           'behavior': 'domain',
-          'payload': [for (final d in route.listDomains) '+.$d'],
+          'payload': [
+            for (final d in route.listDomains)
+              if (_isCleanDomainToken(d)) '+.${d.trim()}',
+          ],
         },
   };
 
@@ -2578,6 +2855,7 @@ class MihomoConfigGen {
     List<RouteServerOutbound> routeServers = const [],
     List<RouteAppRules> appRoutes = const [],
     bool blockQuic = false,
+    bool macos = false,
   }) {
     final rules = <String>[];
     final strategy = _ipRuleStrategy(settings, routeServers, appRoutes);
@@ -2605,7 +2883,7 @@ class MihomoConfigGen {
         if (r.forAllApps && r.ownOrder) r,
     ];
     List<String> appRules(List<RouteAppRules> routes) =>
-        _appRouteRules(routes, proxyTarget, inPlace);
+        _appRouteRules(routes, proxyTarget, inPlace, macos: macos);
 
     void addGroup(
       String raw,
@@ -2614,9 +2892,13 @@ class MihomoConfigGen {
       List<String> listed,
     ) {
       for (final d in splitDomainsAndIps(_parseRuleList(raw)).domains) {
-        rules.add('${_domainRule(d)},$target');
+        if (_domainRuleOrNull(d) case final String dr) {
+          rules.add('$dr,$target');
+        }
       }
-      if (listed.isNotEmpty) rules.add('RULE-SET,$listSet,$target');
+      if (listed.any(_isCleanDomainToken)) {
+        rules.add('RULE-SET,$listSet,$target');
+      }
       rules.addAll(_ipRules(raw, target, inPlace));
     }
 
@@ -2699,7 +2981,7 @@ class MihomoConfigGen {
           final target = _appRouteTarget(route, proxyTarget);
           if (_ipRules(route.entries, target, '').isEmpty) continue;
           rules.add(
-            'SUB-RULE,(${_appRouteCondition(route)}),${_appRouteIpSet(route)}',
+            'SUB-RULE,(${_appRouteCondition(route, macos: macos)}),${_appRouteIpSet(route)}',
           );
         }
       }
@@ -2783,28 +3065,40 @@ class MihomoConfigGen {
       routingMode == AppRoutingMode.onlySelected &&
           managedProcessNames.every((name) => name.trim().isEmpty)
       ? 'DIRECT'
-      : _finalTarget(settings.finalOutbound, clash.primaryTarget);
+      : clash.finalTarget(settings.finalOutbound);
 
   // голое слово задаёт зону: DOMAIN-KEYWORD ловил буквы где угодно, и su уводил напрямую AI Studio
-  static String _domainRule(String raw) {
+  static String? _domainRuleOrNull(String raw) {
     final v = raw.trim();
+    if (v.isEmpty) return null;
     final lower = v.toLowerCase();
     if (lower.startsWith('geosite:')) {
-      return 'GEOSITE,${v.substring('geosite:'.length)}';
+      final body = v.substring('geosite:'.length).trim();
+      return body.isEmpty ? null : 'GEOSITE,$body';
     }
     if (lower.startsWith('full:')) {
-      return 'DOMAIN,${v.substring('full:'.length)}';
+      final body = v.substring('full:'.length).trim();
+      return body.isEmpty ? null : 'DOMAIN,$body';
     }
     if (lower.startsWith('domain:')) {
-      return 'DOMAIN-SUFFIX,${v.substring('domain:'.length)}';
+      final body = v.substring('domain:'.length).trim();
+      return body.isEmpty ? null : 'DOMAIN-SUFFIX,$body';
     }
     if (lower.startsWith('regexp:')) {
-      return 'DOMAIN-REGEX,${v.substring('regexp:'.length)}';
+      final body = v.substring('regexp:'.length).trim();
+      return body.isEmpty ? null : 'DOMAIN-REGEX,$body';
     }
+    if (v.contains('[') || v.contains(']') || v.contains('/')) return null;
+    var body = v;
     // звёздочку DOMAIN-SUFFIX сравнивает буквально (rules/common/domain_suffix.go)
-    if (v.startsWith('*.')) return 'DOMAIN-SUFFIX,${v.substring(2)}';
-    if (v.startsWith('.')) return 'DOMAIN-SUFFIX,${v.substring(1)}';
-    return 'DOMAIN-SUFFIX,$v';
+    while (body.startsWith('*.') || body.startsWith('.')) {
+      body = body.startsWith('*.') ? body.substring(2) : body.substring(1);
+    }
+    if (body.isEmpty ||
+        body.replaceAll('*', '').replaceAll('.', '').isEmpty) {
+      return null;
+    }
+    return 'DOMAIN-SUFFIX,$body';
   }
 
   // IP-CIDR mihomo принимает только с префиксом

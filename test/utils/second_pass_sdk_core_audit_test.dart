@@ -148,7 +148,7 @@ void main() {
         backendsForLink(
           'trojan://secret@cdn.example.com:80?type=ws&security=none&path=%2Fws#TrPlain',
         ),
-        {VpnBackend.mihomo},
+        {VpnBackend.xray, VpnBackend.mihomo},
       );
       // Private host and PQ/VLESS-encrypted links still work on Xray:
       expect(

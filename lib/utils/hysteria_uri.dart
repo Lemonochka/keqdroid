@@ -49,28 +49,22 @@ class HysteriaLinkParams {
     ].any((key) => (params[key] ?? '').trim().isNotEmpty);
   }
 
+  // без декодирования + в пробел: в паролях и пинах нередко сырой base64
   static Map<String, String> _safeQueryParams(Uri uri) {
     if (uri.query.isEmpty) return const {};
-    try {
-      return uri.queryParameters;
-    } on Object {
-      final out = <String, String>{};
-      for (final pair in uri.query.split('&')) {
-        if (pair.isEmpty) continue;
-        final eq = pair.indexOf('=');
-        try {
-          if (eq < 0) {
-            out[Uri.decodeQueryComponent(pair)] = '';
-          } else {
-            out[Uri.decodeQueryComponent(pair.substring(0, eq))] =
-                Uri.decodeQueryComponent(pair.substring(eq + 1));
-          }
-        } on Object {
-          continue;
-        }
+    final out = <String, String>{};
+    for (final pair in uri.query.split('&')) {
+      if (pair.isEmpty) continue;
+      final eq = pair.indexOf('=');
+      try {
+        final k = Uri.decodeComponent(eq < 0 ? pair : pair.substring(0, eq));
+        if (out.containsKey(k)) continue;
+        out[k] = eq < 0 ? '' : Uri.decodeComponent(pair.substring(eq + 1));
+      } on Object {
+        continue;
       }
-      return out;
     }
+    return out;
   }
 
   // без порта 443 (Hysteria 2 URI Scheme); явный :0 оставляем, как v2rayN, Uri его от пропуска не отличает
@@ -154,8 +148,9 @@ class HysteriaLinkParams {
         return '';
       }
 
+      final rawObfs = q('obfs');
       return HysteriaLinkParams(
-        obfsType: q('obfs'),
+        obfsType: rawObfs.toLowerCase() == 'none' ? '' : rawObfs,
         obfsPassword: q('obfs-password', ['obfs_password', 'obfspassword']),
         obfsMinPacketSize: int.tryParse(
           q('obfs-min-packet-size', [
@@ -181,7 +176,9 @@ class HysteriaLinkParams {
         mport: q('mport', ['ports']).isNotEmpty
             ? q('mport', ['ports'])
             : addressPorts,
-        hopInterval: q('hop-interval', ['hop_interval', 'hopinterval']),
+        hopInterval: normalizeHopInterval(
+          q('hop-interval', ['hop_interval', 'hopinterval']),
+        ),
       );
     } catch (_) {
       return const HysteriaLinkParams();
@@ -218,8 +215,36 @@ class HysteriaLinkParams {
     return null;
   }
 
-  static String? formatBandwidth(String raw) {
+  static final _hopIntervalRe = RegExp(
+    r'^\s*(\d+)\s*[sS]?\s*(?:-\s*(\d+)\s*[sS]?\s*)?$',
+  );
+
+  static String normalizeHopInterval(String raw) {
     final v = raw.trim();
+    if (v.isEmpty) return '';
+    final m = _hopIntervalRe.firstMatch(v);
+    if (m == null) return v;
+    final lo = m.group(1)!;
+    final hi = m.group(2);
+    return hi != null ? '$lo-$hi' : lo;
+  }
+
+  static final _bandwidthPrefix = RegExp(
+    r'^(\d+\s*)([kmgt])([Bb]ps)$',
+    caseSensitive: false,
+  );
+
+  static String normalizeBandwidthUnits(String raw) {
+    final v = raw.trim();
+    final m = _bandwidthPrefix.firstMatch(v);
+    if (m != null) {
+      return '${m.group(1)}${m.group(2)!.toUpperCase()}${m.group(3)}';
+    }
+    return v;
+  }
+
+  static String? formatBandwidth(String raw) {
+    final v = normalizeBandwidthUnits(raw);
     if (v.isEmpty) return null;
     if (RegExp(r'[a-zA-Z]').hasMatch(v)) return v;
     return '${v}mbps';

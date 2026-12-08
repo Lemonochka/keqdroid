@@ -125,8 +125,18 @@ class ClashTemplate {
     'REJECT',
     'REJECT-DROP',
     'PASS',
+    'PASS-RULE',
     'COMPATIBLE',
   };
+
+  static bool _isBuiltin(String name, Iterable<String> groupNames) {
+    final trimmed = name.trim();
+    if (_builtins.contains(trimmed.toUpperCase())) return true;
+    if (trimmed == 'GLOBAL') {
+      return !groupNames.any((g) => g.trim() == 'GLOBAL');
+    }
+    return false;
+  }
 
   static ClashTemplate? _of(CustomClashConfig config) {
     final nodes = [
@@ -168,7 +178,10 @@ class ClashTemplate {
       return null;
     }
 
+    final hopOnlyGroups = config.hopGroups;
+
     bool isValidMainGroup(String name, [Set<String>? seen]) {
+      if (hopOnlyGroups.contains(name)) return false;
       final g = byName[name];
       if (g == null) return false;
       final visited = seen ?? <String>{};
@@ -176,7 +189,7 @@ class ClashTemplate {
       bool isNonProxyMember(String m) {
         final trimmed = m.trim();
         if (trimmed.isEmpty) return true;
-        if (_builtins.contains(trimmed.toUpperCase())) return true;
+        if (_isBuiltin(trimmed, byName.keys)) return true;
         final t = (typeByName[m] ?? typeByName[trimmed] ?? '').toLowerCase();
         if (const {
           'direct',
@@ -223,9 +236,11 @@ class ClashTemplate {
         isValidMainGroup(matched)) {
       main = matched;
     } else {
-      main =
+      final candidate =
           byName.keys.where((k) => isValidMainGroup(k)).firstOrNull ??
-          byName.keys.first;
+          byName.keys.where((k) => !hopOnlyGroups.contains(k)).firstOrNull;
+      if (candidate == null) return null;
+      main = candidate;
     }
 
     final groups = <ClashTemplateGroup>[];
@@ -524,19 +539,84 @@ class ClashTemplate {
       for (final g in (out['proxy-groups'] as List))
         if (g is Map) g.cast<String, dynamic>(),
     ];
+    final proxiesByName = <String, Map<String, dynamic>>{
+      for (final p in proxies)
+        if (p is Map && (p['name']?.toString() ?? '').isNotEmpty)
+          p['name'].toString(): p.cast<String, dynamic>(),
+    };
+    final groupsByName = <String, Map<String, dynamic>>{
+      for (final g in groups)
+        if ((g['name']?.toString() ?? '').isNotEmpty) g['name'].toString(): g,
+    };
     final known = {
       ..._builtins,
-      for (final p in proxies)
-        if (p is Map) p['name']?.toString() ?? '',
-      for (final g in groups) g['name']?.toString() ?? '',
+      ...proxiesByName.keys,
+      ...groupsByName.keys,
     };
+
+    bool createsCycle(String targetGroup, String candidate) {
+      if (targetGroup.isEmpty || candidate.isEmpty) return false;
+      if (targetGroup == candidate) return true;
+      final reachableMembers = <String>{};
+      final memberQueue = <String>[candidate];
+      while (memberQueue.isNotEmpty) {
+        final cur = memberQueue.removeLast();
+        if (cur == targetGroup) return true;
+        if (!reachableMembers.add(cur)) continue;
+        final g = groupsByName[cur];
+        if (g != null) {
+          if (g['proxies'] is List) {
+            for (final m in g['proxies'] as List) {
+              memberQueue.add(m.toString());
+            }
+          }
+          for (final k in const ['default-selected', 'empty-fallback']) {
+            final v = g[k]?.toString() ?? '';
+            if (v.isNotEmpty) memberQueue.add(v);
+          }
+        }
+      }
+      final dialVisited = <String>{};
+      final dialQueue = <String>[
+        for (final name in reachableMembers)
+          if (proxiesByName[name]?['dialer-proxy']?.toString()
+              case final String dp when dp.isNotEmpty)
+            dp,
+      ];
+      while (dialQueue.isNotEmpty) {
+        final cur = dialQueue.removeLast();
+        if (cur == targetGroup) return true;
+        if (!dialVisited.add(cur)) continue;
+        final p = proxiesByName[cur];
+        if (p != null) {
+          final dp = p['dialer-proxy']?.toString() ?? '';
+          if (dp.isNotEmpty) dialQueue.add(dp);
+        }
+        final g = groupsByName[cur];
+        if (g != null) {
+          if (g['proxies'] is List) {
+            for (final m in g['proxies'] as List) {
+              dialQueue.add(m.toString());
+            }
+          }
+          for (final k in const ['default-selected', 'empty-fallback']) {
+            final v = g[k]?.toString() ?? '';
+            if (v.isNotEmpty) dialQueue.add(v);
+          }
+        }
+      }
+      return false;
+    }
+
     // в proxies узел из proxy-providers роняет parser.go, а default-selected mihomo ищет уже вместе с провайдерами
     void prefer(Map<String, dynamic> g, String member) {
+      final gName = g['name']?.toString() ?? '';
+      if (createsCycle(gName, member)) return;
+      final fromProviders =
+          _isSet(g['use']) ||
+          _isSet(g['include-all']) ||
+          _isSet(g['include-all-providers']);
       if (!known.contains(member)) {
-        final fromProviders =
-            _isSet(g['use']) ||
-            _isSet(g['include-all']) ||
-            _isSet(g['include-all-providers']);
         if (fromProviders && member.isNotEmpty) {
           g['default-selected'] = member;
         }
@@ -548,12 +628,19 @@ class ClashTemplate {
           if (m.toString() != member) m,
       ];
       g['proxies'] = [member, ...rest];
-      g.remove('default-selected');
+      if ((fromProviders || _isSet(g['filter'])) &&
+          g['type']?.toString() == 'select') {
+        g['default-selected'] = member;
+      } else {
+        g.remove('default-selected');
+      }
     }
 
     final main = groups.firstWhere((g) => g['name']?.toString() == mainGroup);
     // всё остальное идёт через сервер, который выбрали, даже если у автора тут автовыбор
     main['type'] = 'select';
+    main.remove('exclude-filter');
+    main.remove('exclude-type');
     prefer(main, mainChoice(choices) ?? node);
     for (final MapEntry(key: name, value: member) in choices.entries) {
       if (name == mainGroup) continue;
@@ -577,13 +664,74 @@ class ClashTemplate {
             ).address.isNotEmpty)
           p['name']?.toString() ?? '',
     }..remove('');
-    final groupNames = {
+    final groupNames = groupsByName.keys.toSet();
+    final allProxyNames = [
+      for (final p in proxies)
+        if (p is Map && (p['name']?.toString() ?? '').isNotEmpty)
+          p['name'].toString(),
+    ]..sort();
+    final sessionTypes = <String, String>{
+      'DIRECT': 'Direct',
+      'REJECT': 'Reject',
+      'REJECT-DROP': 'RejectDrop',
+      'PASS': 'Pass',
+      'PASS-RULE': 'PassRule',
+      'COMPATIBLE': 'Compatible',
+      for (final p in proxies)
+        if (p is Map && (p['name']?.toString() ?? '').isNotEmpty)
+          p['name'].toString(): p['type']?.toString() ?? '',
       for (final g in groups)
-        if ((g['name']?.toString() ?? '').isNotEmpty) g['name'].toString(),
+        if ((g['name']?.toString() ?? '').isNotEmpty)
+          g['name'].toString(): g['type']?.toString() ?? '',
     };
+
+    String? findGroupKey(String rawTarget) {
+      if (groupsByName.containsKey(rawTarget)) return rawTarget;
+      final trimmed = rawTarget.trim();
+      for (final k in groupNames) {
+        if (k.trim() == trimmed) return k;
+      }
+      return null;
+    }
+
+    bool reachesAnyProxy(String rawTarget, [Set<String>? seen]) {
+      final trimmed = rawTarget.trim();
+      if (trimmed.isEmpty || _isBuiltin(trimmed, groupNames)) return false;
+      if (nodeNames.contains(rawTarget) ||
+          nodeNames.contains(trimmed) ||
+          nodeNames.any((n) => n.trim() == trimmed)) {
+        return true;
+      }
+      final gKey = findGroupKey(rawTarget);
+      if (gKey == null) return false;
+      final visited = seen ?? <String>{};
+      if (!visited.add(gKey)) return false;
+      final g = groupsByName[gKey]!;
+      if (_isSet(g['use']) || _isSet(g['include-all-providers'])) return true;
+      final members = _members(g, allProxyNames, sessionTypes);
+      return members.any((m) => reachesAnyProxy(m, {...visited}));
+    }
+
     if (out['rules'] is List) {
+      final rawRules = out['rules'] as List;
+      final subRules = out['sub-rules'];
+      final hasNonMatchProxyRule = [
+        for (final r in rawRules)
+          if (!r.toString().trimLeft().toUpperCase().startsWith('MATCH'))
+            r.toString(),
+        if (subRules is Map)
+          for (final list in subRules.values)
+            if (list is List)
+              for (final r in list)
+                if (!r.toString().trimLeft().toUpperCase().startsWith('MATCH'))
+                  r.toString(),
+      ].any((ruleText) {
+        final t = _ruleTarget(ruleText, groupNames);
+        return t != null && reachesAnyProxy(t);
+      });
+
       out['rules'] = [
-        for (final rawRule in out['rules'] as List)
+        for (final rawRule in rawRules)
           () {
             final text = rawRule.toString();
             final comma = text.indexOf(',');
@@ -593,15 +741,25 @@ class ClashTemplate {
             }
             final target = text.substring(comma + 1).trim();
             final first = target.split(',').first.trim();
-            final pointsToGroup =
-                groupNames.contains(target) ||
-                groupNames.contains(first) ||
-                groupNames.any((g) => g.trim() == target || g.trim() == first);
+            final upperFirst = first.toUpperCase();
+            if (upperFirst == 'PASS' || upperFirst == 'PASS-RULE') {
+              return rawRule;
+            }
+            final matchedGroup = findGroupKey(target) ?? findGroupKey(first);
+            final pointsToGroup = matchedGroup != null;
             final pointsToNode =
                 nodeNames.contains(target) ||
                 nodeNames.contains(first) ||
                 nodeNames.any((n) => n.trim() == target || n.trim() == first);
-            if (!pointsToGroup && pointsToNode) {
+            final isBuiltinTarget = _isBuiltin(first, groupNames);
+            if ((!pointsToGroup && pointsToNode) ||
+                (!pointsToGroup && !isBuiltinTarget) ||
+                (isBuiltinTarget && !hasNonMatchProxyRule) ||
+                (pointsToGroup &&
+                    matchedGroup != mainGroup &&
+                    (!reachesAnyProxy(matchedGroup) ||
+                        (!hasNonMatchProxyRule &&
+                            !choices.containsKey(matchedGroup))))) {
               return 'MATCH,$mainGroup';
             }
             return rawRule;

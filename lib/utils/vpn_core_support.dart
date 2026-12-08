@@ -141,10 +141,20 @@ Set<VpnBackend> backendsForLink(String link) {
 Set<VpnBackend> _vmessBackends(String link) {
   final decoded = ProxyLink.tryDecodeVmessJson(link);
   if (decoded != null) {
+    final scy = decoded['scy']?.toString().trim() ?? '';
     final cipher =
-        (decoded['scy'] ?? decoded['security'])?.toString().trim().toLowerCase() ??
-        '';
-    if (cipher == 'none' || cipher == 'zero') {
+        (scy.isNotEmpty ? scy : (decoded['security']?.toString() ?? ''))
+            .trim()
+            .toLowerCase();
+    final aid =
+        int.tryParse(
+          (decoded['aid'] ?? decoded['alterId'] ?? '0').toString().trim(),
+        ) ??
+        0;
+    if (cipher == 'none' ||
+        cipher == 'zero' ||
+        cipher == 'aes-128-cfb' ||
+        aid > 0) {
       return const {VpnBackend.mihomo};
     }
     if ((decoded['fm']?.toString() ?? '').trim().isNotEmpty) {
@@ -186,7 +196,13 @@ Set<VpnBackend> _vmessBackends(String link) {
     String param(String key) =>
         (aead.uri.queryParameters[key] ?? '').trim().toLowerCase();
     final enc = param('encryption');
-    if (enc == 'none' || enc == 'zero') return const {VpnBackend.mihomo};
+    final aid = int.tryParse(param('aid')) ?? 0;
+    if (enc == 'none' ||
+        enc == 'zero' ||
+        enc == 'aes-128-cfb' ||
+        aid > 0) {
+      return const {VpnBackend.mihomo};
+    }
     if (param('fm').isNotEmpty) return const {VpnBackend.xray};
     if (param('type') == 'grpc' && _hasXrayOnlyGrpcOptions(aead.uri)) {
       return const {VpnBackend.xray};
@@ -334,25 +350,19 @@ const _xrayPrivateDomainSuffixes = [
 
 final _dotlessDomainRe = RegExp(r'^[a-z]([a-z0-9-]{0,61}[a-z0-9])?$');
 
-// xray 26.11+ запрещает vless и trojan без TLS/шифрования на публичных адресах (infra/conf/xray.go:250)
+// xray 26.11+ запрещает открытый vless без TLS/шифрования на публичных адресах (infra/conf/xray.go:250);
+// trojan-ссылки оба генератора всегда оборачивают в TLS или REALITY
 bool _xrayProhibitsPlaintextOutbound(
   String scheme,
   Uri uri,
   String Function(String) param,
 ) {
-  if (scheme == 'vless') {
-    final security = param('security');
-    if (security.isNotEmpty && security != 'none') return false;
-    final encryption = param('encryption');
-    if (encryption.isNotEmpty && encryption != 'none') return false;
-    return _xrayRequiresTransportSecurity(uri.host);
-  }
-  if (scheme == 'trojan') {
-    // у trojan пустой security означает tls; без шифрования идёт только явный security=none
-    if (param('security') != 'none') return false;
-    return _xrayRequiresTransportSecurity(uri.host);
-  }
-  return false;
+  if (scheme != 'vless') return false;
+  final security = param('security');
+  if (security.isNotEmpty && security != 'none') return false;
+  final encryption = param('encryption');
+  if (encryption.isNotEmpty && encryption != 'none') return false;
+  return _xrayRequiresTransportSecurity(uri.host);
 }
 
 bool _xrayRequiresTransportSecurity(String rawHost) {
