@@ -1,3 +1,5 @@
+import 'dart:io';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -72,11 +74,10 @@ Future<void> _openCoreSettings(
     await tester.tap(finder);
     await _frames(tester);
   }
-  // раздел TUN есть только на Windows и Linux, тесты идут там же
+  // крутим экран до раздела TUN: в разделах Xray есть и горизонтальные полосы
   await tester.scrollUntilVisible(
-    find.text('Strict route'),
+    find.text('Auto route'),
     400,
-    // у Xray в разделах есть горизонтальные прокрутки, крутить нужно сам экран
     scrollable: find
         .byWidgetPredicate(
           (w) => w is Scrollable && w.axisDirection == AxisDirection.down,
@@ -95,8 +96,13 @@ void main() {
     expect(find.text('Network stack'), findsNothing);
     expect(find.text('gVisor'), findsNothing);
     final strictTile = find.widgetWithText(SwitchListTile, 'Strict route');
-    expect(strictTile, findsOneWidget);
-    expect(tester.widget<SwitchListTile>(strictTile).value, isTrue);
+    if (Platform.isMacOS) {
+      expect(strictTile, findsNothing);
+    } else {
+      expect(strictTile, findsOneWidget);
+      expect(tester.widget<SwitchListTile>(strictTile).value, isTrue);
+    }
+    expect(find.widgetWithText(SwitchListTile, 'Auto route'), findsOneWidget);
     expect(find.text('Linux: on, Windows: off'), findsNothing);
   });
 
@@ -108,29 +114,32 @@ void main() {
     }
   });
 
-  testWidgets('Strict route выключается и включается тумблером с сохранением', (
-    tester,
-  ) async {
-    final storage = await buildStorageService();
-    await _openCoreSettings(
-      tester,
-      VpnBackend.xray,
-      realSettings: true,
-      storageOverride: storage,
-    );
+  testWidgets(
+    'Strict route выключается и включается тумблером с сохранением',
+    (tester) async {
+      final storage = await buildStorageService();
+      await _openCoreSettings(
+        tester,
+        VpnBackend.xray,
+        realSettings: true,
+        storageOverride: storage,
+      );
 
-    final strictTile = find.widgetWithText(SwitchListTile, 'Strict route');
-    expect(tester.widget<SwitchListTile>(strictTile).value, isTrue);
+      final strictTile = find.widgetWithText(SwitchListTile, 'Strict route');
+      expect(tester.widget<SwitchListTile>(strictTile).value, isTrue);
 
-    await tester.ensureVisible(strictTile);
-    await tester.tap(strictTile);
-    await _frames(tester);
-    expect(tester.widget<SwitchListTile>(strictTile).value, isFalse);
-    expect((await storage.getSettings()).tun.strictRoute, isFalse);
+      await tester.ensureVisible(strictTile);
+      await tester.tap(strictTile);
+      await _frames(tester);
+      expect(tester.widget<SwitchListTile>(strictTile).value, isFalse);
+      expect((await storage.getSettings()).tun.strictRoute, isFalse);
 
-    await tester.tap(strictTile);
-    await _frames(tester);
-    expect(tester.widget<SwitchListTile>(strictTile).value, isTrue);
-    expect((await storage.getSettings()).tun.strictRoute, isTrue);
-  });
+      await tester.tap(strictTile);
+      await _frames(tester);
+      expect(tester.widget<SwitchListTile>(strictTile).value, isTrue);
+      expect((await storage.getSettings()).tun.strictRoute, isTrue);
+    },
+    // на macOS у обоих ядер нет strict-route
+    skip: Platform.isMacOS,
+  );
 }
