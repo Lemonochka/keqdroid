@@ -1,14 +1,18 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 
+import 'package:flutter/foundation.dart' show visibleForTesting;
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 
 import '../core/app_logger.dart';
 import '../core/exceptions.dart';
+import '../models/xray_core_settings.dart';
 import '../platform/vpn_native_bridge.dart';
 import '../services/macos_tun_service.dart';
 import '../services/xray_route_decisions.dart';
+import '../utils/clean_core_environment.dart';
 import '../utils/desktop_tun.dart';
 import '../utils/macos_app_bundle.dart';
 import '../utils/mihomo_api_session.dart';
@@ -51,6 +55,7 @@ class MacosTunnelBackend
   bool _viaService = false;
   bool _systemProxyApplied = false;
   Future<void>? _coreOutputDone;
+  List<String> _lastPhysicalDns = const [];
 
   @override
   ConnectionMode? get activeMode => _activeMode;
@@ -182,12 +187,23 @@ class MacosTunnelBackend
       throw VpnStartException('xray not found. ${MacosCorePaths.binariesHint}');
     }
 
+    final geoDir = await MacosCorePaths.geoAssetDir();
+    assertGeoAssetsPresent(
+      config: request.xrayConfig,
+      backend: VpnBackend.xray,
+      geoDir: geoDir,
+    );
+
     await ensureLocalPortsFree(request);
+
+    final rawXrayConfig = isTun
+        ? injectXrayPhysicalDns(request.xrayConfig, await _detectPhysicalDns())
+        : request.xrayConfig;
 
     final metricsPort = await freeLoopbackPort();
     final useService = _viaService && isTun;
     final prepared = await prepareXrayDesktopSessionAsync(
-      request.xrayConfig,
+      rawXrayConfig,
       metricsPort: metricsPort,
       processLog: !isTun && request.processLog,
       tunName: isTun ? tunInterfaceName : null,
@@ -203,7 +219,6 @@ class MacosTunnelBackend
     _xrayMetricsPort = metricsPort;
     xrayStarted = false;
 
-    final geoDir = await MacosCorePaths.geoAssetDir();
     if (useService) {
       _xrayProcess = await MacosTunService.startCore(
         kind: 'xray',
@@ -215,7 +230,11 @@ class MacosTunnelBackend
         bin,
         ['run', '-c', configFile.path],
         workingDirectory: _sessionDir!.path,
-        environment: {'XRAY_LOCATION_ASSET': ?geoDir, kXrayStopOnStdinEof: '1'},
+        environment: buildCleanCoreEnvironment(
+          tempOrHomeDir: _sessionDir!.path,
+          extra: {'XRAY_LOCATION_ASSET': ?geoDir, kXrayStopOnStdinEof: '1'},
+        ),
+        includeParentEnvironment: false,
         mode: ProcessStartMode.normal,
       );
     }
@@ -272,10 +291,25 @@ class MacosTunnelBackend
       throw const VpnStartException('mihomoConfig is required for mihomo');
     }
 
+    final geoDir = await MacosCorePaths.geoAssetDir();
+    final homeDir = (_viaService && isTun)
+        ? null
+        : await MacosCorePaths.mihomoHomeDir();
+    assertGeoAssetsPresent(
+      config: config,
+      backend: VpnBackend.mihomo,
+      geoDir: geoDir,
+      fallbackGeoDir: homeDir,
+    );
+
     await ensureLocalPortsFree(request);
 
+    final rawMihomoConfig = isTun
+        ? injectMihomoPhysicalDns(config, await _detectPhysicalDns())
+        : config;
+
     final mihomoLog = await prepareMihomoDesktopSessionAsync(
-      config,
+      rawMihomoConfig,
       assertSafeForElevated: _viaService && isTun,
     );
     xrayLogThreshold = mihomoLog.threshold;
@@ -288,13 +322,17 @@ class MacosTunnelBackend
       _mihomoProcess = await MacosTunService.startCore(
         kind: 'mihomo',
         config: mihomoLog.config,
-        geoDir: await MacosCorePaths.geoAssetDir(),
+        geoDir: geoDir,
       );
     } else {
       _mihomoProcess = await Process.start(
         bin,
-        ['-d', await MacosCorePaths.mihomoHomeDir(), '-f', configFile.path],
+        ['-d', homeDir!, '-f', configFile.path],
         workingDirectory: _sessionDir!.path,
+        environment: buildCleanCoreEnvironment(
+          tempOrHomeDir: _sessionDir!.path,
+        ),
+        includeParentEnvironment: false,
         mode: ProcessStartMode.normal,
       );
     }
@@ -339,6 +377,831 @@ class MacosTunnelBackend
       }
       await _applySystemProxy(request);
     }
+  }
+
+  Future<List<String>> _detectPhysicalDns() async {
+    String? primaryInterface;
+    try {
+      final routeRes = await Process.run('/sbin/route', const [
+        '-n',
+        'get',
+        'default',
+      ]).timeout(const Duration(seconds: 2));
+      if (routeRes.exitCode == 0) {
+        primaryInterface = parseDefaultRouteInterface('${routeRes.stdout}');
+      }
+    } catch (e) {
+      AppLogger.instance.debug('macOS default route lookup failed: $e');
+    }
+
+    try {
+      final scutilRes = await Process.run('/usr/sbin/scutil', const [
+        '--dns',
+      ]).timeout(const Duration(seconds: 2));
+      if (scutilRes.exitCode == 0) {
+        final parsed = parseScutilDns(
+          '${scutilRes.stdout}',
+          primaryInterface: primaryInterface,
+        );
+        if (parsed.isNotEmpty) {
+          _lastPhysicalDns = parsed;
+          return parsed;
+        }
+      }
+    } catch (e) {
+      AppLogger.instance.debug('macOS scutil --dns lookup failed: $e');
+    }
+
+    if (primaryInterface != null) {
+      try {
+        final portsRes = await Process.run('/usr/sbin/networksetup', const [
+          '-listallhardwareports',
+        ]).timeout(const Duration(seconds: 2));
+        if (portsRes.exitCode == 0) {
+          final service = parseServiceForDevice(
+            '${portsRes.stdout}',
+            primaryInterface,
+          );
+          if (service != null) {
+            final dnsRes = await Process.run('/usr/sbin/networksetup', [
+              '-getdnsservers',
+              service,
+            ]).timeout(const Duration(seconds: 2));
+            if (dnsRes.exitCode == 0) {
+              final fromSetup = parseNetworksetupDns('${dnsRes.stdout}');
+              if (fromSetup.isNotEmpty) {
+                _lastPhysicalDns = fromSetup;
+                return fromSetup;
+              }
+            }
+          }
+        }
+      } catch (e) {
+        AppLogger.instance.debug('macOS networksetup DNS lookup failed: $e');
+      }
+    }
+
+    try {
+      final resolv = File('/etc/resolv.conf');
+      if (resolv.existsSync()) {
+        final fromResolv = parseResolvConfDns(resolv.readAsStringSync());
+        if (fromResolv.isNotEmpty) {
+          _lastPhysicalDns = fromResolv;
+          return fromResolv;
+        }
+      }
+    } catch (_) {}
+
+    return _lastPhysicalDns;
+  }
+
+  @visibleForTesting
+  static String? parseDefaultRouteInterface(
+    String routeOutput, {
+    String tunInterface = tunInterfaceName,
+  }) {
+    for (final raw in routeOutput.split('\n')) {
+      final line = raw.trim();
+      if (!line.startsWith('interface:')) continue;
+      final name = line.substring('interface:'.length).trim();
+      if (name.isEmpty ||
+          name == tunInterface ||
+          name.startsWith('lo') ||
+          name.startsWith('utun')) {
+        return null;
+      }
+      return name;
+    }
+    return null;
+  }
+
+  @visibleForTesting
+  static String? parseServiceForDevice(
+    String hardwarePortsOutput,
+    String device,
+  ) {
+    String? currentPort;
+    for (final raw in hardwarePortsOutput.split('\n')) {
+      final line = raw.trim();
+      if (line.startsWith('Hardware Port:')) {
+        currentPort = line.substring('Hardware Port:'.length).trim();
+      } else if (line.startsWith('Device:')) {
+        final dev = line.substring('Device:'.length).trim();
+        if (dev == device && currentPort != null && currentPort.isNotEmpty) {
+          return currentPort;
+        }
+      }
+    }
+    return null;
+  }
+
+  @visibleForTesting
+  static List<String> parseNetworksetupDns(String output) {
+    final text = output.trim();
+    if (text.isEmpty || text.startsWith("There aren't any")) return const [];
+    final out = <String>[];
+    for (final line in text.split('\n')) {
+      final usable = usablePhysicalDnsServer(line);
+      if (usable != null && !out.contains(usable)) out.add(usable);
+    }
+    return out;
+  }
+
+  @visibleForTesting
+  static List<String> parseResolvConfDns(String content) {
+    final out = <String>[];
+    for (final raw in content.split('\n')) {
+      final hash = raw.indexOf('#');
+      final line = (hash >= 0 ? raw.substring(0, hash) : raw).trim();
+      if (!line.startsWith('nameserver')) continue;
+      final parts = line.split(RegExp(r'\s+'));
+      if (parts.length < 2) continue;
+      final usable = usablePhysicalDnsServer(parts[1]);
+      if (usable != null && !out.contains(usable)) out.add(usable);
+    }
+    return out;
+  }
+
+  static final _ipLiteralChars = RegExp(r'^[0-9a-fA-F:.]+$');
+
+  @visibleForTesting
+  static String? usablePhysicalDnsServer(String? raw) {
+    if (raw == null) return null;
+    var trimmed = raw.trim();
+    if (trimmed.startsWith('[') && trimmed.endsWith(']')) {
+      trimmed = trimmed.substring(1, trimmed.length - 1);
+    }
+    if (trimmed.isEmpty ||
+        trimmed.contains('%') ||
+        !_ipLiteralChars.hasMatch(trimmed)) {
+      return null;
+    }
+    if (trimmed == '0.0.0.0' || trimmed == '::') return null;
+    final addr = InternetAddress.tryParse(trimmed);
+    if (addr == null) return null;
+    if (addr.isLoopback || addr.isLinkLocal || addr.isMulticast) return null;
+    final b = addr.rawAddress;
+    if (b.length == 4) {
+      final b0 = b[0];
+      final b1 = b[1];
+      final b2 = b[2];
+      final b3 = b[3];
+      if (b0 == 0 || b0 == 127 || b0 >= 224) return null;
+      if (b0 == 169 && b1 == 254) return null;
+      if (b0 == 172 && b1 == 19 && b2 == 0 && b3 <= 3) return null;
+      if (b0 == 198 && (b1 == 18 || b1 == 19)) return null;
+      return '$b0.$b1.$b2.$b3';
+    }
+    if (b.length == 16) {
+      if (b.every((byte) => byte == 0)) return null;
+      var v4Mapped = b[10] == 0xff && b[11] == 0xff;
+      for (var i = 0; i < 10 && v4Mapped; i++) {
+        if (b[i] != 0) v4Mapped = false;
+      }
+      if (v4Mapped) {
+        return usablePhysicalDnsServer('${b[12]}.${b[13]}.${b[14]}.${b[15]}');
+      }
+      if (b[0] == 0x20 &&
+          b[1] == 0x01 &&
+          b[2] == 0x00 &&
+          b[3] == 0x02 &&
+          b[4] == 0x00 &&
+          b[5] == 0x00) {
+        return null;
+      }
+      if (b[0] == 0xfc && b[1] == 0x00 && (b[2] & 0xc0) == 0) return null;
+      if (b[0] == 0xfd &&
+          b[1] == 0xfe &&
+          b[2] == 0xdc &&
+          b[3] == 0xba &&
+          b[4] == 0x98 &&
+          b[5] == 0x76) {
+        return null;
+      }
+      return '[${trimmed.toLowerCase()}]';
+    }
+    return null;
+  }
+
+  static final _scutilResolverHeader = RegExp(r'^resolver\s+#\d+\s*$');
+  static final _scutilNameserver = RegExp(r'^nameserver\[\d+\]\s*:\s*(\S+)');
+  static final _scutilIfIndex = RegExp(r'^if_index\s*:\s*\d+\s*\(([^)]+)\)');
+  static final _scutilDomain = RegExp(r'^domain\s*:\s*(\S+)');
+  static final _scutilOptions = RegExp(r'^options\s*:\s*(.+)$');
+
+  @visibleForTesting
+  static List<String> parseScutilDns(
+    String scutilOutput, {
+    String? primaryInterface,
+  }) {
+    final blocks = <({List<String> servers, String? iface, String? domain, bool mdns})>[];
+    var currentServers = <String>[];
+    String? currentIface;
+    String? currentDomain;
+    var currentMdns = false;
+    var inBlock = false;
+
+    void flush() {
+      if (!inBlock) return;
+      blocks.add((
+        servers: currentServers,
+        iface: currentIface,
+        domain: currentDomain,
+        mdns: currentMdns,
+      ));
+      currentServers = <String>[];
+      currentIface = null;
+      currentDomain = null;
+      currentMdns = false;
+    }
+
+    for (final rawLine in scutilOutput.split('\n')) {
+      final line = rawLine.trim();
+      if (line.isEmpty) continue;
+      if (_scutilResolverHeader.hasMatch(line)) {
+        flush();
+        inBlock = true;
+        continue;
+      }
+      if (!inBlock) continue;
+
+      final nsMatch = _scutilNameserver.firstMatch(line);
+      if (nsMatch != null) {
+        final usable = usablePhysicalDnsServer(nsMatch.group(1));
+        if (usable != null && !currentServers.contains(usable)) {
+          currentServers.add(usable);
+        }
+        continue;
+      }
+      final ifMatch = _scutilIfIndex.firstMatch(line);
+      if (ifMatch != null) {
+        currentIface = ifMatch.group(1)?.trim();
+        continue;
+      }
+      final domMatch = _scutilDomain.firstMatch(line);
+      if (domMatch != null) {
+        currentDomain = domMatch.group(1)?.trim();
+        continue;
+      }
+      final optMatch = _scutilOptions.firstMatch(line);
+      if (optMatch != null &&
+          optMatch.group(1)!.toLowerCase().contains('mdns')) {
+        currentMdns = true;
+      }
+    }
+    flush();
+
+    bool isVirtualIface(String? iface) {
+      if (iface == null || iface.isEmpty) return false;
+      return iface == tunInterfaceName ||
+          iface.startsWith('lo') ||
+          iface.startsWith('utun');
+    }
+
+    bool isGeneralPhysicalBlock(
+      ({List<String> servers, String? iface, String? domain, bool mdns}) b,
+    ) {
+      if (b.mdns || b.servers.isEmpty || isVirtualIface(b.iface)) return false;
+      final d = b.domain;
+      return d == null || d.isEmpty || d == '.';
+    }
+
+    final targetIface = primaryInterface?.trim();
+    if (targetIface != null && targetIface.isNotEmpty) {
+      final matched = <String>[];
+      for (final b in blocks) {
+        if (!isGeneralPhysicalBlock(b) || b.iface != targetIface) continue;
+        for (final ip in b.servers) {
+          if (!matched.contains(ip)) matched.add(ip);
+        }
+      }
+      if (matched.isNotEmpty) return matched;
+    }
+
+    final fallback = <String>[];
+    for (final b in blocks) {
+      if (!isGeneralPhysicalBlock(b)) continue;
+      for (final ip in b.servers) {
+        if (!fallback.contains(ip)) fallback.add(ip);
+      }
+    }
+    return fallback;
+  }
+
+  @visibleForTesting
+  static String injectXrayPhysicalDns(
+    String xrayConfig,
+    List<String> physicalDns,
+  ) {
+    final usable = <String>[];
+    for (final raw in physicalDns) {
+      final ip = usablePhysicalDnsServer(raw);
+      if (ip != null && !usable.contains(ip)) usable.add(ip);
+    }
+    if (usable.isEmpty) return xrayConfig;
+
+    final Object? decoded;
+    try {
+      decoded = jsonDecode(xrayConfig);
+    } on FormatException {
+      return xrayConfig;
+    }
+    if (decoded is! Map<String, dynamic>) return xrayConfig;
+    final dns = decoded['dns'];
+    if (dns is! Map) return xrayConfig;
+    final servers = dns['servers'];
+    if (servers is! List) return xrayConfig;
+
+    var changed = false;
+    var needsBootstrapRule = false;
+    final rewritten = <Object?>[];
+    for (final entry in servers) {
+      if (entry is String && entry.trim().toLowerCase() == 'localhost') {
+        for (final ip in usable) {
+          rewritten.add({
+            'address': ip,
+            'tag': XrayCoreSettings.bootstrapDnsTag,
+          });
+        }
+        changed = true;
+        needsBootstrapRule = true;
+      } else if (entry is Map &&
+          (entry['address'] as String?)?.trim().toLowerCase() == 'localhost') {
+        final rawTag = (entry['tag'] as String?)?.trim();
+        final tag = (rawTag != null && rawTag.isNotEmpty)
+            ? rawTag
+            : XrayCoreSettings.bootstrapDnsTag;
+        if (tag == XrayCoreSettings.bootstrapDnsTag) {
+          needsBootstrapRule = true;
+        }
+        for (final ip in usable) {
+          rewritten.add(<String, Object?>{
+            ...entry.cast<String, Object?>(),
+            'address': ip,
+            'tag': tag,
+          });
+        }
+        changed = true;
+      } else {
+        rewritten.add(entry);
+      }
+    }
+    if (!changed) return xrayConfig;
+
+    final updatedDns = <String, Object?>{
+      ...dns.cast<String, Object?>(),
+      'servers': rewritten,
+    };
+    decoded['dns'] = updatedDns;
+
+    if (needsBootstrapRule) {
+      _ensureXrayBootstrapDirectRule(decoded);
+    }
+    return jsonEncode(decoded);
+  }
+
+  static void _ensureXrayBootstrapDirectRule(Map<String, dynamic> root) {
+    final routing = root['routing'] is Map
+        ? Map<String, Object?>.from((root['routing'] as Map).cast())
+        : <String, Object?>{};
+    final rawRules = routing['rules'];
+    final rules = rawRules is List
+        ? List<Object?>.from(rawRules)
+        : <Object?>[];
+
+    final alreadyHas = rules.any((r) {
+      if (r is! Map) return false;
+      final inbound = r['inboundTag'];
+      return inbound is List &&
+          inbound.contains(XrayCoreSettings.bootstrapDnsTag);
+    });
+    if (alreadyHas) return;
+
+    var directTag = 'direct';
+    final outbounds = root['outbounds'];
+    if (outbounds is List) {
+      final hasExactDirect = outbounds.any(
+        (o) => o is Map && o['tag'] == 'direct',
+      );
+      if (!hasExactDirect) {
+        for (final o in outbounds) {
+          if (o is Map &&
+              o['protocol'] == 'freedom' &&
+              (o['tag'] as String?)?.trim().isNotEmpty == true) {
+            directTag = (o['tag'] as String).trim();
+            break;
+          }
+        }
+      }
+    }
+
+    rules.insert(0, <String, Object?>{
+      'type': 'field',
+      'ruleTag': 'dns-bootstrap',
+      'inboundTag': <String>[XrayCoreSettings.bootstrapDnsTag],
+      'outboundTag': directTag,
+    });
+    routing['rules'] = rules;
+    root['routing'] = routing;
+  }
+
+  @visibleForTesting
+  static String injectMihomoPhysicalDns(
+    String mihomoConfig,
+    List<String> physicalDns,
+  ) {
+    final trimmed = mihomoConfig.trimLeft();
+    if (!trimmed.startsWith('{')) return mihomoConfig;
+    final usable = <String>[];
+    for (final raw in physicalDns) {
+      final ip = usablePhysicalDnsServer(raw);
+      if (ip != null && !usable.contains(ip)) usable.add(ip);
+    }
+    if (usable.isEmpty) return mihomoConfig;
+
+    final Object? decoded;
+    try {
+      decoded = jsonDecode(mihomoConfig);
+    } on FormatException {
+      return mihomoConfig;
+    }
+    if (decoded is! Map<String, dynamic>) return mihomoConfig;
+    final rawDns = decoded['dns'];
+    if (rawDns is! Map) return mihomoConfig;
+    final dns = Map<String, Object?>.from(rawDns.cast());
+    var changed = false;
+
+    bool isSystemToken(String s) {
+      final v = s.trim().toLowerCase();
+      return v == 'system' || v == 'system://' || v == 'dhcp://system';
+    }
+
+    List<String>? rewriteList(Object? rawList, {required bool directSuffix}) {
+      if (rawList is! List) return null;
+      final out = <String>[];
+      var listChanged = false;
+      for (final item in rawList) {
+        if (item is! String || item.isEmpty) continue;
+        if (isSystemToken(item)) {
+          for (final ip in usable) {
+            final formatted = directSuffix ? '$ip#DIRECT' : ip;
+            if (!out.contains(formatted)) out.add(formatted);
+          }
+          listChanged = true;
+        } else if (!out.contains(item)) {
+          out.add(item);
+        }
+      }
+      if (!listChanged) return null;
+      changed = true;
+      return out;
+    }
+
+    for (final (key, directSuffix) in const [
+      ('nameserver', true),
+      ('fallback', true),
+      ('default-nameserver', false),
+      ('proxy-server-nameserver', false),
+      ('direct-nameserver', false),
+    ]) {
+      final next = rewriteList(dns[key], directSuffix: directSuffix);
+      if (next != null) dns[key] = next;
+    }
+
+    for (final (policyKey, directSuffix) in const [
+      ('nameserver-policy', true),
+      ('proxy-server-nameserver-policy', false),
+    ]) {
+      final rawPolicy = dns[policyKey];
+      if (rawPolicy is! Map) continue;
+      final policy = Map<String, Object?>.from(rawPolicy.cast());
+      var policyChanged = false;
+      for (final entry in rawPolicy.entries) {
+        final k = '${entry.key}';
+        final val = entry.value;
+        if (val is List) {
+          final next = rewriteList(val, directSuffix: directSuffix);
+          if (next != null) {
+            policy[k] = next;
+            policyChanged = true;
+          }
+        } else if (val is String && isSystemToken(val)) {
+          policy[k] = [
+            for (final ip in usable) directSuffix ? '$ip#DIRECT' : ip,
+          ];
+          changed = true;
+          policyChanged = true;
+        }
+      }
+      if (policyChanged) dns[policyKey] = policy;
+    }
+
+    if (!changed) return mihomoConfig;
+    decoded['dns'] = dns;
+    return jsonEncode(decoded);
+  }
+
+  @visibleForTesting
+  static ({bool needsGeoip, bool needsGeosite}) configGeoRequirements(
+    String config, {
+    required VpnBackend backend,
+  }) {
+    final trimmed = config.trimLeft();
+    if (!trimmed.startsWith('{')) {
+      final lower = config.toLowerCase();
+      return (
+        needsGeoip: lower.contains('geoip:') || lower.contains('geoip,'),
+        needsGeosite: lower.contains('geosite:') || lower.contains('geosite,'),
+      );
+    }
+    final Object? decoded;
+    try {
+      decoded = jsonDecode(config);
+    } on FormatException {
+      return (needsGeoip: false, needsGeosite: false);
+    }
+    if (decoded is! Map) return (needsGeoip: false, needsGeosite: false);
+
+    var needsGeoip = false;
+    var needsGeosite = false;
+
+    void scanToken(String raw) {
+      final lower = raw.trim().toLowerCase();
+      if (lower.startsWith('!')) {
+        scanToken(lower.substring(1));
+        return;
+      }
+      if (lower.startsWith('geoip:') || lower.startsWith('ext:geoip.dat:')) {
+        needsGeoip = true;
+      } else if (lower.startsWith('geosite:') ||
+          lower.startsWith('ext:geosite.dat:')) {
+        needsGeosite = true;
+      }
+    }
+
+    void walkXraySection(Object? node) {
+      if (node is String) {
+        scanToken(node);
+      } else if (node is List) {
+        for (final item in node) {
+          walkXraySection(item);
+        }
+      } else if (node is Map) {
+        for (final entry in node.entries) {
+          walkXraySection(entry.key);
+          walkXraySection(entry.value);
+        }
+      }
+    }
+
+    if (backend == VpnBackend.xray) {
+      walkXraySection(decoded['routing']);
+      walkXraySection(decoded['dns']);
+      return (needsGeoip: needsGeoip, needsGeosite: needsGeosite);
+    }
+
+    final rules = decoded['rules'];
+    if (rules is List) {
+      for (final item in rules) {
+        if (item is! String) continue;
+        final upper = item.trim().toUpperCase();
+        if (upper.startsWith('GEOIP,') || upper.contains('(GEOIP,')) {
+          needsGeoip = true;
+        }
+        if (upper.startsWith('GEOSITE,') || upper.contains('(GEOSITE,')) {
+          needsGeosite = true;
+        }
+      }
+    }
+    final dns = decoded['dns'];
+    if (dns is Map) {
+      for (final key in const [
+        'nameserver-policy',
+        'proxy-server-nameserver-policy',
+      ]) {
+        final policy = dns[key];
+        if (policy is Map) {
+          for (final k in policy.keys) {
+            if ('$k'.trim().toLowerCase().startsWith('geosite:')) {
+              needsGeosite = true;
+            }
+          }
+        }
+      }
+      final filter = dns['fallback-filter'];
+      if (filter is Map && filter['geoip'] == true) {
+        needsGeoip = true;
+      }
+    }
+    return (needsGeoip: needsGeoip, needsGeosite: needsGeosite);
+  }
+
+  @visibleForTesting
+  static void assertGeoAssetsPresent({
+    required String config,
+    required VpnBackend backend,
+    required String? geoDir,
+    String? fallbackGeoDir,
+    bool Function(String path)? fileExists,
+  }) {
+    final req = configGeoRequirements(config, backend: backend);
+    if (!req.needsGeoip && !req.needsGeosite) return;
+
+    final exists = fileExists ?? (path) => File(path).existsSync();
+    bool hasAsset(String fileName) {
+      if (geoDir != null && exists(p.join(geoDir, fileName))) return true;
+      if (fallbackGeoDir != null && exists(p.join(fallbackGeoDir, fileName))) {
+        return true;
+      }
+      return false;
+    }
+
+    final missing = <String>[
+      if (req.needsGeoip && !hasAsset('geoip.dat')) 'geoip.dat',
+      if (req.needsGeosite && !hasAsset('geosite.dat')) 'geosite.dat',
+    ];
+    if (missing.isEmpty) return;
+
+    throw VpnStartException(
+      'Missing ${missing.join(' and ')} required by active GeoIP/GeoSite '
+      'routing rules. Build macOS geo assets with '
+      '`bash tool/build_macos_cores.sh`, reinstall the packaged app, or turn '
+      'off GeoIP/GeoSite presets in Routing.',
+    );
+  }
+
+  @visibleForTesting
+  static ({bool bypassLan, List<String> proxiedEntries})
+  extractSystemProxyBypassConfig(TunnelSessionRequest request) {
+    if (request.vpnBackend == VpnBackend.mihomo &&
+        request.mihomoConfig != null &&
+        request.mihomoConfig!.trimLeft().startsWith('{')) {
+      return _extractMihomoBypassConfig(request.mihomoConfig!);
+    }
+    return _extractXrayBypassConfig(request.xrayConfig);
+  }
+
+  static const _lanIndicatorTokens = {
+    'geoip:private',
+    '10.0.0.0/8',
+    '172.16.0.0/12',
+    '192.168.0.0/16',
+  };
+
+  static ({bool bypassLan, List<String> proxiedEntries})
+  _extractXrayBypassConfig(String xrayConfig) {
+    final Object? decoded;
+    try {
+      decoded = jsonDecode(xrayConfig);
+    } on FormatException {
+      return (bypassLan: true, proxiedEntries: const []);
+    }
+    if (decoded is! Map) return (bypassLan: true, proxiedEntries: const []);
+
+    final directTags = <String>{'direct'};
+    final blockTags = <String>{'block'};
+    final outbounds = decoded['outbounds'];
+    if (outbounds is List) {
+      for (final item in outbounds) {
+        if (item is! Map) continue;
+        final tag = (item['tag'] as String?)?.trim();
+        final proto = (item['protocol'] as String?)?.trim().toLowerCase();
+        if (tag == null || tag.isEmpty) continue;
+        if (proto == 'freedom') {
+          directTags.add(tag);
+        } else if (proto == 'blackhole') {
+          blockTags.add(tag);
+        }
+      }
+    }
+
+    final routing = decoded['routing'];
+    final rules = routing is Map ? routing['rules'] : null;
+    if (rules is! List || rules.isEmpty) {
+      return (bypassLan: true, proxiedEntries: const []);
+    }
+
+    var hasLanDirect = false;
+    var hasFinalProxy = false;
+    final proxied = <String>[];
+
+    for (final rawRule in rules) {
+      if (rawRule is! Map) continue;
+      final outTag = (rawRule['outboundTag'] as String?)?.trim() ?? '';
+      final balancerTag = (rawRule['balancerTag'] as String?)?.trim() ?? '';
+      final isDirect = directTags.contains(outTag);
+      final isBlock = blockTags.contains(outTag);
+      final isProxy =
+          !isDirect && !isBlock && (outTag.isNotEmpty || balancerTag.isNotEmpty);
+
+      final ips = [
+        if (rawRule['ip'] is List)
+          for (final ip in rawRule['ip'] as List)
+            if (ip is String && ip.trim().isNotEmpty) ip.trim(),
+      ];
+      final domains = [
+        if (rawRule['domain'] is List)
+          for (final dom in rawRule['domain'] as List)
+            if (dom is String && dom.trim().isNotEmpty) dom.trim(),
+      ];
+
+      final isCatchAll =
+          (ips.isEmpty && domains.isEmpty) ||
+          ips.any((ip) => ip == '0.0.0.0/0' || ip == '::/0');
+
+      if (isDirect) {
+        if (isCatchAll ||
+            ips.any((ip) => _lanIndicatorTokens.contains(ip.toLowerCase()))) {
+          hasLanDirect = true;
+        }
+      } else if (isProxy) {
+        if (isCatchAll && domains.isEmpty) {
+          hasFinalProxy = true;
+        }
+        for (final ip in ips) {
+          if (ip != '0.0.0.0/0' && ip != '::/0' && !proxied.contains(ip)) {
+            proxied.add(ip);
+          }
+        }
+        for (final dom in domains) {
+          if (!proxied.contains(dom)) proxied.add(dom);
+        }
+      }
+    }
+
+    final bypassLan = hasLanDirect || !hasFinalProxy;
+    return (bypassLan: bypassLan, proxiedEntries: proxied);
+  }
+
+  static ({bool bypassLan, List<String> proxiedEntries})
+  _extractMihomoBypassConfig(String mihomoConfig) {
+    final Object? decoded;
+    try {
+      decoded = jsonDecode(mihomoConfig);
+    } on FormatException {
+      return (bypassLan: true, proxiedEntries: const []);
+    }
+    if (decoded is! Map) return (bypassLan: true, proxiedEntries: const []);
+    final rules = decoded['rules'];
+    if (rules is! List || rules.isEmpty) {
+      return (bypassLan: true, proxiedEntries: const []);
+    }
+
+    var hasLanDirect = false;
+    var hasFinalProxy = false;
+    final proxied = <String>[];
+
+    for (final item in rules) {
+      if (item is! String) continue;
+      final parts = item.split(',');
+      if (parts.length < 2) continue;
+      final type = parts[0].trim().toUpperCase();
+      if (type == 'MATCH') {
+        final target = parts[1].trim().toUpperCase();
+        if (target == 'DIRECT') {
+          hasLanDirect = true;
+        } else if (target != 'REJECT' && target != 'REJECT-DROP') {
+          hasFinalProxy = true;
+        }
+        continue;
+      }
+      if (parts.length < 3) continue;
+      final payload = parts[1].trim();
+      final target = parts[2].trim().toUpperCase();
+      final isDirect = target == 'DIRECT';
+      final isReject =
+          target == 'REJECT' || target == 'REJECT-DROP' || target == 'PASS';
+
+      if (isDirect) {
+        if ((type == 'GEOIP' && payload.toLowerCase() == 'private') ||
+            (type == 'IP-CIDR' &&
+                _lanIndicatorTokens.contains(payload.toLowerCase()))) {
+          hasLanDirect = true;
+        }
+      } else if (!isReject) {
+        switch (type) {
+          case 'IP-CIDR':
+            if (payload != '0.0.0.0/0' && !proxied.contains(payload)) {
+              proxied.add(payload);
+            }
+          case 'DOMAIN':
+            final token = 'full:$payload';
+            if (!proxied.contains(token)) proxied.add(token);
+          case 'DOMAIN-SUFFIX':
+            final token = 'domain:$payload';
+            if (!proxied.contains(token)) proxied.add(token);
+          case 'DOMAIN-KEYWORD':
+            final token = 'keyword:$payload';
+            if (!proxied.contains(token)) proxied.add(token);
+          case 'GEOSITE':
+            final token = 'geosite:$payload';
+            if (!proxied.contains(token)) proxied.add(token);
+        }
+      }
+    }
+
+    final bypassLan = hasLanDirect || !hasFinalProxy;
+    return (bypassLan: bypassLan, proxiedEntries: proxied);
   }
 
   Future<void> _pipeProcessOutput(Process process) => coreOutputDone([
@@ -445,9 +1308,12 @@ class MacosTunnelBackend
 
   Future<void> _applySystemProxy(TunnelSessionRequest request) async {
     _systemProxyApplied = true;
+    final bypassCfg = extractSystemProxyBypassConfig(request);
     final ok = await (await MacosSystemProxy.system()).enable(
       httpPort: request.httpPort,
       socksPort: request.socksPort,
+      bypassLan: bypassCfg.bypassLan,
+      proxiedEntries: bypassCfg.proxiedEntries,
     );
     if (!ok) {
       AppLogger.instance.warn(
@@ -498,9 +1364,25 @@ class MacosTunnelBackend
         request.mode != _activeMode) {
       return false;
     }
+    final isTun = _activeMode == ConnectionMode.tun;
+    try {
+      assertGeoAssetsPresent(
+        config: config,
+        backend: VpnBackend.mihomo,
+        geoDir: await MacosCorePaths.geoAssetDir(),
+        fallbackGeoDir: (_viaService && isTun)
+            ? null
+            : await MacosCorePaths.mihomoHomeDir(),
+      );
+    } on VpnStartException {
+      return false;
+    }
+    final rawConfig = isTun
+        ? injectMihomoPhysicalDns(config, await _detectPhysicalDns())
+        : config;
     final mihomoLog = await prepareMihomoDesktopSessionAsync(
-      config,
-      assertSafeForElevated: _viaService && _activeMode == ConnectionMode.tun,
+      rawConfig,
+      assertSafeForElevated: _viaService && isTun,
     );
     if (!await putMihomoConfig(
       port: port,
@@ -560,6 +1442,56 @@ class MacosTunnelBackend
     return VpnState.disconnected;
   }
 
+  @visibleForTesting
+  static ({
+    Set<String> runningBundlesLower,
+    Set<String> runningNamesLower,
+    List<({String name, String path})> standaloneProcesses,
+  })
+  parseRunningPsComm(String psOutput) {
+    final bundles = <String>{};
+    final names = <String>{};
+    final standalone = <({String name, String path})>[];
+    for (final raw in psOutput.split('\n')) {
+      final comm = raw.trim();
+      if (comm.isEmpty) continue;
+      final bundleRoot = MacosAppBundle.bundleRootPath(comm);
+      if (bundleRoot != null) {
+        bundles.add(bundleRoot.toLowerCase());
+      }
+      final base = p.posix.basename(comm.replaceAll(r'\', '/'));
+      if (base.isEmpty) continue;
+      names.add(base.toLowerCase());
+      if (bundleRoot == null) {
+        standalone.add((name: base, path: comm));
+      }
+    }
+    return (
+      runningBundlesLower: bundles,
+      runningNamesLower: names,
+      standaloneProcesses: standalone,
+    );
+  }
+
+  @visibleForTesting
+  static Map<String, dynamic> buildInstalledAppEntry({
+    required String appBundlePath,
+    required bool isSystem,
+    bool isRunning = false,
+  }) {
+    final bundlePath =
+        MacosAppBundle.bundleRootPath(appBundlePath) ??
+        p.posix.normalize(appBundlePath);
+    final displayName = p.posix.basenameWithoutExtension(bundlePath);
+    return <String, dynamic>{
+      'packageName': bundlePath,
+      'appName': displayName,
+      'isRunning': isRunning,
+      'isSystem': isSystem,
+      'installPath': bundlePath,
+    };
+  }
+
   @override
   Future<List<Map<String, dynamic>>> getInstalledApps({
     bool includeSystem = false,
@@ -576,68 +1508,52 @@ class MacosTunnelBackend
       if (includeSystem) '/System/Applications/Utilities',
     ];
 
-    final bundleEntries = <({String path, bool isSystem})>[];
     for (final root in appDirs) {
       final dir = Directory(root);
       if (!dir.existsSync()) continue;
       final isSystem = root.startsWith('/System');
       try {
         await for (final entity in dir.list(followLinks: false)) {
-          if (!entity.path.endsWith('.app')) continue;
-          bundleEntries.add((path: entity.path, isSystem: isSystem));
+          if (!entity.path.toLowerCase().endsWith('.app')) continue;
+          final entry = buildInstalledAppEntry(
+            appBundlePath: entity.path,
+            isSystem: isSystem,
+          );
+          final bundlePath = entry['packageName'] as String;
+          final displayName = entry['appName'] as String;
+          if (displayName.isEmpty || !seen.add(bundlePath.toLowerCase())) {
+            continue;
+          }
+          apps.add(entry);
         }
       } catch (e) {
         AppLogger.instance.debug('Could not scan $root', error: e);
       }
     }
 
-    const batchSize = 8;
-    for (var i = 0; i < bundleEntries.length; i += batchSize) {
-      final end = (i + batchSize < bundleEntries.length)
-          ? i + batchSize
-          : bundleEntries.length;
-      final batch = bundleEntries.sublist(i, end);
-      final exeNames = await Future.wait(
-        batch.map((e) => MacosAppBundle.executableName(e.path)),
-      );
-      for (var j = 0; j < batch.length; j++) {
-        final entry = batch[j];
-        final displayName = p.basenameWithoutExtension(entry.path);
-        final exeName = exeNames[j] ?? displayName;
-        if (exeName.isEmpty || !seen.add(exeName.toLowerCase())) continue;
-        apps.add({
-          'packageName': exeName,
-          'appName': displayName,
-          'isRunning': false,
-          'isSystem': entry.isSystem,
-          'installPath': entry.path,
-        });
-      }
-    }
-
     try {
       final r = await Process.run('/bin/ps', const ['-axo', 'comm=']);
       if (r.exitCode == 0) {
-        final runningLower = <String>{};
-        for (final raw in '${r.stdout}'.split('\n')) {
-          final comm = raw.trim();
-          if (comm.isEmpty) continue;
-          final base = p.basename(comm);
-          if (base.isEmpty) continue;
-          runningLower.add(base.toLowerCase());
-          if (includeSystem && seen.add(base.toLowerCase())) {
-            apps.add({
-              'packageName': base,
-              'appName': base,
-              'isRunning': true,
-              'isSystem': true,
-              'installPath': comm,
-            });
+        final ps = parseRunningPsComm('${r.stdout}');
+        for (final app in apps) {
+          final bundleLower = (app['packageName'] as String).toLowerCase();
+          final nameLower = (app['appName'] as String).toLowerCase();
+          if (ps.runningBundlesLower.contains(bundleLower) ||
+              ps.runningNamesLower.contains(nameLower)) {
+            app['isRunning'] = true;
           }
         }
-        for (final app in apps) {
-          final pkg = (app['packageName'] as String).toLowerCase();
-          if (runningLower.contains(pkg)) app['isRunning'] = true;
+        if (includeSystem) {
+          for (final proc in ps.standaloneProcesses) {
+            if (!seen.add(proc.name.toLowerCase())) continue;
+            apps.add({
+              'packageName': proc.name,
+              'appName': proc.name,
+              'isRunning': true,
+              'isSystem': true,
+              'installPath': proc.path,
+            });
+          }
         }
       }
     } catch (e) {
@@ -655,9 +1571,10 @@ class MacosTunnelBackend
   @override
   Future<String?> getAppIcon(String path) async {
     if (path.isEmpty) return null;
+    final resolved = MacosAppBundle.bundleRootPath(path) ?? path;
     try {
       return await VpnNativeBridge.channel.invokeMethod<String>('getAppIcon', {
-        'path': path,
+        'path': resolved,
       });
     } catch (_) {
       return null;

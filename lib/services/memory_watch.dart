@@ -1,12 +1,14 @@
 import 'dart:async';
 import 'dart:io';
 
+import 'package:flutter/foundation.dart' show visibleForTesting;
 import 'package:flutter/painting.dart';
 import 'package:flutter/services.dart';
 
 import '../core/app_logger.dart';
 import '../core/connections_poll_stats.dart';
 import '../tunnel/linux_tunnel_backend.dart';
+import '../tunnel/macos_tunnel_backend.dart';
 import '../tunnel/windows_tunnel_backend.dart';
 
 class MemoryWatch {
@@ -19,8 +21,18 @@ class MemoryWatch {
   final _schedule = MemoryWatchSchedule();
   Timer? _timer;
 
+  @visibleForTesting
+  static bool isSupportedPlatform({
+    bool? isWindows,
+    bool? isLinux,
+    bool? isMacOS,
+  }) =>
+      (isWindows ?? Platform.isWindows) ||
+      (isLinux ?? Platform.isLinux) ||
+      (isMacOS ?? Platform.isMacOS);
+
   void start() {
-    if (_timer != null || !(Platform.isWindows || Platform.isLinux)) return;
+    if (_timer != null || !isSupportedPlatform()) return;
     _timer = Timer.periodic(MemoryWatchSchedule.beat, (_) => _onBeat());
     unawaited(_snapshot('start'));
   }
@@ -97,13 +109,36 @@ class MemoryWatch {
         },
       );
     }
+    if (Platform.isMacOS) {
+      final pids =
+          MacosTunnelBackend.activeInstance?.activeCorePids ?? const {};
+      final readableCores = <String, int>{};
+      for (final entry in pids.entries) {
+        if (entry.value <= 0) continue;
+        final bytes = await _macosProcessRssBytes(entry.value);
+        if (bytes != null) readableCores[entry.key] = bytes;
+      }
+      return MemorySample(
+        rss: common.rss,
+        peakRss: common.peakRss,
+        handles: _openFiles('/dev/fd'),
+        liveImages: common.liveImages,
+        imageBytes: common.imageBytes,
+        polls: common.polls,
+        cores: readableCores,
+        serviceCores: {
+          for (final name in pids.keys)
+            if (!readableCores.containsKey(name)) name,
+        },
+      );
+    }
     final status = _procStatus('self');
     final pids = LinuxTunnelBackend.activeInstance?.activeCorePids ?? const {};
     return MemorySample(
       rss: common.rss,
       peakRss: common.peakRss,
       threads: status['Threads'],
-      handles: _openFiles(),
+      handles: _openFiles('/proc/self/fd'),
       liveImages: common.liveImages,
       imageBytes: common.imageBytes,
       polls: common.polls,
@@ -112,6 +147,28 @@ class MemoryWatch {
           entry.key: ?_procStatus('${entry.value}')['VmRSS'],
       },
     );
+  }
+
+  @visibleForTesting
+  static int? parsePsRssBytes(String stdout) {
+    final kb = int.tryParse(stdout.trim());
+    if (kb == null || kb <= 0) return null;
+    return kb * 1024;
+  }
+
+  static Future<int?> _macosProcessRssBytes(int pid) async {
+    try {
+      final res = await Process.run('/bin/ps', [
+        '-o',
+        'rss=',
+        '-p',
+        '$pid',
+      ]).timeout(const Duration(seconds: 2));
+      if (res.exitCode != 0) return null;
+      return parsePsRssBytes('${res.stdout}');
+    } catch (_) {
+      return null;
+    }
   }
 
   static Map<String, int> _procStatus(String pid) {
@@ -129,9 +186,9 @@ class MemoryWatch {
     }
   }
 
-  static int? _openFiles() {
+  static int? _openFiles(String fdDirPath) {
     try {
-      return Directory('/proc/self/fd').listSync().length;
+      return Directory(fdDirPath).listSync().length;
     } catch (_) {
       return null;
     }

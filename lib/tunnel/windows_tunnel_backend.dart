@@ -11,6 +11,7 @@ import '../services/xray_route_decisions.dart';
 import '../services/debug_log_service.dart';
 import '../services/windows_desktop_service.dart';
 import '../services/windows_tun_service.dart';
+import '../utils/clean_core_environment.dart';
 import '../utils/mihomo_api_session.dart';
 import 'mihomo_hot_reload.dart';
 import '../utils/desktop_tun.dart';
@@ -290,9 +291,11 @@ class WindowsTunnelBackend
         bin,
         ['run', '-c', configFile.path],
         workingDirectory: p.dirname(bin),
-        environment: _coreProcessEnvironment(
-          await WindowsCorePaths.geoAssetDir(),
+        environment: buildCleanCoreEnvironment(
+          tempOrHomeDir: _sessionDir!.path,
+          extra: _coreProcessEnvironment(await WindowsCorePaths.geoAssetDir()),
         ),
+        includeParentEnvironment: false,
         mode: ProcessStartMode.normal,
       );
       _coreOutputDone = _pipeProcessOutput(_xrayProcess!);
@@ -392,6 +395,10 @@ class WindowsTunnelBackend
         ['-d', home, '-f', configFile.path],
         // wintun.dll ядро грузит по имени, то есть из каталога процесса
         workingDirectory: p.dirname(bin),
+        environment: buildCleanCoreEnvironment(
+          tempOrHomeDir: _sessionDir!.path,
+        ),
+        includeParentEnvironment: false,
         mode: ProcessStartMode.normal,
       );
       _coreOutputDone = _pipeProcessOutput(_mihomoProcess!);

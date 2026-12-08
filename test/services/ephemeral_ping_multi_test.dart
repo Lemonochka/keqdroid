@@ -60,8 +60,9 @@ void main() {
 
   test('ядро вышло сразу: null, чтобы пачку поделили', () async {
     // так выглядит ядро, не принявшее конфиг; вместо него программа, которая выходит сама
-    EphemeralXrayPing.debugResolveCore = (_) async =>
-        Platform.isWindows ? r'C:\Windows\System32\where.exe' : '/bin/false';
+    EphemeralXrayPing.debugResolveCore = (_) async => Platform.isWindows
+        ? r'C:\Windows\System32\where.exe'
+        : (Platform.isMacOS ? '/usr/bin/false' : '/bin/false');
 
     final results = await EphemeralXrayPing.urlTestMulti(
       configJson: '{}',

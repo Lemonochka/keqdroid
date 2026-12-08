@@ -9,6 +9,7 @@ import 'package:path_provider/path_provider.dart';
 import '../core/app_logger.dart';
 import '../core/exceptions.dart';
 import '../services/xray_route_decisions.dart';
+import '../utils/clean_core_environment.dart';
 import '../utils/core_config_guard.dart';
 import '../utils/mihomo_api_session.dart';
 import 'mihomo_hot_reload.dart';
@@ -250,7 +251,11 @@ class LinuxTunnelBackend
       bin,
       ['run', '-c', configFile.path],
       workingDirectory: _sessionDir!.path,
-      environment: {'XRAY_LOCATION_ASSET': ?geoDir, kXrayStopOnStdinEof: '1'},
+      environment: buildCleanCoreEnvironment(
+        tempOrHomeDir: _sessionDir!.path,
+        extra: {'XRAY_LOCATION_ASSET': ?geoDir, kXrayStopOnStdinEof: '1'},
+      ),
+      includeParentEnvironment: false,
       mode: ProcessStartMode.normal,
     );
     listenCoreOutput(_xrayProcess!, _xrayLog);
@@ -374,6 +379,8 @@ class LinuxTunnelBackend
       bin,
       ['-d', await LinuxCorePaths.mihomoHomeDir(), '-f', configFile.path],
       workingDirectory: _sessionDir!.path,
+      environment: buildCleanCoreEnvironment(tempOrHomeDir: _sessionDir!.path),
+      includeParentEnvironment: false,
       mode: ProcessStartMode.normal,
     );
     listenCoreOutput(_mihomoProcess!, _xrayLog);
@@ -434,7 +441,7 @@ class LinuxTunnelBackend
   static const _runRootDir = '/run/keqdroid';
 
   // v6 падал под SELinux (#36), v7 не знал .policy, v8 не знал /var/usrlocal, v9 сверял один путь, v10 без check_conf
-  static const _helperVersionMark = '[wrap v11';
+  static const _helperVersionMark = '[wrap v12';
 
   // pkexec даёт root PATH=/usr/sbin:/usr/bin:/sbin:/bin, а на NixOS утилиты лежат только в /run/current-system/sw/bin;
   // дописано в конец, поэтому на других дистрибутивах команды находятся ровно как раньше
@@ -489,7 +496,7 @@ elif [ -n "$IS_HELPER" ]; then
 else
   as_owner() { "$@"; }
 fi
-if [ -z "$IS_HELPER" ] && [ -f "$HELPER" ] && ! grep -q '\[wrap v11' "$HELPER"; then
+if [ -z "$IS_HELPER" ] && [ -f "$HELPER" ] && ! grep -q '\[wrap v12' "$HELPER"; then
   rm -rf "$HELPER" /usr/local/lib/keqdroid/keqrnel-tun-root /usr/local/lib/keqdroid/cores "$CORES" /etc/polkit-1/rules.d/49-keqdroid-tun.rules /usr/share/polkit-1/actions/com.keqdroid.tun.policy
 fi
 check_conf() {
@@ -513,7 +520,7 @@ check_conf() {
     if (o >= 65 && o <= 70) return o - 55
     return -1
   }
-  function read_str(is_key, need_val,    out, c, o, e, k, hv, code) {
+  function read_str(is_key, need_val,    out, c, o, e, k, hv, code, low, cp) {
     if (substr(s, pos, 1) != "\"") fail()
     pos++
     out = ""
@@ -560,18 +567,43 @@ check_conf() {
           code = code * 16 + hv
         }
         pos += 4
-        if (code >= 128) {
+        if (code == 0) {
           if (is_key && kind == "xray") fail()
-          str_ascii = 0
-          if (code == 383) { if (need_val) out = out "s" }
-          else if (code == 8490) { if (need_val) out = out "k" }
-          else if (need_val) out = out "?"
-        } else if (code == 0) {
-          if (is_key && kind == "xray") fail()
-          if (need_val) out = out "?"
-        } else {
+          if (need_val) out = out "\\u0000"
+        } else if (code < 128) {
           if (is_key && kind == "xray" && code < 32) fail()
           if (need_val) out = out sprintf("%c", code)
+        } else {
+          if (is_key && kind == "xray") fail()
+          str_ascii = 0
+          if (code == 383) {
+            if (need_val) out = out "s"
+          } else if (code == 8490) {
+            if (need_val) out = out "k"
+          } else if (code >= 55296 && code <= 56319) {
+            if (pos + 5 > n || substr(s, pos, 2) != "\\u") fail()
+            pos += 2
+            low = 0
+            for (k = 0; k < 4; k++) {
+              hv = hex_val(substr(s, pos + k, 1))
+              if (hv < 0) fail()
+              low = low * 16 + hv
+            }
+            if (low < 56320 || low > 57343) fail()
+            pos += 4
+            if (need_val) {
+              cp = 65536 + (code - 55296) * 1024 + (low - 56320)
+              out = out sprintf("%c%c%c%c", 240 + int(cp / 262144), 128 + (int(cp / 4096) % 64), 128 + (int(cp / 64) % 64), 128 + (cp % 64))
+            }
+          } else if (code >= 56320 && code <= 57343) {
+            fail()
+          } else if (need_val) {
+            if (code < 2048) {
+              out = out sprintf("%c%c", 192 + int(code / 64), 128 + (code % 64))
+            } else {
+              out = out sprintf("%c%c%c", 224 + int(code / 4096), 128 + (int(code / 64) % 64), 128 + (code % 64))
+            }
+          }
         }
       } else fail()
     }
@@ -582,15 +614,57 @@ check_conf() {
     if (substr(s, pos, wl) != word) fail()
     pos += wl
   }
-  function read_num(    start, c, o) {
-    start = pos
-    while (pos <= n) {
+  function read_num(    c, o) {
+    if (pos <= n && substr(s, pos, 1) == "-") pos++
+    if (pos > n) fail()
+    c = substr(s, pos, 1)
+    o = ord[c]
+    if (c == "0") {
+      pos++
+    } else if (o >= 49 && o <= 57) {
+      pos++
+      while (pos <= n) {
+        o = ord[substr(s, pos, 1)]
+        if (o >= 48 && o <= 57) pos++
+        else break
+      }
+    } else fail()
+    if (pos <= n && substr(s, pos, 1) == ".") {
+      pos++
+      if (pos > n) fail()
+      o = ord[substr(s, pos, 1)]
+      if (o < 48 || o > 57) fail()
+      pos++
+      while (pos <= n) {
+        o = ord[substr(s, pos, 1)]
+        if (o >= 48 && o <= 57) pos++
+        else break
+      }
+    }
+    if (pos <= n) {
+      c = substr(s, pos, 1)
+      if (c == "e" || c == "E") {
+        pos++
+        if (pos <= n) {
+          c = substr(s, pos, 1)
+          if (c == "+" || c == "-") pos++
+        }
+        if (pos > n) fail()
+        o = ord[substr(s, pos, 1)]
+        if (o < 48 || o > 57) fail()
+        pos++
+        while (pos <= n) {
+          o = ord[substr(s, pos, 1)]
+          if (o >= 48 && o <= 57) pos++
+          else break
+        }
+      }
+    }
+    if (pos <= n) {
       c = substr(s, pos, 1)
       o = ord[c]
-      if ((o >= 48 && o <= 57) || c == "." || c == "e" || c == "E" || c == "+" || c == "-") pos++
-      else break
+      if ((o >= 48 && o <= 57) || c == "." || c == "e" || c == "E" || c == "+" || c == "-") fail()
     }
-    if (pos == start) fail()
   }
   function is_loopback(v) {
     return v == "" || index(v, "127.0.0.1:") == 1 || index(v, "[::1]:") == 1
@@ -604,6 +678,20 @@ check_conf() {
       if (!((o >= 48 && o <= 57) || (o >= 97 && o <= 102) || c == "." || c == ":")) return 0
     }
     return 1
+  }
+  function has_xray_env(v,    lv, p, idx, prev) {
+    lv = tolower(trim_ws(v))
+    p = 1
+    while (p <= length(lv)) {
+      idx = index(substr(lv, p), "env:")
+      if (idx == 0) return 0
+      idx = p + idx - 1
+      if (idx == 1) return 1
+      prev = substr(lv, idx - 1, 1)
+      if (prev == "," || prev == "-" || prev == " " || prev == "\t" || prev == "\n" || prev == "\r") return 1
+      p = idx + 4
+    }
+    return 0
   }
   BEGIN {
     for (b = 1; b < 256; b++) ord[sprintf("%c", b)] = b
@@ -643,7 +731,7 @@ check_conf() {
         if ((role[d] == "log" || role[d] == "metrics" || role[d] == "inbound") && !str_ascii) exit 1
         k_raw = str_val
         k_low = tolower(k_raw)
-        if (k_low in deny_any) exit 1
+        if ((k_low in deny_any) || (kind == "xray" && k_low == "reverse")) exit 1
         dk = (kind == "xray") ? k_low : k_raw
         if (seen[oid[d], dk]++) exit 1
         if (d == 1) {
@@ -672,6 +760,7 @@ check_conf() {
         else if (role[d] == "inbound" && k_low == "listen") val_rule = "inbound_listen"
         else if (role[d] == "listener" && k_low == "type") val_rule = "listener_type"
         else if (role[d] == "provider" && k_low == "type") val_rule = "provider_type"
+        allow_env = (kind == "xray" && (k_low == "remarks" || k_low == "ps")) ? 1 : 0
         state = "VAL"
         continue
       }
@@ -707,6 +796,7 @@ check_conf() {
           else if (val_rule == "prov_map") role[d] = "providers_map"
           else if (val_rule == "prov_obj") role[d] = "provider"
           val_rule = ""
+          allow_env = 0
           state = "KEY_OR_END"
           continue
         }
@@ -721,11 +811,13 @@ check_conf() {
           if (val_rule == "inbounds_arr") role[d] = "inbounds"
           else if (val_rule == "listeners_arr") role[d] = "listeners"
           val_rule = ""
+          allow_env = 0
           state = "VAL"
           continue
         }
         if (c == "\"") {
-          read_str(0, val_rule != "" ? 1 : 0)
+          read_str(0, (val_rule != "" || kind == "xray") ? 1 : 0)
+          if (kind == "xray" && !allow_env && has_xray_env(str_val)) exit 1
           if (val_rule != "") {
             v_low = tolower(str_val)
             if (val_rule == "log_path" && str_val != "" && v_low != "none") exit 1
@@ -762,6 +854,7 @@ check_conf() {
           read_num()
         }
         val_rule = ""
+        allow_env = 0
         if (d == 0) break
         state = "AFTER"
         continue
@@ -780,7 +873,7 @@ check_conf() {
           }
           exit 1
         } else {
-          if (c == ",") { pos++; val_rule = ""; state = "VAL"; continue }
+          if (c == ",") { pos++; val_rule = ""; allow_env = 0; state = "VAL"; continue }
           if (c == "]") {
             pos++
             d--
@@ -830,7 +923,7 @@ for f in geoip.dat geosite.dat; do
   [ -n "$GEO" ] && as_owner test -f "$GEO/$f" && as_owner cat -- "$GEO/$f" >"$RUN/home/$f"
 done
 : >"$RUN/core.auth"
-echo "[wrap v11] start KIND=$KIND sandbox=${SANDBOX:-no} app=$(kill -0 "$APPPID" 2>/dev/null && echo y || echo n)" >>"$LOGF"
+echo "[wrap v12] start KIND=$KIND sandbox=${SANDBOX:-no} app=$(kill -0 "$APPPID" 2>/dev/null && echo y || echo n)" >>"$LOGF"
 if [ ! -e /dev/net/tun ]; then
   echo "[wrap] /dev/net/tun missing, loading module" >>"$LOGF"
   modprobe tun >>"$LOGF" 2>&1 || echo "[wrap] modprobe tun failed" >>"$LOGF"
@@ -855,7 +948,7 @@ while as_owner test -e "$SENT" && kill -0 "$APPPID" 2>/dev/null; do
   kill -0 "$sb" 2>/dev/null || break
   sleep 1
 done
-echo "[wrap v11] stop sent=$(as_owner test -e "$SENT" && echo y || echo n) app=$(kill -0 "$APPPID" 2>/dev/null && echo y || echo n) core=$(kill -0 "$sb" 2>/dev/null && echo y || echo n)" >>"$LOGF"
+echo "[wrap v12] stop sent=$(as_owner test -e "$SENT" && echo y || echo n) app=$(kill -0 "$APPPID" 2>/dev/null && echo y || echo n) core=$(kill -0 "$sb" 2>/dev/null && echo y || echo n)" >>"$LOGF"
 stop_core
 wait "$sb"
 rm -rf "$STAGE"

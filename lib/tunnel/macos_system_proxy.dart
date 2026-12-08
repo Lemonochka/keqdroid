@@ -27,6 +27,7 @@ class MacosSystemProxy {
   static const _tool = '/usr/sbin/networksetup';
   static const _host = '127.0.0.1';
   static const _appliedKey = '__keqdroid_applied__';
+  static const loopbackBypassDomains = ['127.0.0.1', 'localhost', '::1'];
   static const bypassDomains = [
     'localhost',
     '127.0.0.1',
@@ -46,9 +47,71 @@ class MacosSystemProxy {
     '*.local',
   ];
 
-  Future<bool> enable({required int httpPort, required int socksPort}) async {
+  static const _alwaysLoopbackSet = {
+    'localhost',
+    '127.0.0.1',
+    '127.0.0.0/8',
+    '::1',
+  };
+
+  static List<String> buildBypassDomains({
+    bool bypassLan = true,
+    Iterable<String> proxiedEntries = const [],
+  }) {
+    if (!bypassLan) return loopbackBypassDomains;
+    final entries = [
+      for (final raw in proxiedEntries)
+        if (raw.trim().isNotEmpty) raw.trim(),
+    ];
+    if (entries.isEmpty) return bypassDomains;
+
+    final proxiedSubnets = <_Ipv4Cidr>[];
+    var overlapsLocal = false;
+    for (final entry in entries) {
+      if (_entryOverlapsDotLocal(entry)) {
+        overlapsLocal = true;
+      }
+      final cidr = _parseIpv4Cidr(entry);
+      if (cidr != null && cidr.prefix > 0) {
+        proxiedSubnets.add(cidr);
+      }
+    }
+
+    if (!overlapsLocal && proxiedSubnets.isEmpty) return bypassDomains;
+
+    final out = <String>[];
+    for (final item in bypassDomains) {
+      if (_alwaysLoopbackSet.contains(item)) {
+        out.add(item);
+        continue;
+      }
+      if (item == '*.local') {
+        if (!overlapsLocal) out.add(item);
+        continue;
+      }
+      final itemCidr = _parseIpv4Cidr(item);
+      if (itemCidr != null &&
+          proxiedSubnets.any((p) => _cidrsOverlap(itemCidr, p))) {
+        continue;
+      }
+      out.add(item);
+    }
+    return out;
+  }
+
+  Future<bool> enable({
+    required int httpPort,
+    required int socksPort,
+    bool bypassLan = true,
+    Iterable<String> proxiedEntries = const [],
+  }) async {
     final services = await listActiveServices();
     if (services.isEmpty) return false;
+
+    final effectiveBypass = buildBypassDomains(
+      bypassLan: bypassLan,
+      proxiedEntries: proxiedEntries,
+    );
 
     // после сбоя сохраняем исходный снимок, добавляя только новые сетевые службы
     final existing = _readBackup();
@@ -68,7 +131,11 @@ class MacosSystemProxy {
     }
     if (!snapshot.keys.any((k) => k != _appliedKey)) return false;
 
-    snapshot[_appliedKey] = {'httpPort': httpPort, 'socksPort': socksPort};
+    snapshot[_appliedKey] = {
+      'httpPort': httpPort,
+      'socksPort': socksPort,
+      'bypass': effectiveBypass,
+    };
     backupFile.parent.createSync(recursive: true);
     backupFile.writeAsStringSync(jsonEncode(snapshot));
 
@@ -87,7 +154,7 @@ class MacosSystemProxy {
         _host,
         '$socksPort',
       ]);
-      await _ok(['-setproxybypassdomains', service, ...bypassDomains]);
+      await _ok(['-setproxybypassdomains', service, ...effectiveBypass]);
       if (web || secure || socks) applied = true;
     }
     return applied;
@@ -107,6 +174,9 @@ class MacosSystemProxy {
     final appliedSocksPort = appliedMeta is Map
         ? (appliedMeta['socksPort'] as num?)?.toInt()
         : null;
+    final appliedBypass = appliedMeta is Map && appliedMeta['bypass'] is List
+        ? (appliedMeta['bypass'] as List).whereType<String>().toList()
+        : null;
 
     for (final MapEntry(key: service, value: raw) in backup.entries) {
       if (service == _appliedKey || raw is! Map) continue;
@@ -115,6 +185,7 @@ class MacosSystemProxy {
         raw.cast<String, Object?>(),
         httpPort: appliedHttpPort,
         socksPort: appliedSocksPort,
+        appliedBypass: appliedBypass,
       );
     }
 
@@ -203,6 +274,7 @@ class MacosSystemProxy {
     Map<String, Object?> saved, {
     int? httpPort,
     int? socksPort,
+    List<String>? appliedBypass,
   }) async {
     final current = await Future.wait([
       _readProxy('-getwebproxy', service),
@@ -239,7 +311,12 @@ class MacosSystemProxy {
     }
 
     final currentBypass = await _readBypassDomains(service);
-    if (currentBypass == null || !_isOurBypass(currentBypass)) {
+    final matchesApplied =
+        appliedBypass != null &&
+        currentBypass != null &&
+        _sameList(currentBypass, appliedBypass);
+    if (currentBypass == null ||
+        (!matchesApplied && !_isOurBypass(currentBypass))) {
       return;
     }
     final bypass = saved['bypass'];
@@ -310,8 +387,20 @@ class MacosSystemProxy {
     return r != null && r.exitCode == 0;
   }
 
-  static bool _isOurBypass(List<String> list) =>
-      _sameList(list, bypassDomains) || _sameList(list, _legacyBypassDomains);
+  static bool _isOurBypass(List<String> list) {
+    if (_sameList(list, bypassDomains) ||
+        _sameList(list, _legacyBypassDomains) ||
+        _sameList(list, loopbackBypassDomains)) {
+      return true;
+    }
+    if (list.length < 3 ||
+        !list.contains('localhost') ||
+        !list.contains('127.0.0.1') ||
+        !list.contains('::1')) {
+      return false;
+    }
+    return list.every(bypassDomains.contains);
+  }
 
   static bool _sameList(List<String> a, List<String> b) {
     if (a.length != b.length) return false;
@@ -319,6 +408,54 @@ class MacosSystemProxy {
       if (a[i] != b[i]) return false;
     }
     return true;
+  }
+
+  static bool _entryOverlapsDotLocal(String raw) {
+    var v = raw.trim().toLowerCase();
+    if (v.isEmpty) return false;
+    if (v == 'geosite:private') return true;
+    if (v.startsWith('regexp:')) {
+      return v.contains('local');
+    }
+    for (final prefix in const ['domain:', 'full:', 'keyword:', '+.', '*.', '.']) {
+      if (v.startsWith(prefix)) {
+        v = v.substring(prefix.length);
+      }
+    }
+    return v == 'local' || v.endsWith('.local');
+  }
+
+  static _Ipv4Cidr? _parseIpv4Cidr(String raw) {
+    var v = raw.trim();
+    if (v.isEmpty || v.contains(':')) return null;
+    var prefix = 32;
+    final slash = v.indexOf('/');
+    if (slash >= 0) {
+      final parsedPrefix = int.tryParse(v.substring(slash + 1));
+      if (parsedPrefix == null || parsedPrefix < 0 || parsedPrefix > 32) {
+        return null;
+      }
+      prefix = parsedPrefix;
+      v = v.substring(0, slash);
+    }
+    final parts = v.split('.');
+    if (parts.isEmpty || parts.length > 4) return null;
+    if (slash < 0 && parts.length != 4) return null;
+    var addr = 0;
+    for (var i = 0; i < 4; i++) {
+      final octet = i < parts.length ? int.tryParse(parts[i]) : 0;
+      if (octet == null || octet < 0 || octet > 255) return null;
+      addr = ((addr << 8) | octet) & 0xFFFFFFFF;
+    }
+    return (addr: addr, prefix: prefix);
+  }
+
+  static bool _cidrsOverlap(_Ipv4Cidr a, _Ipv4Cidr b) {
+    final minPrefix = a.prefix < b.prefix ? a.prefix : b.prefix;
+    final mask = minPrefix <= 0
+        ? 0
+        : ((0xFFFFFFFF << (32 - minPrefix)) & 0xFFFFFFFF);
+    return (a.addr & mask) == (b.addr & mask);
   }
 
   static Future<ProcessResult?> _runTool(String exe, List<String> args) async {
@@ -329,3 +466,5 @@ class MacosSystemProxy {
     }
   }
 }
+
+typedef _Ipv4Cidr = ({int addr, int prefix});

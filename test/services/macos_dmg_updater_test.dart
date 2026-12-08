@@ -8,17 +8,28 @@ Directory _createFakeAppBundle(
   Directory parent, {
   String name = 'keqdroid.app',
   String version = '0.40.1',
+  bool executableScript = false,
 }) {
   final app = Directory(p.join(parent.path, name));
   final macosDir = Directory(p.join(app.path, 'Contents', 'MacOS'))
     ..createSync(recursive: true);
-  File(p.join(macosDir.path, 'keqdroid')).writeAsStringSync('bin-$version');
+  final exeFile = File(p.join(macosDir.path, 'keqdroid'))
+    ..writeAsStringSync(
+      executableScript ? '#!/bin/sh\n# bin-$version\n' : 'bin-$version',
+    );
+  if (executableScript && !Platform.isWindows) {
+    Process.runSync('/bin/chmod', ['+x', exeFile.path]);
+  }
   File(p.join(app.path, 'Contents', 'Info.plist')).writeAsStringSync(
-    '<plist><dict><key>CFBundleIdentifier</key>'
-    '<string>com.keqdroid.keqdroid</string>'
+    '<?xml version="1.0" encoding="UTF-8"?>\n'
+    '<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" '
+    '"http://www.apple.com/DTDs/PropertyList-1.0.dtd">\n'
+    '<plist version="1.0"><dict>'
+    '<key>CFBundleExecutable</key><string>keqdroid</string>'
+    '<key>CFBundleIdentifier</key><string>com.keqdroid.keqdroid</string>'
     '<key>CFBundlePackageType</key><string>APPL</string>'
-    '<key>CFBundleShortVersionString</key>'
-    '<string>$version</string></dict></plist>',
+    '<key>CFBundleShortVersionString</key><string>$version</string>'
+    '</dict></plist>',
   );
   return app;
 }
@@ -523,14 +534,11 @@ printf '%s\n' "$bin" >> "$KEQ_OPEN_LOG"
       'mounts a real UDZO DMG silently via hdiutil and stages via ditto',
       () async {
         final srcFolder = Directory(p.join(tmp.path, 'dmg_src'))..createSync();
-        final sourceApp = _createFakeAppBundle(srcFolder, version: '0.40.2');
-        final sourceExe = p.join(
-          sourceApp.path,
-          'Contents',
-          'MacOS',
-          'keqdroid',
+        final sourceApp = _createFakeAppBundle(
+          srcFolder,
+          version: '0.40.2',
+          executableScript: true,
         );
-        await Process.run('/bin/chmod', ['+x', sourceExe]);
         final sign = await Process.run('/usr/bin/codesign', [
           '--force',
           '--deep',
@@ -581,7 +589,7 @@ printf '%s\n' "$bin" >> "$KEQ_OPEN_LOG"
           File(
             p.join(stagedApp, 'Contents', 'MacOS', 'keqdroid'),
           ).readAsStringSync(),
-          'bin-0.40.2',
+          '#!/bin/sh\n# bin-0.40.2\n',
         );
       },
       skip: !Platform.isMacOS ? 'requires macOS DMG tools' : false,

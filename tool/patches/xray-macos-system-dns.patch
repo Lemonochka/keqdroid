@@ -8,29 +8,47 @@ en0 is more specific than utun's /1..8 routes, so mDNSResponder kept sending
 every system DNS query directly to the ISP router outside the tunnel: blocked
 domains failed to resolve and Fake IP never saw system lookups.
 
-Now DarwinTun.Start publishes a temporary catch-all DNS resolver entry
-(SupplementalMatchDomains [""] with SupplementalMatchOrders [1]) in
-SCDynamicStore through CoreFoundation and SystemConfiguration loaded via
-libSystem, switches Go's own process resolver off mDNSResponder onto sockets
-bound to the physical interface while skipping the TUN DNS address, and
-flushes the Darwin DNS cache via dscacheutil and mDNSResponder. Because
-SCDynamicStoreAddTemporaryValue binds the entry to the store session file
-descriptor, configd removes it automatically both on normal Close and if the
-xray process is killed abruptly.
+Now DarwinTun.Start snapshots the physical upstream DNS servers (from
+scutil --dns and /etc/resolv.conf excluding the TUN's own DNS addresses) before
+publishing a temporary catch-all DNS resolver entry (SupplementalMatchDomains
+[""] with SupplementalMatchOrders [1]) in SCDynamicStore through CoreFoundation
+and SystemConfiguration loaded via libSystem. Go's own process resolver and
+localdns redirect queries aimed at the skipped TUN DNS address onto the saved
+physical upstream DNS on port 53 (falling back to 1.1.1.1/8.8.8.8 when empty)
+over sockets bound to the physical interface, and route monitoring survives
+EINTR and ENOBUFS bursts during Wi-Fi switches and sleep/wake cycles.
+diff --git a/features/dns/localdns/client.go b/features/dns/localdns/client.go
+index 4472e65..987db98 100644
+--- a/features/dns/localdns/client.go
++++ b/features/dns/localdns/client.go
+@@ -99,7 +99,11 @@ func New() *Client {
+ 		PreferGo: true,
+ 		Dial: func(ctx context.Context, network, address string) (net.Conn, error) {
+ 			if internet.IsSkippedDNSServer(address) {
+-				return nil, errors.New("skipped DNS server ", address)
++				redirected, ok := internet.RedirectSkippedDNSServer(address)
++				if !ok {
++					return nil, errors.New("skipped DNS server ", address)
++				}
++				address = redirected
+ 			}
+ 			// A socket of the server's IP version only needs that version bound
+ 			// to the interface, which a dual-stack one would need both of.
 diff --git a/proxy/tun/tun_darwin.go b/proxy/tun/tun_darwin.go
-index a005681..0740f0d 100644
+index a005681..33ccbdd 100644
 --- a/proxy/tun/tun_darwin.go
 +++ b/proxy/tun/tun_darwin.go
-@@ -58,6 +58,8 @@ type DarwinTun struct {
+@@ -58,6 +58,9 @@ type DarwinTun struct {
  	routeMonitorOnce sync.Once
  	systemRoutes     []netip.Prefix
  	gateway          netip.Prefix
 +	dnsSession       *darwinDNSSession
 +	dnsResolver      *savedDarwinResolver
++	tunDNSServers    []netip.Addr
  }
  
  // waitKqueue owns a kqueue fd used by DarwinTun.Wait() to block on
-@@ -212,9 +214,15 @@ func (t *DarwinTun) Start() error {
+@@ -212,9 +215,15 @@ func (t *DarwinTun) Start() error {
  		return err
  	}
  
@@ -46,7 +64,7 @@ index a005681..0740f0d 100644
  			_ = t.unsetSystemRoutes()
  			return err
  		}
-@@ -233,6 +241,7 @@ func (t *DarwinTun) Close() error {
+@@ -233,6 +242,7 @@ func (t *DarwinTun) Close() error {
  	if t.waitKq != nil {
  		t.waitKq.close()
  	}
@@ -54,12 +72,37 @@ index a005681..0740f0d 100644
  	routeErr := t.unsetSystemRoutes()
  	return xerrors.Combine(routeErr, t.tunFile.Close())
  }
+@@ -241,6 +251,16 @@ func (t *DarwinTun) monitorRouteChanges() {
+ 	buffer := make([]byte, 64*1024)
+ 	for {
+ 		if _, err := t.routeMonitor.Read(buffer); err != nil {
++			if errors.Is(err, unix.EINTR) {
++				continue
++			}
++			if errors.Is(err, unix.ENOBUFS) {
++				if updater != nil {
++					updater.Update()
++				}
++				t.refreshUpstreamDNS()
++				continue
++			}
+ 			if !errors.Is(err, os.ErrClosed) {
+ 				xerrors.LogInfoInner(context.Background(), err, "[tun] failed to monitor route changes")
+ 			}
+@@ -249,6 +269,7 @@ func (t *DarwinTun) monitorRouteChanges() {
+ 		if updater != nil {
+ 			updater.Update()
+ 		}
++		t.refreshUpstreamDNS()
+ 	}
+ }
+ 
 diff --git a/proxy/tun/tun_darwin_dns.go b/proxy/tun/tun_darwin_dns.go
 new file mode 100644
-index 0000000..6c405e3
+index 0000000..88a2f13
 --- /dev/null
 +++ b/proxy/tun/tun_darwin_dns.go
-@@ -0,0 +1,440 @@
+@@ -0,0 +1,660 @@
 +//go:build darwin && !ios
 +
 +package tun
@@ -71,8 +114,10 @@ index 0000000..6c405e3
 +	"fmt"
 +	"net"
 +	"net/netip"
++	"os"
 +	"os/exec"
 +	"runtime"
++	"slices"
 +	"strings"
 +	"sync"
 +	"syscall"
@@ -89,6 +134,11 @@ index 0000000..6c405e3
 +	darwinUTF8       = 0x08000100
 +	darwinSInt32Type = 3
 +)
++
++var defaultDarwinFallbackDNS = []netip.Addr{
++	netip.MustParseAddr("1.1.1.1"),
++	netip.MustParseAddr("8.8.8.8"),
++}
 +
 +//go:cgo_import_dynamic libc_dlopen dlopen "/usr/lib/libSystem.B.dylib"
 +//go:cgo_import_dynamic libc_dlsym dlsym "/usr/lib/libSystem.B.dylib"
@@ -154,10 +204,19 @@ index 0000000..6c405e3
 +	net.DefaultResolver.Dial = s.dial
 +}
 +
++func effectiveDarwinUpstreams(upstreams []netip.Addr) []netip.Addr {
++	if len(upstreams) > 0 {
++		return upstreams
++	}
++	return defaultDarwinFallbackDNS
++}
++
 +// resolveDarwinOnOwn switches Go's process-wide resolver off libSystem/mDNSResponder
-+// onto sockets bound to the physical interface, skipping the TUN's own DNS address,
-+// the same way tun_windows.go does when Windows points its DNS client at the TUN.
-+func resolveDarwinOnOwn() *savedDarwinResolver {
++// onto sockets bound to the physical interface. When configd rewrites /etc/resolv.conf
++// to point at the TUN's own DNS address, queries to that skipped address are redirected
++// to the saved physical upstream DNS server on port 53.
++func resolveDarwinOnOwn(upstreams []netip.Addr) *savedDarwinResolver {
++	internet.SetSkippedDNSFallbacks(effectiveDarwinUpstreams(upstreams))
 +	saved := &savedDarwinResolver{
 +		preferGo: net.DefaultResolver.PreferGo,
 +		dial:     net.DefaultResolver.Dial,
@@ -172,7 +231,11 @@ index 0000000..6c405e3
 +	}}
 +	net.DefaultResolver.Dial = func(ctx context.Context, network, address string) (net.Conn, error) {
 +		if internet.IsSkippedDNSServer(address) {
-+			return nil, xerrors.New("skipped DNS server ", address)
++			if redirected, ok := internet.RedirectSkippedDNSServer(address); ok {
++				address = redirected
++			} else {
++				address = netip.AddrPortFrom(defaultDarwinFallbackDNS[0], 53).String()
++			}
 +		}
 +		if ap, err := netip.ParseAddrPort(address); err == nil && (network == "udp" || network == "tcp") {
 +			if ap.Addr().Unmap().Is4() {
@@ -185,6 +248,195 @@ index 0000000..6c405e3
 +	}
 +	net.DefaultResolver.PreferGo = true
 +	return saved
++}
++
++func usableDarwinPhysicalDNS(raw string, tunServers []netip.Addr) (netip.Addr, bool) {
++	trimmed := strings.TrimSpace(raw)
++	trimmed = strings.TrimPrefix(trimmed, "[")
++	trimmed = strings.TrimSuffix(trimmed, "]")
++	if trimmed == "" || strings.Contains(trimmed, "%") {
++		return netip.Addr{}, false
++	}
++	addr, err := netip.ParseAddr(trimmed)
++	if err != nil {
++		return netip.Addr{}, false
++	}
++	addr = addr.Unmap()
++	if !addr.IsValid() || addr.IsUnspecified() || addr.IsLoopback() ||
++		addr.IsLinkLocalUnicast() || addr.IsLinkLocalMulticast() || addr.IsMulticast() {
++		return netip.Addr{}, false
++	}
++	if slices.Contains(tunServers, addr) {
++		return netip.Addr{}, false
++	}
++	if addr.Is4() {
++		b := addr.As4()
++		if b[0] == 172 && b[1] == 19 && b[2] == 0 && b[3] <= 3 {
++			return netip.Addr{}, false
++		}
++		if b[0] == 198 && (b[1] == 18 || b[1] == 19) {
++			return netip.Addr{}, false
++		}
++		return addr, true
++	}
++	b := addr.As16()
++	if b[0] == 0x20 && b[1] == 0x01 && b[2] == 0x00 && b[3] == 0x02 && b[4] == 0x00 && b[5] == 0x00 {
++		return netip.Addr{}, false
++	}
++	if b[0] == 0xfd && b[1] == 0xfe && b[2] == 0xdc && b[3] == 0xba && b[4] == 0x98 && b[5] == 0x76 {
++		return netip.Addr{}, false
++	}
++	return addr, true
++}
++
++func parseDarwinResolvConfDNS(content string, tunServers []netip.Addr) []netip.Addr {
++	var out []netip.Addr
++	for _, rawLine := range strings.Split(content, "\n") {
++		if idx := strings.IndexByte(rawLine, '#'); idx >= 0 {
++			rawLine = rawLine[:idx]
++		}
++		fields := strings.Fields(rawLine)
++		if len(fields) < 2 || fields[0] != "nameserver" {
++			continue
++		}
++		if addr, ok := usableDarwinPhysicalDNS(fields[1], tunServers); ok && !slices.Contains(out, addr) {
++			out = append(out, addr)
++		}
++	}
++	return out
++}
++
++func parseDarwinScutilDNS(output string, primaryIface string, tunServers []netip.Addr) []netip.Addr {
++	type scutilBlock struct {
++		servers []netip.Addr
++		iface   string
++		domain  string
++		mdns    bool
++	}
++	var blocks []scutilBlock
++	var cur scutilBlock
++	inBlock := false
++	flush := func() {
++		if inBlock {
++			blocks = append(blocks, cur)
++			cur = scutilBlock{}
++		}
++	}
++
++	for _, rawLine := range strings.Split(output, "\n") {
++		line := strings.TrimSpace(rawLine)
++		if line == "" {
++			continue
++		}
++		if strings.HasPrefix(line, "resolver #") {
++			flush()
++			inBlock = true
++			continue
++		}
++		if !inBlock {
++			continue
++		}
++		if strings.HasPrefix(line, "nameserver[") {
++			if colon := strings.IndexByte(line, ':'); colon >= 0 {
++				if addr, ok := usableDarwinPhysicalDNS(line[colon+1:], tunServers); ok && !slices.Contains(cur.servers, addr) {
++					cur.servers = append(cur.servers, addr)
++				}
++			}
++			continue
++		}
++		if strings.HasPrefix(line, "if_index") {
++			if open := strings.IndexByte(line, '('); open >= 0 {
++				if close := strings.IndexByte(line[open+1:], ')'); close >= 0 {
++					cur.iface = strings.TrimSpace(line[open+1 : open+1+close])
++				}
++			}
++			continue
++		}
++		if strings.HasPrefix(line, "domain") && !strings.HasPrefix(line, "domain[") {
++			if colon := strings.IndexByte(line, ':'); colon >= 0 {
++				cur.domain = strings.TrimSpace(line[colon+1:])
++			}
++			continue
++		}
++		if strings.HasPrefix(line, "options") {
++			if colon := strings.IndexByte(line, ':'); colon >= 0 && strings.Contains(strings.ToLower(line[colon+1:]), "mdns") {
++				cur.mdns = true
++			}
++		}
++	}
++	flush()
++
++	isGeneralPhysical := func(b scutilBlock) bool {
++		if b.mdns || len(b.servers) == 0 {
++			return false
++		}
++		if strings.HasPrefix(b.iface, "lo") || strings.HasPrefix(b.iface, "utun") {
++			return false
++		}
++		return b.domain == "" || b.domain == "."
++	}
++
++	primaryIface = strings.TrimSpace(primaryIface)
++	if primaryIface != "" {
++		var matched []netip.Addr
++		for _, b := range blocks {
++			if !isGeneralPhysical(b) || b.iface != primaryIface {
++				continue
++			}
++			for _, addr := range b.servers {
++				if !slices.Contains(matched, addr) {
++					matched = append(matched, addr)
++				}
++			}
++		}
++		if len(matched) > 0 {
++			return matched
++		}
++	}
++
++	var fallback []netip.Addr
++	for _, b := range blocks {
++		if !isGeneralPhysical(b) {
++			continue
++		}
++		for _, addr := range b.servers {
++			if !slices.Contains(fallback, addr) {
++				fallback = append(fallback, addr)
++			}
++		}
++	}
++	return fallback
++}
++
++func collectDarwinPhysicalDNS(tunServers []netip.Addr) []netip.Addr {
++	var primaryIface string
++	if updater != nil {
++		if iface := updater.Get(); iface != nil {
++			primaryIface = iface.Name
++		}
++	}
++
++	var out []netip.Addr
++	ctx, cancel := context.WithTimeout(context.Background(), 1500*time.Millisecond)
++	scutilOut, err := exec.CommandContext(ctx, "/usr/sbin/scutil", "--dns").Output()
++	cancel()
++	if err == nil && len(scutilOut) > 0 {
++		for _, addr := range parseDarwinScutilDNS(string(scutilOut), primaryIface, tunServers) {
++			if !slices.Contains(out, addr) {
++				out = append(out, addr)
++			}
++		}
++	}
++
++	if resolvBytes, err := os.ReadFile("/etc/resolv.conf"); err == nil && len(resolvBytes) > 0 {
++		for _, addr := range parseDarwinResolvConfDNS(string(resolvBytes), tunServers) {
++			if !slices.Contains(out, addr) {
++				out = append(out, addr)
++			}
++		}
++	}
++
++	return effectiveDarwinUpstreams(out)
 +}
 +
 +func parseDarwinDNSServers(configured []string) ([]netip.Addr, error) {
@@ -214,8 +466,10 @@ index 0000000..6c405e3
 +	if len(servers) == 0 {
 +		return nil
 +	}
++	upstreams := collectDarwinPhysicalDNS(servers)
++	t.tunDNSServers = servers
 +	internet.SkipDNSServers(servers)
-+	t.dnsResolver = resolveDarwinOnOwn()
++	t.dnsResolver = resolveDarwinOnOwn(upstreams)
 +	session, err := registerDarwinSystemDNS(t.options.Name, servers)
 +	if err != nil {
 +		t.unsetSystemDNS()
@@ -223,12 +477,20 @@ index 0000000..6c405e3
 +	}
 +	t.dnsSession = session
 +	flushDarwinDNSCache()
-+	xerrors.LogInfo(context.Background(), "[tun] system DNS set to ", servers, " on ", t.options.Name)
++	xerrors.LogInfo(context.Background(), "[tun] system DNS set to ", servers, " on ", t.options.Name, " (physical upstream ", upstreams, ")")
 +	return nil
 +}
 +
++func (t *DarwinTun) refreshUpstreamDNS() {
++	if len(t.tunDNSServers) == 0 {
++		return
++	}
++	internet.SetSkippedDNSFallbacks(collectDarwinPhysicalDNS(t.tunDNSServers))
++}
++
 +func (t *DarwinTun) unsetSystemDNS() {
-+	hadDNS := t.dnsSession != nil || t.dnsResolver != nil
++	hadDNS := t.dnsSession != nil || t.dnsResolver != nil || len(t.tunDNSServers) > 0
++	t.tunDNSServers = nil
 +	if t.dnsSession != nil {
 +		t.dnsSession.close()
 +		t.dnsSession = nil
@@ -238,6 +500,7 @@ index 0000000..6c405e3
 +		t.dnsResolver = nil
 +	}
 +	if hadDNS {
++		internet.SetSkippedDNSFallbacks(nil)
 +		internet.SkipDNSServers(nil)
 +		flushDarwinDNSCache()
 +	}
@@ -521,16 +784,15 @@ index 0000000..37ea080
 +DATA	·libc_dlsym_trampoline_addr(SB)/8, $libc_dlsym_trampoline<>(SB)
 diff --git a/proxy/tun/tun_darwin_dns_test.go b/proxy/tun/tun_darwin_dns_test.go
 new file mode 100644
-index 0000000..4006461
+index 0000000..4f0bc36
 --- /dev/null
 +++ b/proxy/tun/tun_darwin_dns_test.go
-@@ -0,0 +1,77 @@
+@@ -0,0 +1,111 @@
 +//go:build darwin && !ios
 +
 +package tun
 +
 +import (
-+	"context"
 +	"net"
 +	"net/netip"
 +	"strings"
@@ -558,19 +820,54 @@ index 0000000..4006461
 +	}
 +}
 +
-+func TestResolveDarwinOnOwnSkipsTunDNSAndRestores(t *testing.T) {
-+	preferGo, dial := net.DefaultResolver.PreferGo, net.DefaultResolver.Dial
-+	internet.SkipDNSServers([]netip.Addr{netip.MustParseAddr("172.19.0.1")})
-+	t.Cleanup(func() { internet.SkipDNSServers(nil) })
++func TestParseDarwinPhysicalDNSAndRedirect(t *testing.T) {
++	tunServers := []netip.Addr{netip.MustParseAddr("172.19.0.1")}
++	scutilSample := `
++DNS configuration
 +
-+	saved := resolveDarwinOnOwn()
++resolver #1
++  nameserver[0] : 172.19.0.1
++  nameserver[1] : 198.18.0.2
++  order    : 1
++
++resolver #2
++  domain   : corp.internal
++  nameserver[0] : 10.50.0.1
++
++DNS configuration (for scoped queries)
++
++resolver #1
++  search domain[0] : lan
++  nameserver[0] : 192.168.1.1
++  nameserver[1] : 77.88.8.8
++  if_index : 14 (en0)
++`
++	got := parseDarwinScutilDNS(scutilSample, "en0", tunServers)
++	if len(got) != 2 || got[0] != netip.MustParseAddr("192.168.1.1") || got[1] != netip.MustParseAddr("77.88.8.8") {
++		t.Fatalf("unexpected scutil physical DNS: %v", got)
++	}
++
++	fromResolv := parseDarwinResolvConfDNS("nameserver 172.19.0.1\nnameserver 9.9.9.9 # router\n", tunServers)
++	if len(fromResolv) != 1 || fromResolv[0] != netip.MustParseAddr("9.9.9.9") {
++		t.Fatalf("unexpected resolv.conf physical DNS: %v", fromResolv)
++	}
++
++	preferGo, dial := net.DefaultResolver.PreferGo, net.DefaultResolver.Dial
++	internet.SkipDNSServers(tunServers)
++	t.Cleanup(func() {
++		internet.SetSkippedDNSFallbacks(nil)
++		internet.SkipDNSServers(nil)
++	})
++
++	saved := resolveDarwinOnOwn(got)
 +	if !net.DefaultResolver.PreferGo || net.DefaultResolver.Dial == nil {
 +		saved.restore()
 +		t.Fatal("net.DefaultResolver was not updated")
 +	}
-+	if _, err := net.DefaultResolver.Dial(context.Background(), "udp", "172.19.0.1:53"); err == nil {
++	redirected, ok := internet.RedirectSkippedDNSServer("172.19.0.1:53")
++	if !ok || redirected != "192.168.1.1:53" {
 +		saved.restore()
-+		t.Fatal("expected TUN DNS address to be skipped")
++		t.Fatalf("expected redirect to 192.168.1.1:53, got %q (%v)", redirected, ok)
 +	}
 +	saved.restore()
 +	if net.DefaultResolver.PreferGo != preferGo || (net.DefaultResolver.Dial == nil) != (dial == nil) {
@@ -604,10 +901,10 @@ index 0000000..4006461
 +}
 diff --git a/proxy/tun/tun_ios_dns.go b/proxy/tun/tun_ios_dns.go
 new file mode 100644
-index 0000000..b5b831b
+index 0000000..7db91c6
 --- /dev/null
 +++ b/proxy/tun/tun_ios_dns.go
-@@ -0,0 +1,11 @@
+@@ -0,0 +1,13 @@
 +//go:build ios
 +
 +package tun
@@ -618,4 +915,53 @@ index 0000000..b5b831b
 +
 +func (t *DarwinTun) setSystemDNS() error { return nil }
 +
++func (t *DarwinTun) refreshUpstreamDNS() {}
++
 +func (t *DarwinTun) unsetSystemDNS() {}
+diff --git a/transport/internet/dns_skip.go b/transport/internet/dns_skip.go
+index f7be474..8efcdc4 100644
+--- a/transport/internet/dns_skip.go
++++ b/transport/internet/dns_skip.go
+@@ -6,7 +6,10 @@ import (
+ 	"sync/atomic"
+ )
+ 
+-var skippedDNSServers atomic.Pointer[[]netip.Addr]
++var (
++	skippedDNSServers   atomic.Pointer[[]netip.Addr]
++	skippedDNSFallbacks atomic.Pointer[[]netip.Addr]
++)
+ 
+ // SkipDNSServers has the queries Xray sends to the system's DNS servers on its
+ // own, like those of localdns, skip servers until it is called again. The DNS
+@@ -30,3 +33,30 @@ func IsSkippedDNSServer(address string) bool {
+ 	server, err := netip.ParseAddrPort(address)
+ 	return err == nil && slices.Contains(*skipped, server.Addr().Unmap())
+ }
++
++// SetSkippedDNSFallbacks registers physical upstream DNS servers used when the
++// OS overwrites /etc/resolv.conf with the TUN DNS address (Darwin SCDynamicStore).
++func SetSkippedDNSFallbacks(servers []netip.Addr) {
++	if len(servers) == 0 {
++		skippedDNSFallbacks.Store(nil)
++		return
++	}
++	copied := make([]netip.Addr, len(servers))
++	for i, server := range servers {
++		copied[i] = server.Unmap()
++	}
++	skippedDNSFallbacks.Store(&copied)
++}
++
++// RedirectSkippedDNSServer replaces a skipped TUN DNS host:port with the first
++// physical upstream DNS server on port 53 when fallbacks were registered.
++func RedirectSkippedDNSServer(address string) (string, bool) {
++	if !IsSkippedDNSServer(address) {
++		return address, false
++	}
++	fallbacks := skippedDNSFallbacks.Load()
++	if fallbacks == nil || len(*fallbacks) == 0 {
++		return "", false
++	}
++	return netip.AddrPortFrom((*fallbacks)[0], 53).String(), true
++}

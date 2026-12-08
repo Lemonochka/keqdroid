@@ -237,7 +237,7 @@ void main() {
       final exe = Platform.isWindows ? 'ping' : '/bin/sh';
       final args = Platform.isWindows
           ? ['-n', '30', '127.0.0.1']
-          : ['-c', 'sleep 30'];
+          : ['-c', 'exec sleep 30'];
 
       final code = await LinuxTunnelBackend.runBoundedCommand(
         exe,

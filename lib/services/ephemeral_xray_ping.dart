@@ -12,6 +12,7 @@ import '../tunnel/linux_core_paths.dart';
 import '../tunnel/macos_core_paths.dart';
 import '../tunnel/windows_core_paths.dart';
 import '../tunnel/vpn_backend.dart';
+import '../utils/clean_core_environment.dart';
 import '../utils/pooled.dart';
 import 'http_probe_response_reader.dart';
 import 'windows_desktop_service.dart';
@@ -233,6 +234,8 @@ class EphemeralXrayPing {
         coreBin,
         _coreArgs(core, configFile.path, sessionDir.path),
         workingDirectory: sessionDir.path,
+        environment: buildCleanCoreEnvironment(tempOrHomeDir: sessionDir.path),
+        includeParentEnvironment: false,
         mode: ProcessStartMode.normal,
       );
       unawaited(_attachCoreProcess(process.pid));
@@ -418,6 +421,10 @@ class EphemeralXrayPing {
           coreBin,
           _coreArgs(core, configFile.path, sessionDir.path),
           workingDirectory: sessionDir.path,
+          environment: buildCleanCoreEnvironment(
+            tempOrHomeDir: sessionDir.path,
+          ),
+          includeParentEnvironment: false,
           mode: ProcessStartMode.normal,
         );
         unawaited(_attachCoreProcess(process.pid));
@@ -525,6 +532,8 @@ class EphemeralXrayPing {
         coreBin,
         _coreArgs(core, configFile.path, sessionDir.path),
         workingDirectory: sessionDir.path,
+        environment: buildCleanCoreEnvironment(tempOrHomeDir: sessionDir.path),
+        includeParentEnvironment: false,
         mode: ProcessStartMode.normal,
       );
       unawaited(_attachCoreProcess(process.pid));
@@ -1013,11 +1022,10 @@ class EphemeralXrayPing {
     var delay = const Duration(milliseconds: 20);
     while (DateTime.now().isBefore(deadline)) {
       if (process != null) {
-        final code = await process.exitCode.timeout(
-          const Duration(milliseconds: 1),
-          onTimeout: () => -1,
-        );
-        if (code >= 0) return (ready: false, exitCode: code);
+        final code = await process.exitCode
+            .then<int?>((c) => c)
+            .timeout(const Duration(milliseconds: 1), onTimeout: () => null);
+        if (code != null) return (ready: false, exitCode: code);
       }
       try {
         final s = await Socket.connect(
@@ -1038,6 +1046,14 @@ class EphemeralXrayPing {
     return (ready: false, exitCode: null);
   }
 
+  @visibleForTesting
+  static Future<({bool ready, int? exitCode})> waitForPortForTest(
+    String host,
+    int port,
+    Duration maxWait, {
+    Process? process,
+  }) => _waitForPort(host, port, maxWait, process: process);
+
   static String _startupError(int? exitCode, int port, _CoreLog log) =>
       exitCode != null
       ? 'Core exited with code $exitCode before opening port $port${log.tail}'
@@ -1047,13 +1063,15 @@ class EphemeralXrayPing {
     if (process == null) return;
     try {
       process.kill(ProcessSignal.sigterm);
-      await process.exitCode.timeout(
-        const Duration(seconds: 3),
-        onTimeout: () {
-          process.kill(ProcessSignal.sigkill);
-          return -1;
-        },
-      );
+      await process.exitCode
+          .then<int?>((c) => c)
+          .timeout(
+            const Duration(seconds: 3),
+            onTimeout: () {
+              process.kill(ProcessSignal.sigkill);
+              return null;
+            },
+          );
     } catch (_) {}
     await Future<void>.delayed(const Duration(milliseconds: 80));
   }

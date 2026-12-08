@@ -8,15 +8,15 @@ had to take over what sing-box's process rules did. Three things were missing:
   in a rule's process list now makes the rule match a process outside the
   "!" entries. A process the system tables do not know counts as outside, as
   for mihomo's NOT.
-- Windows names and paths ignore case, and the path a file dialog returns can
-  differ in case from the one the system reports. On Windows names, paths,
-  folders and the .exe suffix now compare without case. The suffix is cut
-  without case from the name the system reports too: xray cut only a
-  lowercase .exe, and a rule for winword missed WINWORD.EXE.
+- Windows and macOS APFS names and paths ignore case, and the path a file
+  dialog returns can differ in case from the one the system reports. On Windows
+  and macOS names, paths and folders compare without case; on Windows the .exe
+  suffix is also cut without case from the name the system reports.
 - Each process rule searched the system tables again for the same connection,
   and the access log needs the program too. common/net.FindProcessCached keeps
-  one result per source for 2 seconds. Not on Android: there the app keeps
-  its own answers, by both ends of a connection, and keeps no failed one.
+  one successful result per 5-tuple for 2 seconds and never caches failed
+  lookups. Not on Android: there the app keeps its own answers, by both ends of
+  a connection, and keeps no failed one.
 
 The access log ends with " process: <path>", so the app's Connections screen
 can name the program as it did with sing-box: always for TUN connections, as
@@ -98,7 +98,7 @@ index cae9735..ecfe41d 100644
  			if inTag == "" {
  				accessMessage.Detour = tag
 diff --git a/app/router/condition.go b/app/router/condition.go
-index 99ab6eb..d1ae091 100644
+index 99ab6eb..06cc5fb 100644
 --- a/app/router/condition.go
 +++ b/app/router/condition.go
 @@ -296,6 +296,10 @@ type ProcessNameMatcher struct {
@@ -172,10 +172,10 @@ index 99ab6eb..d1ae091 100644
 +	return strings.TrimSuffix(name, ".exe")
 +}
 +
-+// Windows names and paths ignore case, and the path a file dialog gives differs
-+// from the one the system reports
++// Windows and macOS APFS names and paths ignore case, and the path a file
++// dialog gives can differ from the one the system reports
 +func sameProcessText(a, b string) bool {
-+	if runtime.GOOS == "windows" {
++	if runtime.GOOS == "windows" || runtime.GOOS == "darwin" {
 +		return strings.EqualFold(a, b)
 +	}
 +	return a == b
@@ -255,11 +255,11 @@ index 99ab6eb..d1ae091 100644
  // originalTargetIP is the address the connection was opened to, before
 diff --git a/app/router/condition_process_test.go b/app/router/condition_process_test.go
 new file mode 100644
-index 0000000..c831f7b
+index 0000000..e152a8c
 --- /dev/null
 +++ b/app/router/condition_process_test.go
-@@ -0,0 +1,94 @@
-+//go:build windows || linux
+@@ -0,0 +1,98 @@
++//go:build windows || linux || darwin
 +
 +package router_test
 +
@@ -341,11 +341,15 @@ index 0000000..c831f7b
 +}
 +
 +func TestProcessCaseOnWindows(t *testing.T) {
-+	if runtime.GOOS != "windows" {
-+		t.Skip("names keep their case outside Windows")
++	if runtime.GOOS != "windows" && runtime.GOOS != "darwin" {
++		t.Skip("names keep their case outside Windows and macOS")
 +	}
 +	ctx := selfConnContext(t)
-+	if !NewProcessNameMatcher([]string{strings.ToUpper(selfName(t)) + ".EXE"}).Apply(ctx) {
++	wantName := strings.ToUpper(selfName(t))
++	if runtime.GOOS == "windows" {
++		wantName += ".EXE"
++	}
++	if !NewProcessNameMatcher([]string{wantName}).Apply(ctx) {
 +		t.Fatal("the name in another case did not match")
 +	}
 +	exe, _ := os.Executable()
@@ -414,10 +418,10 @@ index 204212d..bd92523 100644
  
 diff --git a/common/net/find_process_cached.go b/common/net/find_process_cached.go
 new file mode 100644
-index 0000000..9ad0d82
+index 0000000..ee0b808
 --- /dev/null
 +++ b/common/net/find_process_cached.go
-@@ -0,0 +1,61 @@
+@@ -0,0 +1,66 @@
 +package net
 +
 +import (
@@ -429,7 +433,8 @@ index 0000000..9ad0d82
 +
 +// keqdroid patch, see tool/patches/xray-desktop-process.patch. Every process
 +// rule of a connection used to search the system tables again, and so did the
-+// access log: one search per connection now, kept for a moment.
++// access log: one search per connection now, kept for a moment. Failed lookups
++// are not cached so transient socket races do not stick.
 +
 +const processCacheTTL = 2 * time.Second
 +
@@ -437,7 +442,6 @@ index 0000000..9ad0d82
 +	pid     int
 +	name    string
 +	absPath string
-+	err     error
 +	until   time.Time
 +}
 +
@@ -446,23 +450,28 @@ index 0000000..9ad0d82
 +	entries map[string]processResult
 +}{entries: map[string]processResult{}}
 +
++var findProcessForCache = FindProcess
++
 +func FindProcessCached(network, srcIP string, srcPort uint16, destIP string, destPort uint16) (int, string, string, error) {
 +	// Android asks the app, which keeps its own answers by both ends and never
 +	// keeps a failed one (xray-android-uid-owner.patch)
 +	if runtime.GOOS == "android" {
-+		return FindProcess(network, srcIP, srcPort, destIP, destPort)
++		return findProcessForCache(network, srcIP, srcPort, destIP, destPort)
 +	}
-+	key := network + "|" + srcIP + "|" + strconv.Itoa(int(srcPort))
++	key := network + "|" + srcIP + "|" + strconv.Itoa(int(srcPort)) + "|" + destIP + "|" + strconv.Itoa(int(destPort))
 +	now := time.Now()
 +
 +	processCache.Lock()
 +	if hit, ok := processCache.entries[key]; ok && now.Before(hit.until) {
 +		processCache.Unlock()
-+		return hit.pid, hit.name, hit.absPath, hit.err
++		return hit.pid, hit.name, hit.absPath, nil
 +	}
 +	processCache.Unlock()
 +
-+	pid, name, absPath, err := FindProcess(network, srcIP, srcPort, destIP, destPort)
++	pid, name, absPath, err := findProcessForCache(network, srcIP, srcPort, destIP, destPort)
++	if err != nil {
++		return 0, "", "", err
++	}
 +
 +	processCache.Lock()
 +	if len(processCache.entries) >= 4096 {
@@ -475,7 +484,57 @@ index 0000000..9ad0d82
 +			processCache.entries = map[string]processResult{}
 +		}
 +	}
-+	processCache.entries[key] = processResult{pid, name, absPath, err, now.Add(processCacheTTL)}
++	processCache.entries[key] = processResult{pid, name, absPath, now.Add(processCacheTTL)}
 +	processCache.Unlock()
-+	return pid, name, absPath, err
++	return pid, name, absPath, nil
++}
+diff --git a/common/net/find_process_cached_test.go b/common/net/find_process_cached_test.go
+new file mode 100644
+index 0000000..f4055e9
+--- /dev/null
++++ b/common/net/find_process_cached_test.go
+@@ -0,0 +1,44 @@
++package net
++
++import (
++	"testing"
++
++	"github.com/xtls/xray-core/common/errors"
++)
++
++func TestFindProcessCachedSkipsErrorsAndKeysByDestination(t *testing.T) {
++	orig := findProcessForCache
++	t.Cleanup(func() {
++		findProcessForCache = orig
++		processCache.Lock()
++		processCache.entries = map[string]processResult{}
++		processCache.Unlock()
++	})
++
++	calls := 0
++	shouldFail := true
++	findProcessForCache = func(network, srcIP string, srcPort uint16, destIP string, destPort uint16) (int, string, string, error) {
++		calls++
++		if shouldFail {
++			return 0, "", "", errors.New("transient lookup miss")
++		}
++		return 100 + calls, destIP, "/Applications/Test.app/Contents/MacOS/Test", nil
++	}
++
++	if _, _, _, err := FindProcessCached("tcp", "127.0.0.1", 55000, "1.1.1.1", 443); err == nil {
++		t.Fatal("expected first call to fail")
++	}
++	shouldFail = false
++	pid1, name1, _, err := FindProcessCached("tcp", "127.0.0.1", 55000, "1.1.1.1", 443)
++	if err != nil || pid1 == 0 || name1 != "1.1.1.1" {
++		t.Fatalf("failed lookup was cached: pid=%d name=%q err=%v", pid1, name1, err)
++	}
++	pid1Cached, _, _, err := FindProcessCached("tcp", "127.0.0.1", 55000, "1.1.1.1", 443)
++	if err != nil || pid1Cached != pid1 || calls != 2 {
++		t.Fatalf("successful lookup was not cached: pid=%d want=%d calls=%d err=%v", pid1Cached, pid1, calls, err)
++	}
++	pid2, name2, _, err := FindProcessCached("tcp", "127.0.0.1", 55000, "8.8.8.8", 443)
++	if err != nil || pid2 == pid1 || name2 != "8.8.8.8" || calls != 3 {
++		t.Fatalf("different destination shared cache entry: pid2=%d name2=%q calls=%d err=%v", pid2, name2, calls, err)
++	}
 +}
