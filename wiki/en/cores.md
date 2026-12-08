@@ -1,6 +1,6 @@
 # Core patches
 
-keqdroid 0.42.0 ships [Xray-core](https://github.com/XTLS/Xray-core) 26.11.9 and [mihomo](https://wiki.metacubex.one/) 1.19.34. Both are built from source with keqdroid changes. This page describes the main changes, and the full set is in [`tool/patches/`](https://github.com/Lemonochka/keqdroid/tree/master/tool/patches).
+keqdroid 0.43.0 ships [Xray-core](https://github.com/XTLS/Xray-core) 26.11.9 and [mihomo](https://wiki.metacubex.one/) 1.19.34. Both are built from source with keqdroid changes. This page describes the main changes, and the full set is in [`tool/patches/`](https://github.com/Lemonochka/keqdroid/tree/master/tool/patches).
 
 This release builds mihomo with Go 1.26.10 and Xray with Go 1.27.3.
 
@@ -14,7 +14,7 @@ This release builds mihomo with Go 1.26.10 and Xray with Go 1.27.3.
 | [UDP by address](#udp-by-destination-address) | both | everywhere | UDP goes where the routes say |
 | [TUN on desktop](#tun-on-desktop) | Xray | Windows, Linux | split tunneling, honest ping, clean shutdown |
 | [TUN on Linux](#tun-on-linux) | both | Linux | TUN works with strict reverse path filtering, WebRTC doesn't reveal your address, servers on the computer answer people who connect from outside |
-| [TUN on macOS](#tun-on-macos) | Xray | macOS | system DNS queries go through the tunnel |
+| [TUN on macOS](#tun-on-macos) | Xray | macOS | loop-free system DNS, `.app` bundle routing and `utun` burst recovery |
 | [geo database memory](#geo-database-memory) | mihomo | everywhere | `geosite` and `geoip` rules use less memory |
 
 ## REALITY on mihomo
@@ -87,7 +87,7 @@ There are three patches here. The first is in Xray only, the other two are in bo
 
 ## TUN on macOS
 
-When TUN configures the routes, Xray points the system resolver to a DNS address inside the tunnel. The temporary DNS setting is removed when the core stops. For mihomo, the app enables system DNS interception in the configuration.
+When TUN configures the routes, Xray points the system resolver to a DNS address inside the tunnel and sends its own `localhost` lookups to the physical router DNS so they don't loop back into the tunnel. Per-app routes match an `.app` bundle together with its helper processes, and `utun` buffer bursts (`ENOBUFS`) no longer terminate the session. The temporary DNS setting is removed when the core stops. For mihomo, the app enables system DNS interception in the configuration.
 
 ## Geo database memory
 
