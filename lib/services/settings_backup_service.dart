@@ -172,6 +172,7 @@ class SettingsBackupService {
     'modernConnectPanel',
     'bottomBarStyle',
     'desktopRailExpanded',
+    'subscriptionsOrderLocked',
     'serverIconThemeColors',
     'uiScale',
     'hapticFeedback',

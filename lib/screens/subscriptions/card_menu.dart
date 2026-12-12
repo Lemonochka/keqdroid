@@ -6,6 +6,7 @@ void _showSubscriptionCardMenu(
   required VoidCallback onEdit,
   required VoidCallback onShare,
   required VoidCallback onDelete,
+  VoidCallback? onUnlockOrder,
 }) {
   final l10n = AppLocalizations.of(context)!;
   showModalBottomSheet<void>(
@@ -59,6 +60,16 @@ void _showSubscriptionCardMenu(
                     onShare();
                   },
                 ),
+                if (onUnlockOrder != null)
+                  ExpressiveActionTile(
+                    icon: Icons.lock_rounded,
+                    title: l10n.subscriptionLockOrder,
+                    selected: true,
+                    onTap: () {
+                      Navigator.pop(ctx);
+                      onUnlockOrder();
+                    },
+                  ),
               ],
             ),
             const SizedBox(height: 12),

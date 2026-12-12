@@ -156,6 +156,9 @@ Future<int?> restoreBackupInteractive(
   await storage.reloadFromDisk();
   container.invalidate(serversProvider);
   container.invalidate(subscriptionsProvider);
+  container.invalidate(collapsedServerGroupsProvider);
+  container.invalidate(collapsedSubscriptionCardsProvider);
+  container.invalidate(serverSortModesProvider);
   container.invalidate(splitTunnelingProvider);
   // без сброса импортированное доехало бы до диска, а на экране осталось прежнее до перезапуска
   container.invalidate(settingsNotifierProvider);

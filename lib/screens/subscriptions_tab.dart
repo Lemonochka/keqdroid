@@ -65,6 +65,12 @@ class SubscriptionsTab extends ConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) {
     final l10n = AppLocalizations.of(context)!;
     final subsAsync = ref.watch(subscriptionsProvider);
+    final orderLocked = ref.watch(
+      settingsNotifierProvider.select(
+        (a) => a.value?.subscriptionsOrderLocked ?? false,
+      ),
+    );
+    final desktopOrderLocked = PlatformBootstrap.isDesktop && orderLocked;
 
     final bgColor = AppTheme.bg(context);
     final textColor = AppTheme.text(context);
@@ -117,88 +123,128 @@ class SubscriptionsTab extends ConsumerWidget {
                           : SmoothScroll(
                               // низ гаснет под плавающей лентой; системный отступ уже снял SafeArea,
                               // прятать его второй раз значило гасить на 24 dp выше, чем у серверов
-                              builder: (context, controller) => ScrollEdgeFade(
-                                bottom: FloatingBar.shown(context) ? 28 : 0,
-                                child: ReorderZoomFix(
-                                  builder: (context, fix) => ReorderableListView.builder(
-                                    scrollController: controller,
-                                    physics: const ClampingScrollPhysics(),
-                                    padding: EdgeInsets.fromLTRB(
-                                      16,
-                                      8,
-                                      16,
-                                      FloatingBar.shown(context)
-                                          ? 24 + FloatingBar.clearance(context)
-                                          : 100,
-                                    ),
-                                    buildDefaultDragHandles: false,
-                                    onReorderStart: (_) {
-                                      ref
-                                          .read(
-                                            subscriptionReorderInProgressProvider
-                                                .notifier,
-                                          )
-                                          .set(true);
-                                    },
-                                    onReorderEnd: (_) {
-                                      ref
-                                          .read(
-                                            subscriptionReorderInProgressProvider
-                                                .notifier,
-                                          )
-                                          .set(false);
-                                    },
-                                    // onReorderItem уже поправил newIndex, иначе вычтем единицу дважды
-                                    onReorderItem: (oldIndex, newIndex) {
-                                      ref
-                                          .read(subscriptionsProvider.notifier)
-                                          .reorder(
-                                            oldIndex,
-                                            newIndex,
-                                            fromReorderableList: false,
-                                          );
-                                    },
-                                    proxyDecorator: (child, index, animation) {
-                                      return fix(
-                                        AnimatedBuilder(
-                                          animation: animation,
-                                          builder: (context, child) {
-                                            final scale =
-                                                Tween<double>(
-                                                  begin: 1.0,
-                                                  end: 1.02,
-                                                ).evaluate(
-                                                  CurvedAnimation(
-                                                    parent: animation,
-                                                    curve: Curves.easeOut,
-                                                  ),
-                                                );
-                                            return Transform.scale(
-                                              scale: scale,
-                                              child: Material(
-                                                color: Colors.transparent,
-                                                elevation: 8,
-                                                shadowColor: Colors.black26,
-                                                borderRadius:
-                                                    BorderRadius.circular(
-                                                      ExpressiveShape
-                                                          .largeIncreased,
-                                                    ),
-                                                child: child,
+                              builder: (context, controller) {
+                                final listPadding = EdgeInsets.fromLTRB(
+                                  16,
+                                  8,
+                                  16,
+                                  FloatingBar.shown(context)
+                                      ? 24 + FloatingBar.clearance(context)
+                                      : 100,
+                                );
+                                return ScrollEdgeFade(
+                                  bottom: FloatingBar.shown(context) ? 28 : 0,
+                                  child: desktopOrderLocked
+                                      ? ListView.builder(
+                                          controller: controller,
+                                          physics:
+                                              const ClampingScrollPhysics(),
+                                          padding: listPadding,
+                                          itemCount: subs.length,
+                                          itemBuilder: (_, i) => items[i] ??=
+                                              _listItem(
+                                                context,
+                                                ref,
+                                                subs,
+                                                i,
+                                                orderLocked: true,
                                               ),
-                                            );
-                                          },
-                                          child: child,
+                                        )
+                                      : ReorderZoomFix(
+                                          builder: (context, fix) =>
+                                              ReorderableListView.builder(
+                                                scrollController: controller,
+                                                physics:
+                                                    const ClampingScrollPhysics(),
+                                                padding: listPadding,
+                                                buildDefaultDragHandles: false,
+                                                onReorderStart: (_) {
+                                                  ref
+                                                      .read(
+                                                        subscriptionReorderInProgressProvider
+                                                            .notifier,
+                                                      )
+                                                      .set(true);
+                                                },
+                                                onReorderEnd: (_) {
+                                                  ref
+                                                      .read(
+                                                        subscriptionReorderInProgressProvider
+                                                            .notifier,
+                                                      )
+                                                      .set(false);
+                                                },
+                                                // onReorderItem уже поправил newIndex, иначе вычтем единицу дважды
+                                                onReorderItem:
+                                                    (oldIndex, newIndex) {
+                                                      if (desktopOrderLocked) {
+                                                        return;
+                                                      }
+                                                      ref
+                                                          .read(
+                                                            subscriptionsProvider
+                                                                .notifier,
+                                                          )
+                                                          .reorder(
+                                                            oldIndex,
+                                                            newIndex,
+                                                            fromReorderableList:
+                                                                false,
+                                                          );
+                                                    },
+                                                proxyDecorator:
+                                                    (child, index, animation) {
+                                                      return fix(
+                                                        AnimatedBuilder(
+                                                          animation: animation,
+                                                          builder: (context, child) {
+                                                            final scale =
+                                                                Tween<double>(
+                                                                  begin: 1.0,
+                                                                  end: 1.02,
+                                                                ).evaluate(
+                                                                  CurvedAnimation(
+                                                                    parent:
+                                                                        animation,
+                                                                    curve: Curves
+                                                                        .easeOut,
+                                                                  ),
+                                                                );
+                                                            return Transform.scale(
+                                                              scale: scale,
+                                                              child: Material(
+                                                                color: Colors
+                                                                    .transparent,
+                                                                elevation: 8,
+                                                                shadowColor:
+                                                                    Colors
+                                                                        .black26,
+                                                                borderRadius: BorderRadius.circular(
+                                                                  ExpressiveShape
+                                                                      .largeIncreased,
+                                                                ),
+                                                                child: child,
+                                                              ),
+                                                            );
+                                                          },
+                                                          child: child,
+                                                        ),
+                                                        animation,
+                                                      );
+                                                    },
+                                                itemCount: subs.length,
+                                                itemBuilder: (_, i) =>
+                                                    items[i] ??= _listItem(
+                                                      context,
+                                                      ref,
+                                                      subs,
+                                                      i,
+                                                      orderLocked: false,
+                                                    ),
+                                              ),
                                         ),
-                                        animation,
-                                      );
-                                    },
-                                    itemCount: subs.length,
-                                    itemBuilder: (_, i) => items[i] ??=
-                                        _listItem(context, ref, subs, i),
-                                  ),
-                                ),
-                              ),
+                                );
+                              },
                             ),
                     ),
                   ),
@@ -227,8 +273,9 @@ class SubscriptionsTab extends ConsumerWidget {
     BuildContext context,
     WidgetRef ref,
     List<Subscription> subs,
-    int i,
-  ) {
+    int i, {
+    required bool orderLocked,
+  }) {
     final sub = subs[i];
     final item = _SubItem(
       sub: sub,
@@ -245,7 +292,7 @@ class SubscriptionsTab extends ConsumerWidget {
     return Padding(
       key: ValueKey(sub.id),
       padding: EdgeInsets.only(bottom: i < subs.length - 1 ? 12 : 0),
-      child: PlatformBootstrap.isDesktop
+      child: PlatformBootstrap.isDesktop || orderLocked
           ? item
           : ReorderableDelayedDragStartListener(index: i, child: item),
     );
@@ -1171,6 +1218,12 @@ class _SubCardHeader extends ConsumerWidget {
     final accentColor = AppTheme.accent(context);
     final redColor = AppTheme.red(context);
     final isDesktop = PlatformBootstrap.isDesktop;
+    final orderLocked = ref.watch(
+      settingsNotifierProvider.select(
+        (a) => a.value?.subscriptionsOrderLocked ?? false,
+      ),
+    );
+    final canDragDesktop = isDesktop && !orderLocked;
     void toggleFold() => ref
         .read(collapsedSubscriptionCardsProvider.notifier)
         .update((m) => {...m, sub.id: !collapsed});
@@ -1192,7 +1245,7 @@ class _SubCardHeader extends ConsumerWidget {
               : EdgeInsets.fromLTRB(16, 14, isDesktop ? 16 : 8, 0),
           child: Row(
             children: [
-              if (isDesktop) ...[
+              if (canDragDesktop) ...[
                 ReorderableDragStartListener(
                   index: listIndex,
                   child: Padding(
@@ -1206,7 +1259,7 @@ class _SubCardHeader extends ConsumerWidget {
                 ),
               ],
               _subHeaderDragTarget(
-                isDesktop: isDesktop,
+                isDesktop: canDragDesktop,
                 listIndex: listIndex,
                 child: Row(
                   children: [
@@ -1436,13 +1489,30 @@ class _SubItemState extends ConsumerState<_SubItem> {
   void _showEditDialog(BuildContext context) =>
       _showSubscriptionEditSheet(context, ref, widget.sub);
 
-  void _showCardMenu(BuildContext context) => _showSubscriptionCardMenu(
-    context,
-    sub: widget.sub,
-    onEdit: () => _showEditDialog(context),
-    onShare: () => _showShareSheet(context),
-    onDelete: () => _showDeleteConfirmation(context),
-  );
+  void _showCardMenu(BuildContext context) {
+    final settings = ref.read(settingsNotifierProvider).value;
+    final showUnlock =
+        PlatformBootstrap.isDesktop &&
+        (settings?.subscriptionsOrderLocked ?? false);
+    _showSubscriptionCardMenu(
+      context,
+      sub: widget.sub,
+      onEdit: () => _showEditDialog(context),
+      onShare: () => _showShareSheet(context),
+      onDelete: () => _showDeleteConfirmation(context),
+      onUnlockOrder: showUnlock
+          ? () {
+              final cur = ref.read(settingsNotifierProvider).value;
+              if (cur == null) return;
+              unawaited(
+                ref
+                    .read(settingsNotifierProvider.notifier)
+                    .save(cur.copyWith(subscriptionsOrderLocked: false)),
+              );
+            }
+          : null,
+    );
+  }
 
   void _showShareSheet(BuildContext context) => _showSubscriptionShareSheet(
     context,

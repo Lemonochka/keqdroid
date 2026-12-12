@@ -1776,5 +1776,8 @@
       "error": {}
     }
   },
-  "backupFromReleaseBuild": "This backup was made by a keqdroid release, and this build does not have its key"
+  "backupFromReleaseBuild": "This backup was made by a keqdroid release, and this build does not have its key",
+  "subscriptionMoveUp": "Move up",
+  "subscriptionMoveDown": "Move down",
+  "subscriptionLockOrder": "Lock order"
 }

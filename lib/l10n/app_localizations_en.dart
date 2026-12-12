@@ -3410,4 +3410,13 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get backupFromReleaseBuild => 'This backup was made by a keqdroid release, and this build does not have its key';
+
+  @override
+  String get subscriptionMoveUp => 'Move up';
+
+  @override
+  String get subscriptionMoveDown => 'Move down';
+
+  @override
+  String get subscriptionLockOrder => 'Lock order';
 }

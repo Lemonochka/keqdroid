@@ -79,6 +79,9 @@ class _ServersListPanel extends ConsumerWidget {
           textScaler: textScaler,
         );
         final rowExtent = layout.isCards ? cardHeight : ServerRow.height;
+        if (TickerMode.valuesOf(context).enabled) {
+          ServerGroupAnchors.instance.requestUpdate();
+        }
 
         final list = ServerGroupAnchorScope(
           leadingInset: topPadding + 12,

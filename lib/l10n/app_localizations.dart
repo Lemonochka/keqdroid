@@ -6358,6 +6358,24 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'This backup was made by a keqdroid release, and this build does not have its key'**
   String get backupFromReleaseBuild;
+
+  /// No description provided for @subscriptionMoveUp.
+  ///
+  /// In en, this message translates to:
+  /// **'Move up'**
+  String get subscriptionMoveUp;
+
+  /// No description provided for @subscriptionMoveDown.
+  ///
+  /// In en, this message translates to:
+  /// **'Move down'**
+  String get subscriptionMoveDown;
+
+  /// No description provided for @subscriptionLockOrder.
+  ///
+  /// In en, this message translates to:
+  /// **'Lock order'**
+  String get subscriptionLockOrder;
 }
 
 class _AppLocalizationsDelegate extends LocalizationsDelegate<AppLocalizations> {

@@ -1593,5 +1593,8 @@
   "backupTransferUnreachable": "设备无响应。两台设备需连接同一 Wi-Fi 网络，电脑上还需在防火墙中允许 keqdroid",
   "backupTransferExpired": "此二维码已被使用或已关闭。请在另一台设备上重新打开",
   "backupTransferRejected": "无法传输备份：{error}",
-  "backupFromReleaseBuild": "此备份由 keqdroid 正式版生成，而当前版本没有它的密钥"
+  "backupFromReleaseBuild": "此备份由 keqdroid 正式版生成，而当前版本没有它的密钥",
+  "subscriptionMoveUp": "上移",
+  "subscriptionMoveDown": "下移",
+  "subscriptionLockOrder": "锁定顺序"
 }

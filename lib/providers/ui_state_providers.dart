@@ -1,5 +1,21 @@
+import 'dart:async';
+
 import 'package:flutter/widgets.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+
+import '../services/storage_service.dart';
+
+final storageProvider = Provider<StorageService>((ref) {
+  throw UnimplementedError('Override storageProvider before runApp');
+});
+
+StorageService? _tryStorage(Ref ref) {
+  try {
+    return ref.read(storageProvider);
+  } on Object {
+    return null;
+  }
+}
 
 abstract class StringSetNotifier extends Notifier<Set<String>> {
   @override
@@ -31,9 +47,35 @@ class SubscriptionRefreshErrorsNotifier extends Notifier<Map<String, Object>> {
       state = fn(state);
 }
 
-class CollapsedServerGroupsNotifier extends StringBoolMapNotifier {}
+class CollapsedServerGroupsNotifier extends StringBoolMapNotifier {
+  @override
+  Map<String, bool> build() =>
+      _tryStorage(ref)?.getCollapsedServerGroups() ?? {};
 
-class CollapsedSubscriptionCardsNotifier extends StringBoolMapNotifier {}
+  @override
+  void update(Map<String, bool> Function(Map<String, bool> state) fn) {
+    state = fn(state);
+    final storage = _tryStorage(ref);
+    if (storage != null) {
+      unawaited(storage.setCollapsedServerGroups(state));
+    }
+  }
+}
+
+class CollapsedSubscriptionCardsNotifier extends StringBoolMapNotifier {
+  @override
+  Map<String, bool> build() =>
+      _tryStorage(ref)?.getCollapsedSubscriptionCards() ?? {};
+
+  @override
+  void update(Map<String, bool> Function(Map<String, bool> state) fn) {
+    state = fn(state);
+    final storage = _tryStorage(ref);
+    if (storage != null) {
+      unawaited(storage.setCollapsedSubscriptionCards(state));
+    }
+  }
+}
 
 class ExpandedRoutingProfilesNotifier extends StringBoolMapNotifier {}
 

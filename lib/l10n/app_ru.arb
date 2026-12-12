@@ -1595,5 +1595,8 @@
   "backupTransferUnreachable": "Устройство не отвечает. Оба должны быть в одной сети Wi-Fi, а на компьютере keqdroid должен быть разрешён в брандмауэре",
   "backupTransferExpired": "Код уже использован или закрыт. Откройте его на другом устройстве заново",
   "backupTransferRejected": "Не удалось передать копию: {error}",
-  "backupFromReleaseBuild": "Эту копию сделал выпуск keqdroid, а в этой сборке нет его ключа"
+  "backupFromReleaseBuild": "Эту копию сделал выпуск keqdroid, а в этой сборке нет его ключа",
+  "subscriptionMoveUp": "Переместить выше",
+  "subscriptionMoveDown": "Переместить ниже",
+  "subscriptionLockOrder": "Закрепить порядок"
 }

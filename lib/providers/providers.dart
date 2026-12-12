@@ -130,10 +130,6 @@ Future<String?> resolveFirstServerAddress(
   systemLookup: lookup,
 );
 
-final storageProvider = Provider<StorageService>((ref) {
-  throw UnimplementedError('Override storageProvider before runApp');
-});
-
 class ServerSortModesNotifier extends Notifier<Map<String, String>> {
   @override
   Map<String, String> build() => ref.read(storageProvider).getServerSortModes();

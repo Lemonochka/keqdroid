@@ -76,6 +76,7 @@ class AppSettings {
   final bool modernConnectPanel;
   final String bottomBarStyle;
   final bool desktopRailExpanded;
+  final bool subscriptionsOrderLocked;
   final bool amoledBlack;
   final bool seasonalDecor;
   final bool hapticFeedback;
@@ -158,6 +159,7 @@ class AppSettings {
     this.modernConnectPanel = false,
     this.bottomBarStyle = bottomBarModern,
     this.desktopRailExpanded = true,
+    this.subscriptionsOrderLocked = false,
     this.amoledBlack = false,
     this.seasonalDecor = true,
     this.hapticFeedback = true,
@@ -231,6 +233,7 @@ class AppSettings {
     'modernConnectPanel': modernConnectPanel,
     'bottomBarStyle': bottomBarStyle,
     'desktopRailExpanded': desktopRailExpanded,
+    'subscriptionsOrderLocked': subscriptionsOrderLocked,
     'amoledBlack': amoledBlack,
     'seasonalDecor': seasonalDecor,
     'hapticFeedback': hapticFeedback,
@@ -332,6 +335,8 @@ class AppSettings {
       modernConnectPanel: json['modernConnectPanel'] as bool? ?? false,
       bottomBarStyle: json['bottomBarStyle'] as String? ?? bottomBarModern,
       desktopRailExpanded: json['desktopRailExpanded'] as bool? ?? true,
+      subscriptionsOrderLocked:
+          json['subscriptionsOrderLocked'] as bool? ?? false,
       amoledBlack: json['amoledBlack'] as bool? ?? false,
       seasonalDecor: json['seasonalDecor'] as bool? ?? true,
       hapticFeedback: json['hapticFeedback'] as bool? ?? true,
@@ -502,6 +507,7 @@ class AppSettings {
     bool? modernConnectPanel,
     String? bottomBarStyle,
     bool? desktopRailExpanded,
+    bool? subscriptionsOrderLocked,
     bool? amoledBlack,
     bool? seasonalDecor,
     bool? hapticFeedback,
@@ -583,6 +589,8 @@ class AppSettings {
     modernConnectPanel: modernConnectPanel ?? this.modernConnectPanel,
     bottomBarStyle: bottomBarStyle ?? this.bottomBarStyle,
     desktopRailExpanded: desktopRailExpanded ?? this.desktopRailExpanded,
+    subscriptionsOrderLocked:
+        subscriptionsOrderLocked ?? this.subscriptionsOrderLocked,
     amoledBlack: amoledBlack ?? this.amoledBlack,
     seasonalDecor: seasonalDecor ?? this.seasonalDecor,
     hapticFeedback: hapticFeedback ?? this.hapticFeedback,
@@ -666,6 +674,7 @@ class AppSettings {
           modernConnectPanel == other.modernConnectPanel &&
           bottomBarStyle == other.bottomBarStyle &&
           desktopRailExpanded == other.desktopRailExpanded &&
+          subscriptionsOrderLocked == other.subscriptionsOrderLocked &&
           amoledBlack == other.amoledBlack &&
           seasonalDecor == other.seasonalDecor &&
           hapticFeedback == other.hapticFeedback &&
@@ -742,6 +751,7 @@ class AppSettings {
     modernConnectPanel,
     bottomBarStyle,
     desktopRailExpanded,
+    subscriptionsOrderLocked,
     amoledBlack,
     seasonalDecor,
     hapticFeedback,

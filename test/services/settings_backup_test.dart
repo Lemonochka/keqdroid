@@ -102,6 +102,7 @@ void main() {
         themePresetId: 'ocean',
         appLanguageCode: 'ru',
         showTrafficStats: false,
+        subscriptionsOrderLocked: true,
         // машинное, не должно доехать
         localPort: 3080,
         lanPassword: 'hunter2',
@@ -160,6 +161,7 @@ void main() {
       expect(saved!.themePresetId, 'ocean');
       expect(saved!.appLanguageCode, 'ru');
       expect(saved!.showTrafficStats, isFalse);
+      expect(saved!.subscriptionsOrderLocked, isTrue);
 
       expect(saved!.localPort, 9090);
       expect(saved!.lanPassword, 'local-secret');

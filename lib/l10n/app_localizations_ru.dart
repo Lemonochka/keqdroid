@@ -3432,4 +3432,13 @@ class AppLocalizationsRu extends AppLocalizations {
 
   @override
   String get backupFromReleaseBuild => 'Эту копию сделал выпуск keqdroid, а в этой сборке нет его ключа';
+
+  @override
+  String get subscriptionMoveUp => 'Переместить выше';
+
+  @override
+  String get subscriptionMoveDown => 'Переместить ниже';
+
+  @override
+  String get subscriptionLockOrder => 'Закрепить порядок';
 }

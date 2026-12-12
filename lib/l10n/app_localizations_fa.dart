@@ -3402,4 +3402,13 @@ class AppLocalizationsFa extends AppLocalizations {
 
   @override
   String get backupFromReleaseBuild => 'این پشتیبان را نسخهٔ رسمی keqdroid ساخته و این نسخه کلید آن را ندارد';
+
+  @override
+  String get subscriptionMoveUp => 'انتقال به بالا';
+
+  @override
+  String get subscriptionMoveDown => 'انتقال به پایین';
+
+  @override
+  String get subscriptionLockOrder => 'قفل ترتیب';
 }

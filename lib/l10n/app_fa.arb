@@ -1071,5 +1071,8 @@
   "backupTransferUnreachable": "دستگاه پاسخ نمی‌دهد. هر دو باید به یک شبکهٔ Wi-Fi وصل باشند و روی رایانه keqdroid باید در فایروال مجاز باشد",
   "backupTransferExpired": "این کد قبلاً استفاده یا بسته شده است. آن را در دستگاه دیگر دوباره باز کنید",
   "backupTransferRejected": "انتقال پشتیبان ممکن نشد: {error}",
-  "backupFromReleaseBuild": "این پشتیبان را نسخهٔ رسمی keqdroid ساخته و این نسخه کلید آن را ندارد"
+  "backupFromReleaseBuild": "این پشتیبان را نسخهٔ رسمی keqdroid ساخته و این نسخه کلید آن را ندارد",
+  "subscriptionMoveUp": "انتقال به بالا",
+  "subscriptionMoveDown": "انتقال به پایین",
+  "subscriptionLockOrder": "قفل ترتیب"
 }

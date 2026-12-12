@@ -3400,4 +3400,13 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get backupFromReleaseBuild => '此备份由 keqdroid 正式版生成，而当前版本没有它的密钥';
+
+  @override
+  String get subscriptionMoveUp => '上移';
+
+  @override
+  String get subscriptionMoveDown => '下移';
+
+  @override
+  String get subscriptionLockOrder => '锁定顺序';
 }

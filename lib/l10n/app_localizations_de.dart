@@ -3410,4 +3410,13 @@ class AppLocalizationsDe extends AppLocalizations {
 
   @override
   String get backupFromReleaseBuild => 'Diese Sicherung stammt von einer keqdroid-Veröffentlichung, und diesem Build fehlt ihr Schlüssel';
+
+  @override
+  String get subscriptionMoveUp => 'Nach oben';
+
+  @override
+  String get subscriptionMoveDown => 'Nach unten';
+
+  @override
+  String get subscriptionLockOrder => 'Reihenfolge sperren';
 }

@@ -1,5 +1,10 @@
 part of '../subscriptions_tab.dart';
 
+Future<void> showSubscriptionCardLookSheet(
+  BuildContext context,
+  Subscription sub,
+) => _showCardLookSheet(context, sub);
+
 Future<void> _showCardLookSheet(BuildContext context, Subscription sub) {
   return showModalBottomSheet<void>(
     context: context,

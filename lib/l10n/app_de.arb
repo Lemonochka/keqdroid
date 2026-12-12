@@ -1593,5 +1593,8 @@
   "backupTransferUnreachable": "Das Gerät antwortet nicht. Beide müssen im selben WLAN sein, und auf einem Computer muss keqdroid in der Firewall erlaubt sein",
   "backupTransferExpired": "Der Code wurde schon benutzt oder geschlossen. Öffne ihn auf dem anderen Gerät neu",
   "backupTransferRejected": "Die Sicherung konnte nicht übertragen werden: {error}",
-  "backupFromReleaseBuild": "Diese Sicherung stammt von einer keqdroid-Veröffentlichung, und diesem Build fehlt ihr Schlüssel"
+  "backupFromReleaseBuild": "Diese Sicherung stammt von einer keqdroid-Veröffentlichung, und diesem Build fehlt ihr Schlüssel",
+  "subscriptionMoveUp": "Nach oben",
+  "subscriptionMoveDown": "Nach unten",
+  "subscriptionLockOrder": "Reihenfolge sperren"
 }

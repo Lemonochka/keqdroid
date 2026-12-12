@@ -332,6 +332,21 @@ class SubscriptionsNotifier extends AsyncNotifier<List<Subscription>> {
 
   Future<void> remove(String id) async {
     await ref.read(storageProvider).deleteSubscription(id);
+    if (ref.read(collapsedServerGroupsProvider).containsKey(id)) {
+      ref
+          .read(collapsedServerGroupsProvider.notifier)
+          .update((m) => {...m}..remove(id));
+    }
+    if (ref.read(collapsedSubscriptionCardsProvider).containsKey(id)) {
+      ref
+          .read(collapsedSubscriptionCardsProvider.notifier)
+          .update((m) => {...m}..remove(id));
+    }
+    if (ref.read(serverSortModesProvider).containsKey(id)) {
+      ref
+          .read(serverSortModesProvider.notifier)
+          .update((m) => {...m}..remove(id));
+    }
     await ref.read(routingProfilesProvider.notifier).dropProviderProfileOf(id);
     unawaited(CardImageService.remove(id).catchError((_) {}));
     state = AsyncData((state.value ?? []).where((s) => s.id != id).toList());
@@ -448,6 +463,19 @@ class SubscriptionsNotifier extends AsyncNotifier<List<Subscription>> {
     subs.insert(clampedNew, item);
     state = AsyncData(subs);
 
+    await ref.read(storageProvider).saveSubscriptions(subs);
+  }
+
+  Future<void> swap(String firstId, String secondId) async {
+    if (firstId == secondId) return;
+    final subs = <Subscription>[...(state.value ?? [])];
+    final firstIdx = subs.indexWhere((s) => s.id == firstId);
+    final secondIdx = subs.indexWhere((s) => s.id == secondId);
+    if (firstIdx < 0 || secondIdx < 0) return;
+    final tmp = subs[firstIdx];
+    subs[firstIdx] = subs[secondIdx];
+    subs[secondIdx] = tmp;
+    state = AsyncData(subs);
     await ref.read(storageProvider).saveSubscriptions(subs);
   }
 

@@ -14,10 +14,13 @@ import '../../models/server_group.dart';
 import '../../models/subscription.dart';
 import '../../models/subscription_card_theme.dart';
 import '../../providers/providers.dart';
+import '../../screens/subscriptions_tab.dart'
+    show showSubscriptionCardLookSheet, showSubscriptionEditSheet;
 import '../../shared/ui/server_group_anchors.dart';
 import '../../shared/ui/steady_baseline.dart';
 import '../../shared/ui/expressive.dart';
 import '../../tunnel/tunnel_state.dart';
+import 'quick_jump_context_menu.dart';
 
 // быстрый переход каруселью M3 (hero по центру): большая обложка группы, на которой стоит список,
 // и края соседних сверху и снизу; карусель едет за прокруткой списка
@@ -37,7 +40,18 @@ class SidebarGroupNav extends ConsumerStatefulWidget {
   ConsumerState<SidebarGroupNav> createState() => _SidebarGroupNavState();
 }
 
-class _SidebarGroupNavState extends ConsumerState<SidebarGroupNav> {
+typedef _CoverSwap = ({
+  String firstKey,
+  Rect firstFrom,
+  Rect firstFallbackTo,
+  String secondKey,
+  Rect secondFrom,
+  Rect secondFallbackTo,
+  String topKey,
+});
+
+class _SidebarGroupNavState extends ConsumerState<SidebarGroupNav>
+    with TickerProviderStateMixin {
   static const _weights = [1, 6, 1];
   static final _wheelSpring = SpringDescription.withDampingRatio(
     mass: 1,
@@ -52,6 +66,11 @@ class _SidebarGroupNavState extends ConsumerState<SidebarGroupNav> {
       viewportDimension * _weights.first / _weights.reduce((a, b) => a + b);
 
   late final _carousel = _CoverController(onDragEnd: _onDragEnd);
+  AnimationController? _swapCtrl;
+  final GlobalKey _carouselStackKey = GlobalKey();
+  final Map<String, RenderBox> _slotBoxes = {};
+  _CoverSwap? _swap;
+  bool _suppressGroupFollow = false;
   List<ServerGroupRef> _groups = const [];
   int? _groupsTopology;
   List<Subscription>? _groupsSubs;
@@ -67,8 +86,41 @@ class _SidebarGroupNavState extends ConsumerState<SidebarGroupNav> {
   void dispose() {
     ServerGroupAnchors.instance.currentGroup.removeListener(_onGroupChanged);
     _settle?.cancel();
+    _swapCtrl?.dispose();
     _carousel.dispose();
     super.dispose();
+  }
+
+  void _clearSwap() {
+    if (_swap == null) return;
+    _swapCtrl?.stop();
+    setState(() => _swap = null);
+  }
+
+  Rect? _liveSlotRect(String key) {
+    final stackBox =
+        _carouselStackKey.currentContext?.findRenderObject() as RenderBox?;
+    final itemBox = _slotBoxes[key];
+    if (stackBox == null ||
+        itemBox == null ||
+        !stackBox.attached ||
+        !itemBox.attached ||
+        !stackBox.hasSize ||
+        !itemBox.hasSize) {
+      return null;
+    }
+    return itemBox.localToGlobal(Offset.zero, ancestor: stackBox) &
+        itemBox.size;
+  }
+
+  Rect _fallbackSlotRect(int groupIdx) {
+    final stackBox =
+        _carouselStackKey.currentContext?.findRenderObject() as RenderBox?;
+    final w = stackBox?.hasSize == true ? stackBox!.size.width : 220.0;
+    final h = stackBox?.hasSize == true ? stackBox!.size.height : 240.0;
+    final stripH = math.max(8.0, _unitFor(h) - 8.0);
+    final top = groupIdx < _shown ? -stripH - 4.0 : h + 4.0;
+    return Rect.fromLTWH(0, top, w, stripH);
   }
 
   bool get _carouselAtShown {
@@ -81,6 +133,7 @@ class _SidebarGroupNavState extends ConsumerState<SidebarGroupNav> {
   }
 
   void _onGroupChanged() {
+    if (_suppressGroupFollow) return;
     if (!_dragging && _jumps == 0 && _settlingDrag) {
       _settlingDrag = false;
       _carousel.snapTarget = null;
@@ -91,8 +144,13 @@ class _SidebarGroupNavState extends ConsumerState<SidebarGroupNav> {
   void _follow() {
     final key = ServerGroupAnchors.instance.currentGroup.value;
     final i = _groups.indexWhere((g) => g.key == key);
-    // пока колесо крутят, список стоит на прежней группе и тянул бы карусель назад
-    if (i < 0 || _settle != null || _dragging || _settlingDrag || _jumps > 0) {
+    // пока колесо крутят или обложки меняются местами, список не тянет карусель назад
+    if (i < 0 ||
+        _settle != null ||
+        _dragging ||
+        _settlingDrag ||
+        _jumps > 0 ||
+        _swap != null) {
       return;
     }
     if (i == _shown && _carouselAtShown) return;
@@ -111,6 +169,7 @@ class _SidebarGroupNavState extends ConsumerState<SidebarGroupNav> {
 
   // moveCarousel: false, когда карусель уже едет туда сама (колесо, тяга)
   void _open(int i, {bool moveCarousel = true}) {
+    _clearSwap();
     final key = _groups[i].key;
     _settle?.cancel();
     _settle = null;
@@ -181,6 +240,7 @@ class _SidebarGroupNavState extends ConsumerState<SidebarGroupNav> {
       if (_wheel.sign != dy.sign) _wheel = 0;
       _wheel += dy;
       if (_wheel.abs() < 40) return;
+      _clearSwap();
       // после тяги прежняя цель колеса устарела: шаг от той обложки, где карусель сейчас
       if ((_dragging || _settlingDrag) && _carousel.hasClients) {
         final position = _carousel.position;
@@ -265,6 +325,105 @@ class _SidebarGroupNavState extends ConsumerState<SidebarGroupNav> {
     position.beginActivity(activity);
   }
 
+  void _showSubscriptionMenu(int groupIndex, Offset globalPosition) {
+    if (groupIndex < 0 || groupIndex >= _groups.length) return;
+    final sub = _groups[groupIndex].subscription;
+    if (sub == null) return;
+    unawaited(
+      showQuickJumpContextMenu(
+        context,
+        globalPosition: globalPosition,
+        subscriptionId: sub.id,
+        fallbackSubscription: sub,
+        onOpenLook: (current) {
+          if (!mounted) return;
+          unawaited(showSubscriptionCardLookSheet(context, current));
+        },
+        onEditSubscription: (current) {
+          if (!mounted) return;
+          showSubscriptionEditSheet(context, ref, current);
+        },
+        onMove: _moveSubscription,
+      ),
+    );
+  }
+
+  void _moveSubscription(Subscription sub, int delta) {
+    if (!mounted) return;
+    final locked =
+        ref.read(settingsNotifierProvider).value?.subscriptionsOrderLocked ??
+        false;
+    if (locked) return;
+    final oldGroupIdx = _groups.indexWhere((g) => g.key == sub.id);
+    if (oldGroupIdx < 0) return;
+    final neighborGroupIdx = oldGroupIdx + delta;
+    if (neighborGroupIdx < 0 || neighborGroupIdx >= _groups.length) return;
+    final neighborSub = _groups[neighborGroupIdx].subscription;
+    if (neighborSub == null) return;
+
+    _settle?.cancel();
+    _settle = null;
+    _wheel = 0;
+    _dragging = false;
+    _settlingDrag = false;
+    _carousel.fromDrag = false;
+    _carousel.snapTarget = null;
+    _target = _shown;
+
+    final firstRect =
+        _liveSlotRect(sub.id) ?? _fallbackSlotRect(oldGroupIdx);
+    final secondRect =
+        _liveSlotRect(neighborSub.id) ?? _fallbackSlotRect(neighborGroupIdx);
+    final animate = !MediaQuery.disableAnimationsOf(context);
+
+    final cur = ServerGroupAnchors.instance.currentGroup.value;
+    if (cur == sub.id || cur == neighborSub.id) {
+      _suppressGroupFollow = true;
+      try {
+        ServerGroupAnchors.instance.currentGroup.value = cur == sub.id
+            ? neighborSub.id
+            : sub.id;
+      } finally {
+        _suppressGroupFollow = false;
+      }
+    }
+
+    if (animate) {
+      final topKey = secondRect.height <= firstRect.height
+          ? neighborSub.id
+          : sub.id;
+      final ctrl = _swapCtrl ??= AnimationController.unbounded(vsync: this);
+      ctrl.stop();
+      ctrl.value = 0.0;
+      _swap = (
+        firstKey: sub.id,
+        firstFrom: firstRect,
+        firstFallbackTo: secondRect,
+        secondKey: neighborSub.id,
+        secondFrom: secondRect,
+        secondFallbackTo: firstRect,
+        topKey: topKey,
+      );
+      ExpressiveMotion.springTo(
+        ctrl,
+        1.0,
+        spring: ExpressiveMotion.spatialDefault,
+        snapToEnd: true,
+      ).whenComplete(() {
+        if (!mounted) return;
+        setState(() => _swap = null);
+        _follow();
+      });
+    } else {
+      _swapCtrl?.stop();
+      _swap = null;
+    }
+
+    unawaited(
+      ref.read(subscriptionsProvider.notifier).swap(sub.id, neighborSub.id),
+    );
+  }
+
   // высота карусели известна только после раскладки: до неё надпись не знала, куда опуститься
   double? _viewport;
 
@@ -282,6 +441,7 @@ class _SidebarGroupNavState extends ConsumerState<SidebarGroupNav> {
         (n is ScrollUpdateNotification &&
             !_dragging &&
             n.dragDetails != null)) {
+      _clearSwap();
       _dragging = true;
       _settlingDrag = false;
       _carousel.fromDrag = true;
@@ -434,11 +594,16 @@ class _SidebarGroupNavState extends ConsumerState<SidebarGroupNav> {
                 }
                 return null;
               });
+              final activeSwap = _swap;
+              final swappingKeys = activeSwap == null
+                  ? const <String>{}
+                  : {activeSwap.firstKey, activeSwap.secondKey};
               return NotificationListener<ScrollMetricsNotification>(
                 onNotification: _onMetrics,
                 child: NotificationListener<ScrollNotification>(
                   onNotification: _onCarouselScroll,
                   child: Stack(
+                    key: _carouselStackKey,
                     fit: StackFit.expand,
                     children: [
                       ScrollConfiguration(
@@ -464,40 +629,80 @@ class _SidebarGroupNavState extends ConsumerState<SidebarGroupNav> {
                             itemSnapping: true,
                             enableSplash: false,
                             padding: const EdgeInsets.symmetric(vertical: 4),
-                            backgroundColor: scheme.surfaceContainerHigh,
+                            backgroundColor: activeSwap == null
+                                ? scheme.surfaceContainerHigh
+                                : Colors.transparent,
                             // картинка и затемнение сглаживались по краю каждое само, и край светился полоской;
                             // сперва слой, потом скругление, а фон обложки шире её на 1 dp
                             itemClipBehavior: Clip.antiAliasWithSaveLayer,
                             children: [
                               for (var i = 0; i < _groups.length; i++)
-                                Stack(
-                                  fit: StackFit.expand,
-                                  children: [
-                                    _UnsnappedCover(
-                                      motion: _carousel,
-                                      child: _GroupCover(
-                                        group: _groups[i],
-                                        title: _titleFor(_groups[i], l10n),
-                                        labels: labels,
-                                        through:
-                                            connected &&
-                                            _groups[i].key == activeGroupKey,
-                                      ),
-                                    ),
-                                    Material(
-                                      type: MaterialType.transparency,
-                                      child: InkWell(
-                                        radius: splashRadius,
-                                        overlayColor: overlayColor,
-                                        onTap: () => _open(i),
-                                      ),
-                                    ),
-                                  ],
+                                _SlotBoxTracker(
+                                  key: ValueKey(_groups[i].key),
+                                  groupKey: _groups[i].key,
+                                  boxes: _slotBoxes,
+                                  child: swappingKeys.contains(_groups[i].key)
+                                      ? const SizedBox.expand()
+                                      : Stack(
+                                          fit: StackFit.expand,
+                                          children: [
+                                            _UnsnappedCover(
+                                              motion: _carousel,
+                                              child: _GroupCover(
+                                                group: _groups[i],
+                                                title: _titleFor(
+                                                  _groups[i],
+                                                  l10n,
+                                                ),
+                                                labels: labels,
+                                                through:
+                                                    connected &&
+                                                    _groups[i].key ==
+                                                        activeGroupKey,
+                                              ),
+                                            ),
+                                            Material(
+                                              type: MaterialType.transparency,
+                                              child: InkWell(
+                                                radius: splashRadius,
+                                                overlayColor: overlayColor,
+                                                onTap: () => _open(i),
+                                                onSecondaryTapUp:
+                                                    _groups[i].subscription ==
+                                                        null
+                                                    ? null
+                                                    : (details) =>
+                                                          _showSubscriptionMenu(
+                                                            i,
+                                                            details
+                                                                .globalPosition,
+                                                          ),
+                                              ),
+                                            ),
+                                          ],
+                                        ),
                                 ),
                             ],
                           ),
                         ),
                       ),
+                      if (activeSwap != null && _swapCtrl != null)
+                        Positioned.fill(
+                          child: ClipRect(
+                            child: AnimatedBuilder(
+                              animation: _swapCtrl!,
+                              builder: (context, _) => _buildSwapOverlay(
+                                swap: activeSwap,
+                                ctrl: _swapCtrl!,
+                                scheme: scheme,
+                                l10n: l10n,
+                                labels: labels,
+                                connected: connected,
+                                activeGroupKey: activeGroupKey,
+                              ),
+                            ),
+                          ),
+                        ),
                       // колесо забираем поверх карусели, раньше её Scrollable: тянуть и нажимать
                       // сквозь этот слой можно, у Flutter прокрутка колесом и тяга разрешаются вместе
                       Positioned.fill(
@@ -539,6 +744,84 @@ class _SidebarGroupNavState extends ConsumerState<SidebarGroupNav> {
     );
       },
     );
+  }
+
+  Widget _buildSwapOverlay({
+    required _CoverSwap swap,
+    required AnimationController ctrl,
+    required ColorScheme scheme,
+    required AppLocalizations l10n,
+    required double labels,
+    required bool connected,
+    required String? activeGroupKey,
+  }) {
+    final t = ctrl.value;
+    ServerGroupRef? firstGroup;
+    ServerGroupRef? secondGroup;
+    for (final g in _groups) {
+      if (g.key == swap.firstKey) firstGroup = g;
+      if (g.key == swap.secondKey) secondGroup = g;
+    }
+    final firstTo =
+        (t == 0 ? null : _liveSlotRect(swap.firstKey)) ?? swap.firstFallbackTo;
+    final secondTo =
+        (t == 0 ? null : _liveSlotRect(swap.secondKey)) ??
+        swap.secondFallbackTo;
+    final firstRect = _lerpSafeRect(swap.firstFrom, firstTo, t);
+    final secondRect = _lerpSafeRect(swap.secondFrom, secondTo, t);
+    final lift = 6.0 * math.sin(math.pi * t.clamp(0.0, 1.0));
+
+    Widget card(ServerGroupRef group, Rect rect, {required bool onTop}) =>
+        Positioned(
+          key: ValueKey('swap-${group.key}'),
+          left: rect.left,
+          top: rect.top,
+          width: rect.width,
+          height: rect.height,
+          child: IgnorePointer(
+            child: Material(
+              clipBehavior: Clip.antiAliasWithSaveLayer,
+              color: scheme.surfaceContainerHigh,
+              elevation: onTop ? lift : 0,
+              shadowColor: Colors.black.withValues(alpha: 0.35),
+              shape: const RoundedRectangleBorder(
+                borderRadius: BorderRadius.all(Radius.circular(28)),
+              ),
+              child: _UnsnappedCover(
+                motion: ctrl,
+                child: _GroupCover(
+                  group: group,
+                  title: _titleFor(group, l10n),
+                  labels: labels,
+                  through: connected && group.key == activeGroupKey,
+                ),
+              ),
+            ),
+          ),
+        );
+
+    final firstOnTop = swap.topKey == swap.firstKey;
+    return Stack(
+      fit: StackFit.expand,
+      children: [
+        if (!firstOnTop && firstGroup != null)
+          card(firstGroup, firstRect, onTop: false),
+        if (firstOnTop && secondGroup != null)
+          card(secondGroup, secondRect, onTop: false),
+        if (firstOnTop && firstGroup != null)
+          card(firstGroup, firstRect, onTop: true),
+        if (!firstOnTop && secondGroup != null)
+          card(secondGroup, secondRect, onTop: true),
+      ],
+    );
+  }
+
+  static Rect _lerpSafeRect(Rect a, Rect b, double t) {
+    final left = a.left + (b.left - a.left) * t;
+    final top = a.top + (b.top - a.top) * t;
+    final width = math.max(0.0, a.width + (b.width - a.width) * t);
+    final height = math.max(0.0, a.height + (b.height - a.height) * t);
+    return Rect.fromLTWH(left, top, width, height);
   }
 
   static String _titleFor(ServerGroupRef group, AppLocalizations l10n) =>
@@ -602,13 +885,14 @@ class _GroupCover extends StatelessWidget {
                 child: Stack(
                   fit: StackFit.expand,
                   children: [
-                    if (picture)
+                    if (picture) ...[
+                      ColoredBox(color: scheme.surfaceContainerHigh),
                       // обложка не сжимается вместе с элементом, а обрезается: так в спеке
                       OverflowBox(
                         maxHeight: math.max(box.maxHeight + 2, 320),
                         child: theme.background(context, veil: CardVeil.medium),
-                      )
-                    else
+                      ),
+                    ] else
                       CustomPaint(
                         painter: _DefaultCoverPainter(
                           seed: _stableHash(group.key),
@@ -679,6 +963,69 @@ class _GroupCover extends StatelessWidget {
         },
       ),
     );
+  }
+}
+
+class _SlotBoxTracker extends SingleChildRenderObjectWidget {
+  const _SlotBoxTracker({
+    super.key,
+    required this.groupKey,
+    required this.boxes,
+    required super.child,
+  });
+
+  final String groupKey;
+  final Map<String, RenderBox> boxes;
+
+  @override
+  _RenderSlotBoxTracker createRenderObject(BuildContext context) =>
+      _RenderSlotBoxTracker(groupKey, boxes);
+
+  @override
+  void updateRenderObject(
+    BuildContext context,
+    _RenderSlotBoxTracker renderObject,
+  ) => renderObject
+    ..groupKey = groupKey
+    ..boxes = boxes;
+}
+
+class _RenderSlotBoxTracker extends RenderProxyBox {
+  _RenderSlotBoxTracker(this._groupKey, this._boxes);
+
+  String _groupKey;
+  Map<String, RenderBox> _boxes;
+
+  set groupKey(String value) {
+    if (value == _groupKey) return;
+    if (attached && identical(_boxes[_groupKey], this)) {
+      _boxes.remove(_groupKey);
+    }
+    _groupKey = value;
+    if (attached) _boxes[_groupKey] = this;
+  }
+
+  set boxes(Map<String, RenderBox> value) {
+    if (identical(value, _boxes)) return;
+    if (attached && identical(_boxes[_groupKey], this)) {
+      _boxes.remove(_groupKey);
+    }
+    _boxes = value;
+    if (attached) _boxes[_groupKey] = this;
+  }
+
+  @override
+  void attach(PipelineOwner owner) {
+    super.attach(owner);
+    _boxes[_groupKey] = this;
+  }
+
+  @override
+  void detach() {
+    if (identical(_boxes[_groupKey], this)) {
+      _boxes.remove(_groupKey);
+    }
+    super.detach();
   }
 }
 

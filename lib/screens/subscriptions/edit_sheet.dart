@@ -1,5 +1,11 @@
 part of '../subscriptions_tab.dart';
 
+void showSubscriptionEditSheet(
+  BuildContext context,
+  WidgetRef ref,
+  Subscription sub,
+) => _showSubscriptionEditSheet(context, ref, sub);
+
 void _showSubscriptionEditSheet(
   BuildContext context,
   WidgetRef ref,

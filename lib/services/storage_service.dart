@@ -32,6 +32,9 @@ class StorageService {
   static const _kHwid = 'keqdis_hwid';
   static const _kWindowBounds = 'keqdis_window_bounds';
   static const _kSortModes = 'keqdis_server_sort_modes';
+  static const _kCollapsedServerGroups = 'keqdis_collapsed_server_groups';
+  static const _kCollapsedSubscriptionCards =
+      'keqdis_collapsed_subscription_cards';
   static const _kExpiryNotified = 'keqdis_subscription_expiry_notified';
   static const _kExpiryReminded = 'keqdis_subscription_expiry_reminded';
   // отдельным ключом: шаблон с правилами бывает в сотни КБ, а список подписок разбирается при каждом чтении
@@ -379,6 +382,7 @@ class StorageService {
       _subscriptionsCacheRaw = _prefs.getString(_kSubscriptions) ?? raw;
       _subscriptionsCache = snapshot;
       final keepIds = {for (final s in snapshot) s.id};
+      final keepGroupKeys = {...keepIds, '__manual__', '__chains__'};
       final orphanKeys = [
         for (final key in _prefs.getKeys())
           if (key.startsWith(_kClashTemplatePrefix) &&
@@ -388,6 +392,9 @@ class StorageService {
       for (final key in orphanKeys) {
         await _prefs.remove(key);
       }
+      await _retainMapKeys(_kCollapsedServerGroups, keepGroupKeys);
+      await _retainMapKeys(_kCollapsedSubscriptionCards, keepIds);
+      await _retainMapKeys(_kSortModes, keepGroupKeys);
     } catch (e) {
       throw StorageException('Failed to save subscriptions', cause: e);
     }
@@ -467,6 +474,9 @@ class StorageService {
     subs.removeWhere((s) => s.id == id);
     await _writeSubscriptions(subs);
     await _prefs.remove('$_kClashTemplatePrefix$id');
+    await _pruneMapKey(_kCollapsedServerGroups, id);
+    await _pruneMapKey(_kCollapsedSubscriptionCards, id);
+    await _pruneMapKey(_kSortModes, id);
     final all = _readServersSync();
     await _writeServers(all.where((s) => s.subscriptionId != id).toList());
   });
@@ -700,6 +710,18 @@ class StorageService {
   Future<void> setServerSortModes(Map<String, String> modes) =>
       _serial(() => _prefs.setString(_kSortModes, jsonEncode(modes)));
 
+  Map<String, bool> getCollapsedServerGroups() =>
+      _boolMap(_kCollapsedServerGroups);
+
+  Future<void> setCollapsedServerGroups(Map<String, bool> collapsed) =>
+      _setBoolMap(_kCollapsedServerGroups, collapsed);
+
+  Map<String, bool> getCollapsedSubscriptionCards() =>
+      _boolMap(_kCollapsedSubscriptionCards);
+
+  Future<void> setCollapsedSubscriptionCards(Map<String, bool> collapsed) =>
+      _setBoolMap(_kCollapsedSubscriptionCards, collapsed);
+
   Map<String, String> getExpiryNotified() => _stringMap(_kExpiryNotified);
 
   Future<void> setExpiryNotified(Map<String, String> byId) =>
@@ -720,5 +742,69 @@ class StorageService {
     } catch (_) {
       return {};
     }
+  }
+
+  Map<String, bool> _boolMap(String key) {
+    final raw = _prefs.getString(key);
+    if (raw == null) return {};
+    try {
+      final decoded = jsonDecode(raw);
+      if (decoded is! Map) return {};
+      return {
+        for (final entry in decoded.entries)
+          if (entry.value == true) entry.key.toString(): true,
+      };
+    } catch (_) {
+      return {};
+    }
+  }
+
+  Future<void> _setBoolMap(String key, Map<String, bool> values) =>
+      _serial(() async {
+        final active = <String, bool>{
+          for (final entry in values.entries)
+            if (entry.value) entry.key: true,
+        };
+        if (active.isEmpty) {
+          await _prefs.remove(key);
+        } else {
+          await _prefs.setString(key, jsonEncode(active));
+        }
+      });
+
+  Future<void> _pruneMapKey(String prefKey, String mapKey) async {
+    final raw = _prefs.getString(prefKey);
+    if (raw == null) return;
+    try {
+      final decoded = jsonDecode(raw);
+      if (decoded is! Map || !decoded.containsKey(mapKey)) return;
+      final copy = Map<String, dynamic>.of(decoded.cast<String, dynamic>())
+        ..remove(mapKey);
+      if (copy.isEmpty) {
+        await _prefs.remove(prefKey);
+      } else {
+        await _prefs.setString(prefKey, jsonEncode(copy));
+      }
+    } catch (_) {}
+  }
+
+  Future<void> _retainMapKeys(String prefKey, Set<String> allowedKeys) async {
+    final raw = _prefs.getString(prefKey);
+    if (raw == null) return;
+    try {
+      final decoded = jsonDecode(raw);
+      if (decoded is! Map) return;
+      final filtered = <String, dynamic>{
+        for (final entry in decoded.entries)
+          if (allowedKeys.contains(entry.key.toString()))
+            entry.key.toString(): entry.value,
+      };
+      if (filtered.length == decoded.length) return;
+      if (filtered.isEmpty) {
+        await _prefs.remove(prefKey);
+      } else {
+        await _prefs.setString(prefKey, jsonEncode(filtered));
+      }
+    } catch (_) {}
   }
 }
