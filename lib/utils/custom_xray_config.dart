@@ -565,14 +565,12 @@ class CustomXrayConfig {
     ];
     _ensurePrimaryTag(outbounds);
     final nonLocalTags = <String>[];
-    final localTags = <String>{};
     for (final o in outbounds) {
       final tag = o['tag']?.toString().trim() ?? '';
       if (tag.isEmpty) continue;
       final proto = o['protocol']?.toString().toLowerCase() ?? '';
-      if (_localOutboundProtocols.contains(proto)) {
-        localTags.add(tag);
-      } else if (!nonLocalTags.contains(tag)) {
+      if (!_localOutboundProtocols.contains(proto) &&
+          !nonLocalTags.contains(tag)) {
         nonLocalTags.add(tag);
       }
     }
@@ -617,22 +615,71 @@ class CustomXrayConfig {
     Map<String, dynamic> routing,
     String balancerTag,
     List<String> nonLocalTags, {
-    Map<String, Map<String, dynamic>> outboundsByTag = const {},
-    int? maxCandidates,
+    required Map<String, Map<String, dynamic>> outboundsByTag,
+    required int maxCandidates,
   }) {
     final balancers = routing['balancers'];
     if (balancers is! List) return const [];
-    Map<String, dynamic>? balancer;
-    for (final raw in balancers) {
-      if (raw is! Map) continue;
-      final map = _asStringMap(raw);
-      if (map['tag']?.toString().trim() == balancerTag) {
-        balancer = map;
+    final visited = <String>{};
+    final exits = <String>{};
+    var tag = balancerTag;
+    while (tag.isNotEmpty && visited.length < maxCandidates && visited.add(tag)) {
+      final balancer = balancers
+          .whereType<Map<dynamic, dynamic>>()
+          .where((b) => b['tag'] == tag)
+          .firstOrNull;
+      if (balancer == null) break;
+      exits.addAll(
+        _balancerExits(
+          _asStringMap(balancer),
+          nonLocalTags.where((t) => !exits.contains(t)).toList(),
+          outboundsByTag,
+          maxCandidates - exits.length,
+        ),
+      );
+      if (exits.length == maxCandidates) break;
+
+      // loopback возвращает запрос в начало правил с новым inboundTag
+      final fallback = outboundsByTag[balancer['fallbackTag']];
+      if (fallback?['protocol'] != 'loopback') break;
+      final settings = fallback?['settings'];
+      if (settings is! Map) break;
+      final inbound = settings['inboundTag'];
+      if (inbound is! String || inbound.isEmpty) break;
+      final rule = _loopbackRule(routing, inbound);
+      if (rule == null) break;
+      final outbound = rule['outboundTag'];
+      if (outbound is String && outbound.isNotEmpty) {
+        if (nonLocalTags.contains(outbound)) exits.add(outbound);
         break;
       }
+      tag = rule['balancerTag']?.toString() ?? '';
     }
-    if (balancer == null) return const [];
+    return exits.toList();
+  }
 
+  static Map<String, dynamic>? _loopbackRule(
+    Map<String, dynamic> routing,
+    String inbound,
+  ) {
+    final rules = routing['rules'];
+    if (rules is! List) return null;
+    for (final rule in rules.whereType<Map<String, dynamic>>()) {
+      final tags = _rawSelectorList(rule['inboundTag']);
+      if (tags.isEmpty) return null;
+      if (!tags.contains(inbound)) continue;
+      final rest = Map<String, dynamic>.of(rule)..remove('inboundTag');
+      return _isDefaultExitRule(rest) ? rule : null;
+    }
+    return null;
+  }
+
+  static List<String> _balancerExits(
+    Map<String, dynamic> balancer,
+    List<String> nonLocalTags,
+    Map<String, Map<String, dynamic>> outboundsByTag,
+    int maxCandidates,
+  ) {
     final selectors = _rawSelectorList(balancer['selector']);
     final matched = <String>[
       for (final tag in nonLocalTags)
@@ -658,7 +705,7 @@ class CustomXrayConfig {
     if (hasExtraFallback) {
       matched.add(fallback);
     }
-    if (maxCandidates == null || matched.length <= maxCandidates) {
+    if (matched.length <= maxCandidates) {
       return matched;
     }
     return _diversifyBalancerExits(

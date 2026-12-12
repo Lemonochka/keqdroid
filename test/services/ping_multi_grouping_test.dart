@@ -9,6 +9,7 @@ import 'package:keqdroid/services/ping_service.dart';
 import 'package:keqdroid/services/vpn_engine.dart';
 import 'package:keqdroid/tunnel/tunnel_backend.dart';
 import 'package:keqdroid/tunnel/vpn_backend.dart';
+import 'package:keqdroid/utils/custom_xray_config.dart';
 
 import '../helpers/fake_tunnel_backend.dart';
 
@@ -73,6 +74,130 @@ class _OneBadServerBackend extends FakeTunnelBackend {
 // готовые конфиги. Не складывается только нераспознанный текст, чтобы одна
 // мусорная строка не роняла соседние серверы.
 void main() {
+  const loopbackConfig = '''
+{
+  "outbounds": [
+    {"tag":"primary","protocol":"socks","settings":{"servers":[{"address":"192.0.2.1","port":1080}]}},
+    {"tag":"reserve","protocol":"socks","settings":{"servers":[{"address":"192.0.2.2","port":1080}]}},
+    {"tag":"unused","protocol":"socks","settings":{"servers":[{"address":"192.0.2.3","port":1080}]}},
+    {"tag":"next","protocol":"loopback","settings":{"inboundTag":"retry"}},
+    {"tag":"direct","protocol":"freedom"}
+  ],
+  "routing": {
+    "balancers": [
+      {"tag":"main","selector":["primary"],"fallbackTag":"next"},
+      {"tag":"backup","selector":["reserve"],"fallbackTag":"direct"}
+    ],
+    "rules": [
+      {"type":"field","inboundTag":["retry"],"balancerTag":"backup"},
+      {"type":"field","network":"tcp,udp","balancerTag":"main"}
+    ]
+  }
+}
+''';
+
+  test(
+    'loopback ведёт к резерву без прямого выхода, повторов и зацикливания',
+    () {
+      final parsed = CustomXrayConfig.tryParse(loopbackConfig)!;
+      expect(parsed.pingExitTags(), ['primary', 'reserve']);
+      expect(parsed.pingExitTags(maxCandidates: 1), ['primary']);
+      final overlap = loopbackConfig.replaceFirst(
+        '["reserve"]',
+        '["primary","reserve"]',
+      );
+      expect(CustomXrayConfig.tryParse(overlap)!.pingExitTags(maxCandidates: 2), [
+        'primary',
+        'reserve',
+      ]);
+      final cycle = loopbackConfig.replaceFirst(
+        '"fallbackTag":"direct"',
+        '"fallbackTag":"next"',
+      );
+      expect(CustomXrayConfig.tryParse(cycle)!.pingExitTags(), [
+        'primary',
+        'reserve',
+      ]);
+      final chain = loopbackConfig
+          .replaceFirst('"fallbackTag":"direct"', '"fallbackTag":"last"')
+          .replaceFirst(
+            '{"tag":"direct"',
+            '{"tag":"last","protocol":"loopback","settings":{"inboundTag":"end"}},{"tag":"direct"',
+          )
+          .replaceFirst(
+            '"rules": [',
+            '"rules": [{"inboundTag":"end","outboundTag":"unused"},',
+          );
+      expect(CustomXrayConfig.tryParse(chain)!.pingExitTags(), [
+        'primary',
+        'reserve',
+        'unused',
+      ]);
+    },
+  );
+
+  test('loopback не перескакивает через первое правило или условие по сайту', () {
+    for (final earlier in [
+      '{"inboundTag":["retry"],"outboundTag":"direct"}',
+      '{"inboundTag":["retry"],"domain":["example.org"],"outboundTag":"unused"}',
+      '{"network":"tcp,udp","outboundTag":"primary"}',
+    ]) {
+      final config = loopbackConfig.replaceFirst(
+        '"rules": [',
+        '"rules": [$earlier,',
+      );
+      expect(CustomXrayConfig.tryParse(config)!.pingExitTags(), ['primary']);
+    }
+  });
+
+  test(
+    'пинг через loopback выдаёт один итог на сервер после отказа основного выхода',
+    () async {
+      final calls = <List<String>>[];
+      final backend = _BalancerProbeBackend(
+        aliveOutboundPrefixes: const {'reserve'},
+        onMultiCall: calls.add,
+      );
+      PingService.debugMultiPingSupported = true;
+      PingService.debugEngine = VpnEngine.withBackend(backend);
+      addTearDown(() {
+        PingService.debugMultiPingSupported = null;
+        PingService.debugEngine = null;
+      });
+      final servers = [
+        for (final id in ['a', 'b'])
+          ServerItem(
+            id: id,
+            config: loopbackConfig,
+            type: ServerItemType.subscription,
+            subscriptionId: 's',
+          ),
+      ];
+      final emitted = <PingResult>[];
+      final results = await PingService.pingUrlBatch(
+        servers,
+        const AppSettings(),
+        resolvedIps: const {},
+        onResult: emitted.add,
+      );
+      expect(results.map((r) => r.latencyMs), [55, 55]);
+      expect(emitted.map((r) => (r.serverId, r.success)), [
+        ('a', true),
+        ('b', true),
+      ]);
+      expect(calls, [
+        ['a', 'b'],
+        ['a#1', 'b#1'],
+      ]);
+      final single = await PingService.pingUrl(
+        servers.first,
+        const AppSettings(),
+        resolvedServerIp: '192.0.2.1',
+      );
+      expect(single.latencyMs, 55);
+    },
+  );
+
   const vless =
       'vless://bfd62637-6d18-49ea-b726-82274f5dda83@a.example.com:443?encryption=none&type=tcp&security=reality&sni=www.nvidia.com&pbk=KlybaLW0-grtjEATyTVFIYoWIaoW-Duxi4lcM54_t2U#a';
   const hysteria = 'hy2://secret@b.example.com:443?sni=b.example.com#b';
@@ -600,6 +725,26 @@ class _BalancerProbeBackend extends FakeTunnelBackend {
 
   final Set<String> aliveOutboundPrefixes;
   final void Function(List<String> probeIds) onMultiCall;
+
+  @override
+  Future<List<_Probe>> xrayUrlTestBatch({
+    required List<(String id, String xrayConfig)> items,
+    required int socksPort,
+    VpnBackend core = VpnBackend.xray,
+    String testUrl = 'https://connectivitycheck.gstatic.com/generate_204',
+    int timeoutMs = 15000,
+    bool keepAlive = true,
+  }) async => items.map((item) {
+    final rules = jsonDecode(item.$2)['routing']['rules'] as List;
+    final alive = aliveOutboundPrefixes.contains(rules.last['outboundTag']);
+    return (
+      id: item.$1,
+      success: alive,
+      latencyMs: alive ? 55 : null,
+      error: alive ? '' : 'Timeout',
+      httpStatus: alive ? 204 : null,
+    );
+  }).toList();
 
   @override
   Future<List<_Probe>?> xrayUrlTestMulti({
