@@ -2407,6 +2407,15 @@ class AppLocalizationsZh extends AppLocalizations {
   String get serverEditorRawConfig => '原始配置';
 
   @override
+  String get serverEditorSearchHint => '查找行…';
+
+  @override
+  String get serverEditorSearchPrev => '上一个匹配项';
+
+  @override
+  String get serverEditorSearchNext => '下一个匹配项';
+
+  @override
   String get serverEditorRawOnlyNote => '该格式以原始文本方式编辑';
 
   @override

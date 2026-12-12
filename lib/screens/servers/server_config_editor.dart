@@ -1,7 +1,10 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:math' as math;
 
+import 'package:flutter/foundation.dart' show defaultTargetPlatform;
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:keqdroid/l10n/app_localizations.dart';
@@ -9,6 +12,7 @@ import 'package:keqdroid/shared/ui/app_theme.dart';
 import 'package:keqdroid/shared/ui/expressive.dart';
 import 'package:keqdroid/shared/ui/expressive_button_group.dart';
 import 'package:keqdroid/shared/ui/expressive_elements.dart';
+import 'package:keqdroid/shared/ui/expressive_group.dart';
 import 'package:keqdroid/shared/ui/haptics.dart';
 import 'package:keqdroid/shared/ui/shape_loading_indicator.dart';
 import 'package:keqdroid/shared/ui/scrolled_under.dart';
@@ -52,7 +56,14 @@ class _ServerConfigEditorScreenState
 
   bool _rawMode = false;
   bool _rawOnly = false;
-  late final TextEditingController _rawCtrl = TextEditingController();
+  late final _RawConfigTextController _rawCtrl = _RawConfigTextController();
+  late final ScrollController _rawScrollCtrl = ScrollController();
+  late final TextEditingController _rawSearchCtrl = TextEditingController();
+  late final FocusNode _rawSearchFocus = FocusNode();
+  final GlobalKey _rawSearchTvKey = GlobalKey();
+  final GlobalKey _rawFieldKey = GlobalKey();
+  String? _cachedDiagRaw;
+  ({bool clash, bool isJson, bool canFormatJson, String? problem})? _cachedDiag;
 
   String? _error;
   bool _saving = false;
@@ -62,6 +73,7 @@ class _ServerConfigEditorScreenState
   @override
   void initState() {
     super.initState();
+    HardwareKeyboard.instance.addHandler(_onRawFindShortcut);
     final server = ref.read(serversProvider).byId[widget.serverId];
     _server = server;
     if (server != null) {
@@ -77,10 +89,14 @@ class _ServerConfigEditorScreenState
 
   @override
   void dispose() {
+    HardwareKeyboard.instance.removeHandler(_onRawFindShortcut);
     for (final c in _text.values) {
       c.dispose();
     }
     _rawCtrl.dispose();
+    _rawScrollCtrl.dispose();
+    _rawSearchCtrl.dispose();
+    _rawSearchFocus.dispose();
     super.dispose();
   }
 
@@ -255,60 +271,100 @@ class _ServerConfigEditorScreenState
       ServerNameUtils.cleanDisplayName(server.displayName),
     );
 
-    Widget body = SmoothScroll(
-      builder: (_, controller) => SingleChildScrollView(
-        controller: controller,
-        padding: const EdgeInsets.fromLTRB(16, 8, 16, 24),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            _identity(server, name, l10n),
-            if (!_rawOnly) _modeSwitch(l10n),
-            if (server.type == ServerItemType.subscription)
-              _subscriptionBanner(server, l10n),
-            if (_error != null) _errorBanner(),
-            ?_issuesNotice(l10n),
-            if (_rawMode)
-              EditorLayers([_rawSection(l10n)])
-            else if (_protocol == 'clash')
-              ClashNodeFields(
-                json: _v('clashNode'),
-                decoration: _inputDecoration,
-                onChanged: (json) =>
-                    setState(() => _ctrl('clashNode').text = json),
-              )
-            else
-              EditorLayers(_formSections(l10n)),
-            const SizedBox(height: 16),
-            SizedBox(
-              height: 52,
-              child: ElevatedButton(
-                style: ElevatedButton.styleFrom(
-                  backgroundColor: AppTheme.accentContainer(context),
-                  foregroundColor: AppTheme.onAccentContainer(context),
-                  shape: RoundedRectangleBorder(
-                    borderRadius: BorderRadius.circular(ExpressiveShape.large),
-                  ),
-                  elevation: 0,
-                ),
-                onPressed: _saving ? null : _save,
-                child: _saving
-                    ? ShapeLoadingIndicator(
-                        size: 20,
-                        color: AppTheme.onAccentContainer(context),
-                      )
-                    : Text(
-                        l10n.subscriptionsSave,
-                        style: Theme.of(context).textTheme.emphasized(
-                          Theme.of(context).textTheme.labelLarge,
-                        ),
-                      ),
-              ),
-            ),
-          ],
+    Widget saveButton() => SizedBox(
+      height: 52,
+      child: ElevatedButton(
+        style: ElevatedButton.styleFrom(
+          backgroundColor: AppTheme.accentContainer(context),
+          foregroundColor: AppTheme.onAccentContainer(context),
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(ExpressiveShape.large),
+          ),
+          elevation: 0,
         ),
+        onPressed: _saving ? null : _save,
+        child: _saving
+            ? ShapeLoadingIndicator(
+                size: 20,
+                color: AppTheme.onAccentContainer(context),
+              )
+            : Text(
+                l10n.subscriptionsSave,
+                style: Theme.of(
+                  context,
+                ).textTheme.emphasized(Theme.of(context).textTheme.labelLarge),
+              ),
       ),
     );
+
+    final bottomPad = math.max(
+      16.0,
+      MediaQuery.paddingOf(context).bottom + 12.0,
+    );
+
+    Widget body;
+    if (_rawMode) {
+      body = LayoutBuilder(
+        builder: (context, viewport) => SmoothScroll(
+          builder: (_, controller) => SingleChildScrollView(
+            controller: controller,
+            padding: EdgeInsets.fromLTRB(16, 8, 16, bottomPad),
+            child: _FillOrScrollColumn(
+              viewportHeight: math.max(
+                0.0,
+                viewport.maxHeight - 8 - bottomPad,
+              ),
+              minFillHeight: 260,
+              top: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  _identity(server, name, l10n),
+                  if (!_rawOnly) _modeSwitch(l10n),
+                  if (server.type == ServerItemType.subscription)
+                    _subscriptionBanner(server, l10n),
+                  if (_error != null) _errorBanner(),
+                ],
+              ),
+              fill: _rawCard(l10n),
+              bottom: Padding(
+                padding: const EdgeInsets.only(top: 12),
+                child: saveButton(),
+              ),
+            ),
+          ),
+        ),
+      );
+    } else {
+      body = SmoothScroll(
+        builder: (_, controller) => SingleChildScrollView(
+          controller: controller,
+          padding: EdgeInsets.fromLTRB(16, 8, 16, math.max(24.0, bottomPad)),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              _identity(server, name, l10n),
+              if (!_rawOnly) _modeSwitch(l10n),
+              if (server.type == ServerItemType.subscription)
+                _subscriptionBanner(server, l10n),
+              if (_error != null) _errorBanner(),
+              ?_issuesNotice(l10n),
+              if (_protocol == 'clash')
+                ClashNodeFields(
+                  json: _v('clashNode'),
+                  decoration: _inputDecoration,
+                  onChanged: (json) =>
+                      setState(() => _ctrl('clashNode').text = json),
+                )
+              else
+                EditorLayers(_formSections(l10n)),
+              const SizedBox(height: 16),
+              saveButton(),
+            ],
+          ),
+        ),
+      );
+    }
 
     body = Align(
       alignment: Alignment.topCenter,
@@ -466,8 +522,322 @@ class _ServerConfigEditorScreenState
     }
   }
 
-  EditorLayer _rawSection(AppLocalizations l10n) {
-    final raw = _rawCtrl.text;
+  // физическая клавиша F работает и на русской раскладке ЙЦУКЕН, и на Linux/GTK до первого клика в поле
+  bool _onRawFindShortcut(KeyEvent event) {
+    if (event is! KeyDownEvent || !mounted || !_rawMode) return false;
+    final route = ModalRoute.of(context);
+    if (route != null && !route.isCurrent) return false;
+    final hk = HardwareKeyboard.instance;
+    final primaryMod = defaultTargetPlatform == TargetPlatform.macOS
+        ? hk.isMetaPressed && !hk.isControlPressed
+        : hk.isControlPressed && !hk.isMetaPressed;
+    if (!primaryMod ||
+        hk.isAltPressed ||
+        hk.isShiftPressed ||
+        hk.isLogicalKeyPressed(LogicalKeyboardKey.altGraph)) {
+      return false;
+    }
+    if (event.physicalKey != PhysicalKeyboardKey.keyF &&
+        event.logicalKey != LogicalKeyboardKey.keyF) {
+      return false;
+    }
+    _focusRawSearch();
+    return true;
+  }
+
+  void _focusRawSearch() {
+    void selectExisting() {
+      final len = _rawSearchCtrl.text.length;
+      if (len > 0) {
+        _rawSearchCtrl.selection = TextSelection(
+          baseOffset: 0,
+          extentOffset: len,
+        );
+      }
+    }
+
+    if (_rawSearchFocus.canRequestFocus) {
+      _rawSearchFocus.requestFocus();
+      selectExisting();
+      return;
+    }
+    final tvCtx = _rawSearchTvKey.currentContext;
+    if (tvCtx == null) return;
+    FocusNode? navNode;
+    void findNav(Element el) {
+      if (navNode != null) return;
+      final w = el.widget;
+      if (w is Focus && w.focusNode != null && w.canRequestFocus) {
+        navNode = w.focusNode;
+        return;
+      }
+      el.visitChildren(findNav);
+    }
+
+    (tvCtx as Element).visitChildren(findNav);
+    final target = navNode;
+    if (target == null) return;
+    target.requestFocus();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      final ctx = target.context ?? _rawSearchTvKey.currentContext;
+      if (ctx != null) {
+        Actions.maybeInvoke(ctx, const ActivateIntent());
+      }
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) selectExisting();
+      });
+    });
+  }
+
+  void _onRawSearchChanged(String query) {
+    setState(() {
+      _rawCtrl.setQuery(query);
+    });
+    _revealActiveRawMatch();
+  }
+
+  void _clearRawSearch() {
+    _rawSearchCtrl.clear();
+    setState(() {
+      _rawCtrl.setQuery('');
+    });
+  }
+
+  void _stepRawMatch(int delta) {
+    final matches = _rawCtrl.matches;
+    if (matches.isEmpty) return;
+    setState(() {
+      _rawCtrl.stepMatch(delta);
+    });
+    _revealActiveRawMatch();
+  }
+
+  void _revealActiveRawMatch() {
+    final active = _rawCtrl.activeMatch;
+    if (active == null) return;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || !_rawScrollCtrl.hasClients) return;
+      final current = _rawCtrl.activeMatch;
+      if (current == null) return;
+      final editable = _findRawEditableText();
+      if (editable == null) return;
+      // крутим только внутренний скролл поля: bringIntoView зовёт showOnScreen и под клавиатурой уводит строку поиска за верх
+      final render = editable.renderEditable;
+      if (!render.hasSize) return;
+      final rect = render.getLocalRectForCaret(
+        TextPosition(offset: current.start),
+      );
+      final lineH = math.max(rect.height, render.preferredLineHeight);
+      final expanded = Rect.fromCenter(
+        center: rect.center,
+        width: rect.width,
+        height: lineH,
+      );
+      final viewH = render.size.height;
+      if (expanded.top >= 0 && expanded.bottom <= viewH) return;
+      final pos = _rawScrollCtrl.position;
+      final target = (_rawScrollCtrl.offset + expanded.center.dy - viewH * 0.35)
+          .clamp(pos.minScrollExtent, pos.maxScrollExtent);
+      _rawScrollCtrl.jumpTo(target);
+    });
+  }
+
+  EditableTextState? _findRawEditableText() {
+    final root = _rawFieldKey.currentContext;
+    if (root == null) return null;
+    EditableTextState? found;
+    void visit(Element el) {
+      if (found != null) return;
+      if (el is StatefulElement && el.state is EditableTextState) {
+        found = el.state as EditableTextState;
+        return;
+      }
+      el.visitChildren(visit);
+    }
+
+    (root as Element).visitChildren(visit);
+    return found;
+  }
+
+  Widget _rawSearchBar(AppLocalizations l10n) {
+    final scheme = Theme.of(context).colorScheme;
+    final textTheme = Theme.of(context).textTheme;
+    final matches = _rawCtrl.matches;
+    final hasQuery = _rawCtrl.query.isNotEmpty;
+
+    Widget navBtn({
+      required Key key,
+      required IconData icon,
+      required String tooltip,
+      required VoidCallback? onPressed,
+      required double side,
+    }) => SizedBox(
+      width: side,
+      height: side,
+      child: IconButton(
+        key: key,
+        padding: EdgeInsets.zero,
+        visualDensity: VisualDensity.compact,
+        tooltip: tooltip,
+        style: TvFocus.iconButtonStyle(
+          context,
+          color: onPressed != null ? AppTheme.text(context) : null,
+        ),
+        onPressed: onPressed,
+        icon: Icon(icon, size: 18),
+      ),
+    );
+
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 10),
+      child: LayoutBuilder(
+        builder: (context, barBox) {
+          final compact = barBox.maxWidth < 280;
+          final btnSide = compact ? 26.0 : 30.0;
+          final counterLabel = !hasQuery
+              ? null
+              : matches.isEmpty
+              ? (compact ? '0/0' : '0 / 0')
+              : compact
+              ? '${_rawCtrl.activeIndex + 1}/${matches.length}'
+              : '${_rawCtrl.activeIndex + 1} / ${matches.length}';
+          return Container(
+            constraints: const BoxConstraints(minHeight: 40),
+            padding: EdgeInsets.symmetric(
+              horizontal: compact ? 8 : 10,
+              vertical: 4,
+            ),
+            decoration: BoxDecoration(
+              color: scheme.surfaceContainerHighest,
+              borderRadius: ExpressiveShape.radius(ExpressiveShape.medium),
+              border: hasQuery
+                  ? Border.all(
+                      color: matches.isEmpty
+                          ? AppTheme.red(context).withValues(alpha: 0.6)
+                          : AppTheme.accent(context).withValues(alpha: 0.55),
+                      width: 1.5,
+                    )
+                  : null,
+            ),
+            child: Row(
+              children: [
+                Icon(
+                  Icons.search_rounded,
+                  size: 18,
+                  color: AppTheme.textLight(context),
+                ),
+                SizedBox(width: compact ? 6 : 8),
+                Expanded(
+                  child: TvTextField(
+                    key: _rawSearchTvKey,
+                    builder: (ctx, canRequestFocus) {
+                      final fieldDir = contentDirection(
+                        _rawSearchCtrl.text,
+                        fallback: hasQuery
+                            ? technicalInputDirection
+                            : Directionality.of(ctx),
+                      );
+                      return TextField(
+                        key: const ValueKey('raw-config-search'),
+                        controller: _rawSearchCtrl,
+                        focusNode: _rawSearchFocus,
+                        canRequestFocus: canRequestFocus,
+                        textDirection: fieldDir,
+                        maxLines: 1,
+                        textInputAction: TextInputAction.search,
+                        onChanged: _onRawSearchChanged,
+                        onSubmitted: (_) => _stepRawMatch(1),
+                        style: Theme.of(ctx).textTheme.bodyMedium?.copyWith(
+                          color: AppTheme.text(ctx),
+                          fontFamily: hasQuery ? 'monospace' : null,
+                        ),
+                        decoration: InputDecoration(
+                          isCollapsed: true,
+                          filled: false,
+                          border: InputBorder.none,
+                          enabledBorder: InputBorder.none,
+                          focusedBorder: InputBorder.none,
+                          disabledBorder: InputBorder.none,
+                          contentPadding: EdgeInsets.zero,
+                          hintText: l10n.serverEditorSearchHint,
+                          hintTextDirection: Directionality.of(ctx),
+                          hintStyle: Theme.of(ctx).textTheme.bodyMedium
+                              ?.copyWith(
+                                color: AppTheme.textLight(
+                                  ctx,
+                                ).withValues(alpha: 0.6),
+                              ),
+                        ),
+                      );
+                    },
+                  ),
+                ),
+                if (counterLabel != null) ...[
+                  const SizedBox(width: 4),
+                  Container(
+                    key: const ValueKey('raw-config-search-count'),
+                    padding: EdgeInsets.symmetric(
+                      horizontal: compact ? 5 : 7,
+                      vertical: 2,
+                    ),
+                    decoration: BoxDecoration(
+                      color: matches.isEmpty
+                          ? AppTheme.red(context).withValues(alpha: 0.14)
+                          : scheme.secondaryContainer,
+                      borderRadius: ExpressiveShape.radius(
+                        ExpressiveShape.small,
+                      ),
+                    ),
+                    child: LtrBlock(
+                      child: Text(
+                        counterLabel,
+                        maxLines: 1,
+                        style: textTheme.labelSmall?.copyWith(
+                          color: matches.isEmpty
+                              ? AppTheme.red(context)
+                              : scheme.onSecondaryContainer,
+                          fontFamily: 'monospace',
+                        ),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 2),
+                  navBtn(
+                    key: const ValueKey('raw-config-search-prev'),
+                    icon: Icons.keyboard_arrow_up_rounded,
+                    tooltip: l10n.serverEditorSearchPrev,
+                    onPressed: matches.isEmpty ? null : () => _stepRawMatch(-1),
+                    side: btnSide,
+                  ),
+                  navBtn(
+                    key: const ValueKey('raw-config-search-next'),
+                    icon: Icons.keyboard_arrow_down_rounded,
+                    tooltip: l10n.serverEditorSearchNext,
+                    onPressed: matches.isEmpty ? null : () => _stepRawMatch(1),
+                    side: btnSide,
+                  ),
+                  navBtn(
+                    key: const ValueKey('raw-config-search-clear'),
+                    icon: Icons.close_rounded,
+                    tooltip: MaterialLocalizations.of(
+                      context,
+                    ).deleteButtonTooltip,
+                    onPressed: _clearRawSearch,
+                    side: btnSide,
+                  ),
+                ],
+              ],
+            ),
+          );
+        },
+      ),
+    );
+  }
+
+  ({bool clash, bool isJson, bool canFormatJson, String? problem})
+  _diagnoseRaw(String raw) {
+    if (_cachedDiagRaw == raw && _cachedDiag != null) return _cachedDiag!;
     // Clash хранится тем же JSON, но без outbounds, и проверка Xray называла его неверным
     final clash = CustomClashConfig.looksLikeClash(raw);
     final isJson = clash || CustomXrayConfig.looksLikeJson(raw);
@@ -476,59 +846,120 @@ class _ServerConfigEditorScreenState
         : clash
         ? CustomClashConfig.describeProblem(raw)
         : CustomXrayConfig.describeProblem(raw);
+    final canFormatJson = isJson && _rawJsonParses(raw);
+    final diag = (
+      clash: clash,
+      isJson: isJson,
+      canFormatJson: canFormatJson,
+      problem: problem,
+    );
+    _cachedDiagRaw = raw;
+    _cachedDiag = diag;
+    return diag;
+  }
+
+  Widget _rawCard(AppLocalizations l10n) {
+    final raw = _rawCtrl.text;
+    final (:clash, :isJson, :canFormatJson, :problem) = _diagnoseRaw(raw);
     final green = AppTheme.green(context);
     final red = AppTheme.red(context);
+    final textTheme = Theme.of(context).textTheme;
 
-    return _section(icon: Icons.code_rounded, l10n.serverEditorRawConfig, [
-      TvTextField(
-        builder: (ctx, canRequestFocus) => TextField(
-          controller: _rawCtrl,
-          canRequestFocus: canRequestFocus,
-          textDirection: technicalInputDirection,
-          maxLines: isJson ? 26 : 10,
-          minLines: isJson ? 14 : 4,
-          style: Theme.of(ctx).textTheme.bodySmall?.copyWith(
-            color: AppTheme.text(ctx),
-            fontFamily: 'monospace',
-          ),
-          onChanged: (_) => setState(() {}),
-          decoration: _inputDecoration(context: ctx),
-        ),
-      ),
-      if (isJson) ...[
-        const SizedBox(height: 10),
-        Row(
-          children: [
-            Icon(
-              problem == null
-                  ? Icons.check_circle_outline_rounded
-                  : Icons.error_outline_rounded,
-              size: 16,
-              color: problem == null ? green : red,
-            ),
-            const SizedBox(width: 8),
-            Expanded(
-              child: Text(
-                problem ??
-                    (clash
-                        ? l10n.serverEditorClashValid
-                        : l10n.serverEditorJsonValid),
-                style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                  color: problem == null ? green : red,
+    return ExpressiveCard(
+      padding: const EdgeInsets.fromLTRB(16, 14, 16, 10),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Padding(
+            padding: const EdgeInsets.only(bottom: 10),
+            child: Row(
+              children: [
+                const ExpressiveIconBadge(
+                  icon: Icons.code_rounded,
+                  size: 32,
+                  iconSize: 18,
                 ),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Text(
+                    l10n.serverEditorRawConfig,
+                    style: textTheme
+                        .emphasized(textTheme.titleSmall)
+                        ?.copyWith(color: AppTheme.text(context)),
+                  ),
+                ),
+              ],
+            ),
+          ),
+          _rawSearchBar(l10n),
+          Expanded(
+            child: TvTextField(
+              key: _rawFieldKey,
+              builder: (ctx, canRequestFocus) => TextField(
+                key: const ValueKey('raw-config-input'),
+                controller: _rawCtrl,
+                scrollController: _rawScrollCtrl,
+                canRequestFocus: canRequestFocus,
+                textDirection: technicalInputDirection,
+                expands: true,
+                maxLines: null,
+                minLines: null,
+                textAlignVertical: TextAlignVertical.top,
+                style: Theme.of(ctx).textTheme.bodySmall?.copyWith(
+                  color: AppTheme.text(ctx),
+                  fontFamily: 'monospace',
+                ),
+                onChanged: (_) => setState(() => _rawCtrl.clampActiveIndex()),
+                decoration: _inputDecoration(context: ctx),
               ),
             ),
-            const SizedBox(width: 8),
-            TextButton.icon(
-              onPressed: _rawJsonParses(raw) ? _formatRawJson : null,
-              icon: const Icon(Icons.format_align_left_rounded, size: 16),
-              label: Text(l10n.serverEditorJsonFormat),
-              style: TextButton.styleFrom(visualDensity: VisualDensity.compact),
+          ),
+          if (isJson) ...[
+            const SizedBox(height: 8),
+            Row(
+              children: [
+                Icon(
+                  problem == null
+                      ? Icons.check_circle_outline_rounded
+                      : Icons.error_outline_rounded,
+                  size: 16,
+                  color: problem == null ? green : red,
+                ),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    problem ??
+                        (clash
+                            ? l10n.serverEditorClashValid
+                            : l10n.serverEditorJsonValid),
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                    style: textTheme.bodySmall?.copyWith(
+                      color: problem == null ? green : red,
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 8),
+                Flexible(
+                  child: TextButton.icon(
+                    onPressed: canFormatJson ? _formatRawJson : null,
+                    icon: const Icon(Icons.format_align_left_rounded, size: 16),
+                    label: Text(
+                      l10n.serverEditorJsonFormat,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                    style: TextButton.styleFrom(
+                      visualDensity: VisualDensity.compact,
+                    ),
+                  ),
+                ),
+              ],
             ),
           ],
-        ),
-      ],
-    ]);
+        ],
+      ),
+    );
   }
 
   static bool _rawJsonParses(String raw) {
@@ -1295,4 +1726,353 @@ class _ServerConfigEditorScreenState
       ),
     );
   }
+}
+
+class _RawConfigTextController extends TextEditingController {
+  // на сотнях килобайт Clash YAML однобуквенный запрос даёт тысячи совпадений: подсвечиваем окно вокруг текущего
+  static const int _maxHighlightedMatches = 400;
+
+  String _query = '';
+  int _activeIndex = 0;
+  String? _cachedText;
+  String? _cachedQuery;
+  List<TextRange> _cachedMatches = const [];
+
+  String get query => _query;
+  int get activeIndex => _activeIndex;
+
+  List<TextRange> get matches {
+    final currentText = text;
+    if (_cachedText == currentText && _cachedQuery == _query) {
+      return _cachedMatches;
+    }
+    _cachedText = currentText;
+    _cachedQuery = _query;
+    if (_query.isEmpty || currentText.isEmpty) {
+      _cachedMatches = const [];
+      _activeIndex = 0;
+      return _cachedMatches;
+    }
+    final pattern = RegExp(RegExp.escape(_query), caseSensitive: false);
+    final found = <TextRange>[
+      for (final m in pattern.allMatches(currentText))
+        if (m.end > m.start) TextRange(start: m.start, end: m.end),
+    ];
+    _cachedMatches = found;
+    if (_activeIndex >= found.length) {
+      _activeIndex = found.isEmpty ? 0 : found.length - 1;
+    }
+    return found;
+  }
+
+  TextRange? get activeMatch {
+    final list = matches;
+    if (list.isEmpty) return null;
+    final idx = _activeIndex.clamp(0, list.length - 1);
+    return list[idx];
+  }
+
+  void setQuery(String next) {
+    if (_query == next) return;
+    _query = next;
+    _activeIndex = 0;
+    notifyListeners();
+  }
+
+  void stepMatch(int delta) {
+    final list = matches;
+    if (list.isEmpty) return;
+    _activeIndex = (_activeIndex + delta) % list.length;
+    if (_activeIndex < 0) _activeIndex += list.length;
+    notifyListeners();
+  }
+
+  void clampActiveIndex() {
+    final list = matches;
+    if (list.isEmpty) {
+      _activeIndex = 0;
+    } else if (_activeIndex >= list.length) {
+      _activeIndex = list.length - 1;
+    }
+  }
+
+  @override
+  TextSpan buildTextSpan({
+    required BuildContext context,
+    TextStyle? style,
+    required bool withComposing,
+  }) {
+    final all = matches;
+    if (all.isEmpty) {
+      return super.buildTextSpan(
+        context: context,
+        style: style,
+        withComposing: withComposing,
+      );
+    }
+
+    final src = text;
+    final activeIdx = _activeIndex.clamp(0, all.length - 1);
+    final half = _maxHighlightedMatches ~/ 2;
+    final winStart = math.max(
+      0,
+      math.min(activeIdx - half, all.length - _maxHighlightedMatches),
+    );
+    final winEnd = math.min(all.length, winStart + _maxHighlightedMatches);
+
+    final scheme = Theme.of(context).colorScheme;
+    final dark = scheme.brightness == Brightness.dark;
+    final passiveBg = dark
+        ? scheme.tertiaryContainer.withValues(alpha: 0.55)
+        : scheme.primaryContainer.withValues(alpha: 0.85);
+    final passiveFg = dark
+        ? scheme.onTertiaryContainer
+        : scheme.onPrimaryContainer;
+    final activeBg = dark ? scheme.primary : scheme.tertiaryContainer;
+    final activeFg = dark ? scheme.onPrimary : scheme.onTertiaryContainer;
+
+    final hasComposing =
+        withComposing &&
+        value.isComposingRangeValid &&
+        !value.composing.isCollapsed;
+    final composing = value.composing;
+
+    final cuts = <int>{0, src.length};
+    for (var i = winStart; i < winEnd; i++) {
+      cuts.add(all[i].start);
+      cuts.add(all[i].end);
+    }
+    if (hasComposing) {
+      cuts.add(composing.start);
+      cuts.add(composing.end);
+    }
+    final points = cuts.toList()..sort();
+
+    final spans = <TextSpan>[];
+    var matchPtr = winStart;
+    for (var i = 0; i + 1 < points.length; i++) {
+      final a = points[i];
+      final b = points[i + 1];
+      if (a >= b) continue;
+      while (matchPtr < winEnd && all[matchPtr].end <= a) {
+        matchPtr++;
+      }
+      final inMatch =
+          matchPtr < winEnd &&
+          all[matchPtr].start <= a &&
+          all[matchPtr].end >= b;
+      final isActive = inMatch && matchPtr == activeIdx;
+      final inComposing =
+          hasComposing && composing.start <= a && composing.end >= b;
+
+      TextStyle? segStyle;
+      if (inMatch) {
+        segStyle = TextStyle(
+          backgroundColor: isActive ? activeBg : passiveBg,
+          color: isActive ? activeFg : passiveFg,
+          fontWeight: isActive ? FontWeight.w700 : null,
+          decoration: inComposing ? TextDecoration.underline : null,
+        );
+      } else if (inComposing) {
+        segStyle = const TextStyle(decoration: TextDecoration.underline);
+      }
+      spans.add(TextSpan(text: src.substring(a, b), style: segStyle));
+    }
+
+    return TextSpan(style: style, children: spans);
+  }
+}
+
+class _FillOrScrollColumn extends MultiChildRenderObjectWidget {
+  _FillOrScrollColumn({
+    required this.viewportHeight,
+    required this.minFillHeight,
+    required Widget top,
+    required Widget fill,
+    required Widget bottom,
+  }) : super(children: [top, fill, bottom]);
+
+  final double viewportHeight;
+  final double minFillHeight;
+
+  @override
+  RenderObject createRenderObject(BuildContext context) =>
+      _RenderFillOrScrollColumn(
+        viewportHeight: viewportHeight,
+        minFillHeight: minFillHeight,
+      );
+
+  @override
+  void updateRenderObject(
+    BuildContext context,
+    _RenderFillOrScrollColumn renderObject,
+  ) {
+    renderObject
+      ..viewportHeight = viewportHeight
+      ..minFillHeight = minFillHeight;
+  }
+}
+
+class _FillOrScrollParentData extends ContainerBoxParentData<RenderBox> {}
+
+class _RenderFillOrScrollColumn extends RenderBox
+    with
+        ContainerRenderObjectMixin<RenderBox, _FillOrScrollParentData>,
+        RenderBoxContainerDefaultsMixin<RenderBox, _FillOrScrollParentData> {
+  _RenderFillOrScrollColumn({
+    required double viewportHeight,
+    required double minFillHeight,
+  }) : _viewportHeight = viewportHeight,
+       _minFillHeight = minFillHeight;
+
+  double _viewportHeight;
+  double get viewportHeight => _viewportHeight;
+  set viewportHeight(double value) {
+    if (_viewportHeight == value) return;
+    _viewportHeight = value;
+    markNeedsLayout();
+  }
+
+  double _minFillHeight;
+  double get minFillHeight => _minFillHeight;
+  set minFillHeight(double value) {
+    if (_minFillHeight == value) return;
+    _minFillHeight = value;
+    markNeedsLayout();
+  }
+
+  @override
+  void setupParentData(RenderBox child) {
+    if (child.parentData is! _FillOrScrollParentData) {
+      child.parentData = _FillOrScrollParentData();
+    }
+  }
+
+  @override
+  double computeMinIntrinsicWidth(double height) {
+    var width = 0.0;
+    var child = firstChild;
+    while (child != null) {
+      width = math.max(width, child.getMinIntrinsicWidth(height));
+      child = childAfter(child);
+    }
+    return width;
+  }
+
+  @override
+  double computeMaxIntrinsicWidth(double height) {
+    var width = 0.0;
+    var child = firstChild;
+    while (child != null) {
+      width = math.max(width, child.getMaxIntrinsicWidth(height));
+      child = childAfter(child);
+    }
+    return width;
+  }
+
+  @override
+  double computeMinIntrinsicHeight(double width) {
+    final top = firstChild!;
+    final fill = childAfter(top)!;
+    final bottom = childAfter(fill)!;
+    final topH = top.getMinIntrinsicHeight(width);
+    final botH = bottom.getMinIntrinsicHeight(width);
+    final fillMinH = math.max(_minFillHeight, fill.getMinIntrinsicHeight(width));
+    final fillH = math.max(fillMinH, _viewportHeight - topH - botH);
+    return topH + fillH + botH;
+  }
+
+  @override
+  double computeMaxIntrinsicHeight(double width) =>
+      computeMinIntrinsicHeight(width);
+
+  @override
+  double? computeDistanceToActualBaseline(TextBaseline baseline) =>
+      defaultComputeDistanceToFirstActualBaseline(baseline);
+
+  @override
+  double? computeDryBaseline(
+    covariant BoxConstraints constraints,
+    TextBaseline baseline,
+  ) {
+    final top = firstChild!;
+    final fill = childAfter(top)!;
+    final bottom = childAfter(fill)!;
+    final w = constraints.maxWidth;
+    final loose = BoxConstraints(minWidth: w, maxWidth: w);
+    final topBase = top.getDryBaseline(loose, baseline);
+    if (topBase != null) return topBase;
+    final topSize = top.getDryLayout(loose);
+    final bottomSize = bottom.getDryLayout(loose);
+    final fillH = math.max(
+      _minFillHeight,
+      _viewportHeight - topSize.height - bottomSize.height,
+    );
+    final fillTight = BoxConstraints.tightFor(width: w, height: fillH);
+    final fillBase = fill.getDryBaseline(fillTight, baseline);
+    if (fillBase != null) return topSize.height + fillBase;
+    final botBase = bottom.getDryBaseline(loose, baseline);
+    if (botBase != null) return topSize.height + fillH + botBase;
+    return null;
+  }
+
+  @override
+  Size computeDryLayout(covariant BoxConstraints constraints) {
+    final top = firstChild!;
+    final fill = childAfter(top)!;
+    final bottom = childAfter(fill)!;
+    final w = constraints.maxWidth;
+    final loose = BoxConstraints(minWidth: w, maxWidth: w);
+    final topSize = top.getDryLayout(loose);
+    final bottomSize = bottom.getDryLayout(loose);
+    final fillH = math.max(
+      _minFillHeight,
+      _viewportHeight - topSize.height - bottomSize.height,
+    );
+    final fillSize = fill.getDryLayout(
+      BoxConstraints.tightFor(width: w, height: fillH),
+    );
+    return constraints.constrain(
+      Size(w, topSize.height + fillSize.height + bottomSize.height),
+    );
+  }
+
+  @override
+  void performLayout() {
+    final top = firstChild!;
+    final fill = childAfter(top)!;
+    final bottom = childAfter(fill)!;
+    final w = constraints.maxWidth;
+    final loose = BoxConstraints(minWidth: w, maxWidth: w);
+    top.layout(loose, parentUsesSize: true);
+    bottom.layout(loose, parentUsesSize: true);
+    final fillH = math.max(
+      _minFillHeight,
+      _viewportHeight - top.size.height - bottom.size.height,
+    );
+    fill.layout(
+      BoxConstraints.tightFor(width: w, height: fillH),
+      parentUsesSize: true,
+    );
+    (top.parentData! as _FillOrScrollParentData).offset = Offset.zero;
+    (fill.parentData! as _FillOrScrollParentData).offset = Offset(
+      0,
+      top.size.height,
+    );
+    (bottom.parentData! as _FillOrScrollParentData).offset = Offset(
+      0,
+      top.size.height + fill.size.height,
+    );
+    size = constraints.constrain(
+      Size(w, top.size.height + fill.size.height + bottom.size.height),
+    );
+  }
+
+  @override
+  void paint(PaintingContext context, Offset offset) =>
+      defaultPaint(context, offset);
+
+  @override
+  bool hitTestChildren(BoxHitTestResult result, {required Offset position}) =>
+      defaultHitTestChildren(result, position: position);
 }

@@ -2407,6 +2407,15 @@ class AppLocalizationsFa extends AppLocalizations {
   String get serverEditorRawConfig => 'کانفیگ خام';
 
   @override
+  String get serverEditorSearchHint => 'جستجوی خط…';
+
+  @override
+  String get serverEditorSearchPrev => 'مورد قبلی';
+
+  @override
+  String get serverEditorSearchNext => 'مورد بعدی';
+
+  @override
   String get serverEditorRawOnlyNote => 'این قالب فقط به‌صورت متن خام ویرایش می‌شود';
 
   @override

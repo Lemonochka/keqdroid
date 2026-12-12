@@ -2414,6 +2414,15 @@ class AppLocalizationsDe extends AppLocalizations {
   String get serverEditorRawConfig => 'Roh-Konfiguration';
 
   @override
+  String get serverEditorSearchHint => 'Zeile suchen…';
+
+  @override
+  String get serverEditorSearchPrev => 'Vorheriger Treffer';
+
+  @override
+  String get serverEditorSearchNext => 'Nächster Treffer';
+
+  @override
   String get serverEditorRawOnlyNote => 'Dieses Format wird als Rohtext bearbeitet';
 
   @override

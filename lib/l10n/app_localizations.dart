@@ -4493,6 +4493,24 @@ abstract class AppLocalizations {
   /// **'Raw config'**
   String get serverEditorRawConfig;
 
+  /// No description provided for @serverEditorSearchHint.
+  ///
+  /// In en, this message translates to:
+  /// **'Find line…'**
+  String get serverEditorSearchHint;
+
+  /// No description provided for @serverEditorSearchPrev.
+  ///
+  /// In en, this message translates to:
+  /// **'Previous match'**
+  String get serverEditorSearchPrev;
+
+  /// No description provided for @serverEditorSearchNext.
+  ///
+  /// In en, this message translates to:
+  /// **'Next match'**
+  String get serverEditorSearchNext;
+
   /// No description provided for @serverEditorRawOnlyNote.
   ///
   /// In en, this message translates to:

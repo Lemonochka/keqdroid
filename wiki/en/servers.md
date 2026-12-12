@@ -73,6 +73,8 @@ Which core connects a server that both cores support is explained on the [Xray o
 
 ## Ready-made configs
 
+In “Raw config” mode, the search field highlights matches in the text. Use the arrows beside the field to step through the matches. On desktop, press Ctrl+F (⌘F on macOS) to focus search.
+
 ### Clash and sing-box
 
 A Clash or sing-box config is split into separate servers, one per node, wherever it came from. If a Clash node can't be written as a link (WireGuard and AmneziaWG, HTTP, MASQUE, Snell, SSH) or has settings that links don't carry (`ss-opts`, `smux`, a `dialer-proxy` chain, shadow-tls), it still becomes a separate server and runs on mihomo as is; from a sing-box config, WireGuard and HTTP nodes are imported onto mihomo the same way.

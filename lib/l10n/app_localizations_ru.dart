@@ -2430,6 +2430,15 @@ class AppLocalizationsRu extends AppLocalizations {
   String get serverEditorRawConfig => 'Сырой конфиг';
 
   @override
+  String get serverEditorSearchHint => 'Найти строку…';
+
+  @override
+  String get serverEditorSearchPrev => 'Предыдущее совпадение';
+
+  @override
+  String get serverEditorSearchNext => 'Следующее совпадение';
+
+  @override
   String get serverEditorRawOnlyNote => 'Этот формат редактируется как сырой текст';
 
   @override

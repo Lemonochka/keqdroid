@@ -120,7 +120,8 @@ void main() {
     expect(tester.takeException(), isNull);
 
     // Клавиатура вверх, фокус в окне сырого конфига.
-    await tester.tap(find.byType(TextField).first);
+    const rawInput = ValueKey('raw-config-input');
+    await tester.tap(find.byKey(rawInput));
     _setKeyboard(tester, 320);
     await tester.pumpAndSettle();
     expect(tester.takeException(), isNull);
@@ -153,11 +154,12 @@ void main() {
 
     // Ломаем json, потом чиним: на этом переключается высота окна (26↔10
     // строк) и пересобирается форма, всё под клавиатурой.
-    await tester.enterText(find.byType(TextField).first, 'not a config');
+    const rawInput = ValueKey('raw-config-input');
+    await tester.enterText(find.byKey(rawInput), 'not a config');
     await tester.pumpAndSettle();
     expect(tester.takeException(), isNull);
 
-    await tester.enterText(find.byType(TextField).first, _customConfig);
+    await tester.enterText(find.byKey(rawInput), _customConfig);
     await tester.pumpAndSettle();
     expect(tester.takeException(), isNull);
 

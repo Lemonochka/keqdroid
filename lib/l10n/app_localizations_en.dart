@@ -2414,6 +2414,15 @@ class AppLocalizationsEn extends AppLocalizations {
   String get serverEditorRawConfig => 'Raw config';
 
   @override
+  String get serverEditorSearchHint => 'Find line…';
+
+  @override
+  String get serverEditorSearchPrev => 'Previous match';
+
+  @override
+  String get serverEditorSearchNext => 'Next match';
+
+  @override
   String get serverEditorRawOnlyNote => 'This format is edited as raw text';
 
   @override
