@@ -3,6 +3,7 @@ import 'dart:convert';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:keqdroid/models/app_settings.dart';
+import 'package:keqdroid/models/probe_results.dart';
 import 'package:keqdroid/models/server_item.dart';
 import 'package:keqdroid/platform/platform_bootstrap.dart';
 import 'package:keqdroid/services/ping_service.dart';
@@ -95,6 +96,196 @@ void main() {
   }
 }
 ''';
+
+  String profile({
+    int count = 1,
+    bool flat = false,
+    bool twice = false,
+    Map<String, dynamic>? before,
+  }) {
+    final config = jsonDecode(loopbackConfig) as Map<String, dynamic>;
+    final nodes = config['outbounds'] as List;
+    final routing = config['routing'] as Map;
+    final rules = routing['rules'] as List;
+    for (var i = 2; i <= count; i++) {
+      nodes.add({
+        'tag': 'primary-$i',
+        'protocol': 'socks',
+        'settings': {
+          'servers': [
+            {'address': '192.0.2.${i + 10}', 'port': 1080},
+          ],
+        },
+      });
+    }
+    if (flat) routing['balancers'][0]['fallbackTag'] = 'reserve';
+    if (twice) {
+      nodes.add({
+        'tag': 'second',
+        'protocol': 'loopback',
+        'settings': {'inboundTag': 'retry2'},
+      });
+      rules.first['inboundTag'] = ['retry2'];
+      rules.insert(0, {'inboundTag': 'retry', 'outboundTag': 'second'});
+    }
+    if (before != null) rules.insert(0, before);
+    return jsonEncode(config);
+  }
+
+  for (final (name, config) in [
+    ('шесть основных', profile(count: 6)),
+    ('семь основных', profile(count: 7)),
+    ('обычный fallbackTag', profile(count: 6, flat: true)),
+    (
+      'правило UDP до входа',
+      profile(before: {'network': 'udp', 'outboundTag': 'direct'}),
+    ),
+    (
+      'правило UDP на входе',
+      profile(
+        before: {
+          'inboundTag': ['retry'],
+          'network': ['udp'],
+          'outboundTag': 'direct',
+        },
+      ),
+    ),
+    ('два loopback подряд', profile(twice: true)),
+  ]) {
+    test('резерв Xray: $name', () {
+      final parsed = CustomXrayConfig.tryParse(config)!;
+      final tags = parsed.pingExitTags();
+      expect(tags.first, 'primary');
+      expect(tags.last, 'reserve');
+      expect(tags, hasLength(lessThanOrEqualTo(6)));
+      expect(tags.toSet(), hasLength(tags.length));
+      expect(parsed.pingExitTags(maxCandidates: 1), ['primary']);
+    });
+  }
+
+  test('цикл между loopback не подставляет чужой выход', () {
+    final config = profile(
+      twice: true,
+    ).replaceFirst('"balancerTag":"backup"', '"outboundTag":"next"');
+    expect(CustomXrayConfig.tryParse(config)!.pingExitTags(), ['primary']);
+  });
+
+  test('имя резерва совпадает с префиксом основной группы', () {
+    final config = profile(
+      count: 7,
+      flat: true,
+    ).replaceFirst('"fallbackTag":"reserve"', '"fallbackTag":"primary-7"');
+    final tags = CustomXrayConfig.tryParse(config)!.pingExitTags();
+    expect(tags.first, 'primary');
+    expect(tags, contains('primary-7'));
+    expect(tags.toSet(), hasLength(6));
+  });
+
+  test('правило с TCP и UDP по-прежнему останавливает переход', () {
+    final config = profile(
+      before: {
+        'inboundTag': ['retry'],
+        'network': ['udp', 'tcp'],
+        'outboundTag': 'direct',
+      },
+    );
+    expect(CustomXrayConfig.tryParse(config)!.pingExitTags(), ['primary']);
+  });
+
+  test('отказ всей цепочки даёт один итог на сервер', () async {
+    final backend = _BalancerProbeBackend(
+      aliveOutboundPrefixes: const {},
+      onMultiCall: (_) {},
+    );
+    PingService.debugMultiPingSupported = true;
+    PingService.debugEngine = VpnEngine.withBackend(backend);
+    addTearDown(() {
+      PingService.debugMultiPingSupported = null;
+      PingService.debugEngine = null;
+    });
+    final emitted = <PingResult>[];
+    final results = await PingService.pingUrlBatch(
+      [
+        for (final id in ['a', 'b'])
+          ServerItem(
+            id: id,
+            config: profile(count: 7, twice: true),
+            type: ServerItemType.subscription,
+            subscriptionId: 's',
+          ),
+      ],
+      const AppSettings(),
+      resolvedIps: const {},
+      onResult: emitted.add,
+    );
+    expect(results.map((r) => r.success), [false, false]);
+    expect(emitted.map((r) => r.serverId), ['a', 'b']);
+    expect(backend.tried, hasLength(12));
+    expect(backend.tried, isNot(contains('direct')));
+  });
+
+  for (final primaryAlive in [false, true]) {
+    test(
+      'порядок выходов для URL и скорости, второй основной доступен: $primaryAlive',
+      () async {
+        final backend = _BalancerProbeBackend(
+          aliveOutboundPrefixes: {'reserve', if (primaryAlive) 'primary-2'},
+          latencyByTag: const {'primary-2': 300, 'reserve': 25},
+          onMultiCall: (_) {},
+        );
+        PingService.debugMultiPingSupported = true;
+        PingService.debugEngine = VpnEngine.withBackend(backend);
+        addTearDown(() {
+          PingService.debugMultiPingSupported = null;
+          PingService.debugEngine = null;
+        });
+        final servers = [
+          for (final id in ['a', 'b'])
+            ServerItem(
+              id: id,
+              config: profile(
+                count: primaryAlive ? 2 : 7,
+                twice: !primaryAlive,
+              ),
+              type: ServerItemType.subscription,
+              subscriptionId: 's',
+            ),
+        ];
+        const settings = AppSettings();
+        final speed = await PingService.pingSpeedBatch(
+          [servers.first],
+          settings,
+          resolvedIps: const {},
+        );
+        expect(speed.single.success, isTrue);
+        final single = await PingService.pingUrl(
+          servers.first,
+          settings,
+          resolvedServerIp: '192.0.2.1',
+        );
+        final emitted = <PingResult>[];
+        final batch = await PingService.pingUrlBatch(
+          servers,
+          settings,
+          resolvedIps: const {},
+          onResult: emitted.add,
+        );
+        expect(single.latencyMs, primaryAlive ? 300 : 25);
+        expect(batch.map((r) => r.latencyMs), [
+          single.latencyMs,
+          single.latencyMs,
+        ]);
+        expect(emitted.map((r) => (r.serverId, r.success)), [
+          ('a', true),
+          ('b', true),
+        ]);
+        expect(
+          backend.tried.where((t) => t == 'reserve'),
+          hasLength(primaryAlive ? 0 : 4),
+        );
+      },
+    );
+  }
 
   test(
     'loopback ведёт к резерву без прямого выхода, повторов и зацикливания',
@@ -721,10 +912,36 @@ class _BalancerProbeBackend extends FakeTunnelBackend {
   _BalancerProbeBackend({
     required this.aliveOutboundPrefixes,
     required this.onMultiCall,
+    this.latencyByTag = const {},
   });
 
   final Set<String> aliveOutboundPrefixes;
   final void Function(List<String> probeIds) onMultiCall;
+  final Map<String, int> latencyByTag;
+  final tried = <String>[];
+
+  int? _latency(String tag) {
+    tried.add(tag);
+    return aliveOutboundPrefixes.contains(tag) ? latencyByTag[tag] ?? 55 : null;
+  }
+
+  @override
+  Future<List<ServerSpeedTestResult>> xraySpeedTestBatch({
+    required List<(String id, String xrayConfig)> items,
+    required int socksPort,
+    VpnBackend core = VpnBackend.xray,
+    String downloadUrl = kDefaultSpeedTestUrl,
+    int timeoutMs = 20000,
+  }) async => items.map((item) {
+    final rules = jsonDecode(item.$2)['routing']['rules'] as List;
+    final alive = _latency(rules.last['outboundTag'] as String) != null;
+    return (
+      id: item.$1,
+      success: alive,
+      kbps: alive ? 1000 : null,
+      error: alive ? '' : 'Timeout',
+    );
+  }).toList();
 
   @override
   Future<List<_Probe>> xrayUrlTestBatch({
@@ -736,11 +953,12 @@ class _BalancerProbeBackend extends FakeTunnelBackend {
     bool keepAlive = true,
   }) async => items.map((item) {
     final rules = jsonDecode(item.$2)['routing']['rules'] as List;
-    final alive = aliveOutboundPrefixes.contains(rules.last['outboundTag']);
+    final latency = _latency(rules.last['outboundTag'] as String);
+    final alive = latency != null;
     return (
       id: item.$1,
       success: alive,
-      latencyMs: alive ? 55 : null,
+      latencyMs: latency,
       error: alive ? '' : 'Timeout',
       httpStatus: alive ? 204 : null,
     );
@@ -775,13 +993,12 @@ class _BalancerProbeBackend extends FakeTunnelBackend {
             r['network'] == 'tcp,udp',
       );
       final outTag = catchAll['outboundTag'] as String;
-      final alive = aliveOutboundPrefixes.any(
-        (prefix) => RegExp('^${RegExp.escape(prefix)}-\\d+\$').hasMatch(outTag),
-      );
+      final latency = _latency(outTag.replaceFirst(RegExp(r'-\d+$'), ''));
+      final alive = latency != null;
       final probe = (
         id: id,
         success: alive,
-        latencyMs: alive ? 55 : null,
+        latencyMs: latency,
         error: alive ? '' : 'Timeout',
         httpStatus: alive ? 204 : null,
       );

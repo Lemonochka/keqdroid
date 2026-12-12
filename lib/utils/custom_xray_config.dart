@@ -559,18 +559,22 @@ class CustomXrayConfig {
 
   // в пинге burstObservatory ещё не успел опросить узлы и leastLoad сваливается на мёртвый fallbackTag;
   // разбираем selector и штрафы costs сами (weight.go), чтобы мерить живые выходы в порядке приоритета
-  List<String> pingExitTags({int maxCandidates = 6}) {
+  List<String> pingExitTags({int maxCandidates = 6}) => pingExitGroups(
+    maxCandidates: maxCandidates,
+  ).expand((group) => group).toList();
+
+  List<List<String>> pingExitGroups({int maxCandidates = 6}) {
+    if (maxCandidates <= 0) return const [];
     final outbounds = [
       for (final o in _outboundsOf(json)) Map<String, dynamic>.of(o),
     ];
     _ensurePrimaryTag(outbounds);
-    final nonLocalTags = <String>[];
+    final nonLocalTags = <String>{};
     for (final o in outbounds) {
       final tag = o['tag']?.toString().trim() ?? '';
       if (tag.isEmpty) continue;
       final proto = o['protocol']?.toString().toLowerCase() ?? '';
-      if (!_localOutboundProtocols.contains(proto) &&
-          !nonLocalTags.contains(tag)) {
+      if (!_localOutboundProtocols.contains(proto)) {
         nonLocalTags.add(tag);
       }
     }
@@ -590,11 +594,15 @@ class CustomXrayConfig {
       if (catchAll != null) {
         final outboundTag = catchAll['outboundTag']?.toString().trim() ?? '';
         if (outboundTag.isNotEmpty) {
-          if (nonLocalTags.contains(outboundTag)) return [outboundTag];
+          if (nonLocalTags.contains(outboundTag)) {
+            return [
+              [outboundTag],
+            ];
+          }
         } else {
           final balancerTag = catchAll['balancerTag']?.toString().trim() ?? '';
           if (balancerTag.isNotEmpty) {
-            final resolved = _resolveBalancerTags(
+            final resolved = _resolveBalancerGroups(
               routingMap,
               balancerTag,
               nonLocalTags,
@@ -608,54 +616,86 @@ class CustomXrayConfig {
         }
       }
     }
-    return [primaryOutboundTag];
+    return [
+      [primaryOutboundTag],
+    ];
   }
 
-  static List<String> _resolveBalancerTags(
+  static List<List<String>> _resolveBalancerGroups(
     Map<String, dynamic> routing,
     String balancerTag,
-    List<String> nonLocalTags, {
+    Set<String> nonLocalTags, {
     required Map<String, Map<String, dynamic>> outboundsByTag,
     required int maxCandidates,
   }) {
     final balancers = routing['balancers'];
     if (balancers is! List) return const [];
+    final groups = <({Map<String, dynamic> balancer, List<String> tags})>[];
+    final remaining = {...nonLocalTags};
     final visited = <String>{};
-    final exits = <String>{};
+    final loopbacks = <String>{};
     var tag = balancerTag;
-    while (tag.isNotEmpty && visited.length < maxCandidates && visited.add(tag)) {
+    // пустые группы и loopback не расходуют лимит проб
+    const maxRouteSteps = 32;
+    while (tag.isNotEmpty &&
+        visited.length < maxRouteSteps &&
+        visited.add(tag)) {
       final balancer = balancers
-          .whereType<Map<dynamic, dynamic>>()
+          .whereType<Map<String, dynamic>>()
           .where((b) => b['tag'] == tag)
           .firstOrNull;
       if (balancer == null) break;
-      exits.addAll(
-        _balancerExits(
-          _asStringMap(balancer),
-          nonLocalTags.where((t) => !exits.contains(t)).toList(),
-          outboundsByTag,
-          maxCandidates - exits.length,
-        ),
-      );
-      if (exits.length == maxCandidates) break;
-
-      // loopback возвращает запрос в начало правил с новым inboundTag
-      final fallback = outboundsByTag[balancer['fallbackTag']];
-      if (fallback?['protocol'] != 'loopback') break;
-      final settings = fallback?['settings'];
-      if (settings is! Map) break;
-      final inbound = settings['inboundTag'];
-      if (inbound is! String || inbound.isEmpty) break;
-      final rule = _loopbackRule(routing, inbound);
-      if (rule == null) break;
-      final outbound = rule['outboundTag'];
-      if (outbound is String && outbound.isNotEmpty) {
-        if (nonLocalTags.contains(outbound)) exits.add(outbound);
-        break;
+      final selectors = _rawSelectorList(balancer['selector']);
+      final matched = remaining
+          .where((t) => selectors.any(t.startsWith))
+          .toList();
+      if (matched.isNotEmpty) {
+        groups.add((balancer: balancer, tags: matched));
+        remaining.removeAll(matched);
       }
-      tag = rule['balancerTag']?.toString() ?? '';
+      if (groups.length == maxCandidates || remaining.isEmpty) break;
+
+      var outbound = balancer['fallbackTag'];
+      tag = '';
+      while (outbound is String && outbound.isNotEmpty) {
+        if (remaining.contains(outbound)) {
+          groups.add((balancer: const {}, tags: [outbound]));
+          break;
+        }
+        // loopback возвращает запрос в начало правил с новым inboundTag
+        final node = outboundsByTag[outbound];
+        if (node?['protocol'] != 'loopback' ||
+            loopbacks.length >= maxRouteSteps ||
+            !loopbacks.add(outbound)) {
+          break;
+        }
+        final settings = node?['settings'];
+        if (settings is! Map) break;
+        final inbound = settings['inboundTag'];
+        if (inbound is! String || inbound.isEmpty) break;
+        final rule = _loopbackRule(routing, inbound);
+        if (rule == null) break;
+        outbound = rule['outboundTag'];
+        if (outbound == null || outbound == '') {
+          tag = rule['balancerTag']?.toString() ?? '';
+        }
+      }
     }
-    return exits.toList();
+
+    // оставляем хотя бы одно место каждой следующей группе
+    var extra = maxCandidates - groups.length;
+    final result = <List<String>>[];
+    for (final group in groups) {
+      final tags = _balancerExits(
+        group.balancer,
+        group.tags,
+        outboundsByTag,
+        extra + 1,
+      );
+      result.add(tags);
+      extra -= tags.length - 1;
+    }
+    return result;
   }
 
   static Map<String, dynamic>? _loopbackRule(
@@ -665,6 +705,11 @@ class CustomXrayConfig {
     final rules = routing['rules'];
     if (rules is! List) return null;
     for (final rule in rules.whereType<Map<String, dynamic>>()) {
+      final networks = _stringList(rule['network']);
+      if (networks.isNotEmpty &&
+          !networks.any((n) => n.toLowerCase() == 'tcp')) {
+        continue;
+      }
       final tags = _rawSelectorList(rule['inboundTag']);
       if (tags.isEmpty) return null;
       if (!tags.contains(inbound)) continue;
@@ -676,15 +721,10 @@ class CustomXrayConfig {
 
   static List<String> _balancerExits(
     Map<String, dynamic> balancer,
-    List<String> nonLocalTags,
+    List<String> matched,
     Map<String, Map<String, dynamic>> outboundsByTag,
     int maxCandidates,
   ) {
-    final selectors = _rawSelectorList(balancer['selector']);
-    final matched = <String>[
-      for (final tag in nonLocalTags)
-        if (selectors.any(tag.startsWith)) tag,
-    ];
     Map<String, double>? weights;
     if (matched.length > 1) {
       weights = _balancerWeights(balancer, matched);
@@ -697,37 +737,34 @@ class CustomXrayConfig {
         ..clear()
         ..addAll(indexed.map((e) => e.$2));
     }
-    final fallback = balancer['fallbackTag']?.toString().trim() ?? '';
-    final hasExtraFallback =
-        fallback.isNotEmpty &&
-        nonLocalTags.contains(fallback) &&
-        !matched.contains(fallback);
-    if (hasExtraFallback) {
-      matched.add(fallback);
-    }
     if (matched.length <= maxCandidates) {
       return matched;
     }
-    return _diversifyBalancerExits(
+    final picked = _diversifyBalancerExits(
       matched,
       weights: weights,
-      hasExtraFallback: hasExtraFallback,
       outboundsByTag: outboundsByTag,
       maxCandidates: maxCandidates,
     );
+    final fallback = balancer['fallbackTag'];
+    if (fallback is String &&
+        picked.length > 1 &&
+        matched.contains(fallback) &&
+        !picked.contains(fallback)) {
+      picked.last = fallback;
+    }
+    return picked;
   }
 
   static List<String> _diversifyBalancerExits(
     List<String> ordered, {
     required Map<String, double>? weights,
-    required bool hasExtraFallback,
     required Map<String, Map<String, dynamic>> outboundsByTag,
     required int maxCandidates,
   }) {
     if (maxCandidates <= 0 || ordered.isEmpty) return const [];
-    final mainLimit = hasExtraFallback ? ordered.length - 1 : ordered.length;
     final groups = <List<String>>[];
-    for (var i = 0; i < mainLimit; i++) {
+    for (var i = 0; i < ordered.length; i++) {
       final tag = ordered[i];
       final w = weights?[tag] ?? 1.0;
       if (groups.isEmpty ||
@@ -737,7 +774,6 @@ class CustomXrayConfig {
         groups.last.add(tag);
       }
     }
-    if (hasExtraFallback) groups.add([ordered.last]);
 
     bool hasBypass(String tag) {
       final o = outboundsByTag[tag];

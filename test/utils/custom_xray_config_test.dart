@@ -1239,7 +1239,7 @@ void main() {
         expect(penalizedTags, hasLength(6));
         expect(penalizedTags, isNot(contains('proxy-h4-heavy')));
 
-        // 6 обычных узлов в основной группе, finalmask с повышенным cost попадает 6-м, а флаг (?i) работает
+        // маска с повышенным cost остаётся в основной группе, последнее место у резерва
         final crossGroupJson = jsonEncode({
           'routing': {
             'balancers': [
@@ -1278,7 +1278,7 @@ void main() {
         });
         final crossTags = CustomXrayConfig.tryParse(crossGroupJson)!.pingExitTags();
         expect(crossTags, hasLength(6));
-        expect(crossTags.last, 'proxy-bypass');
+        expect(crossTags.skip(4), ['proxy-bypass', 'fallback-mask']);
 
         // разные SNI на одном IP:443 не считаются дублями и сохраняются
         final sniJson = jsonEncode({

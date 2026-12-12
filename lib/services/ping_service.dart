@@ -33,6 +33,12 @@ import '../utils/vpn_core_support.dart';
 
 enum PingType { tcp, url, speed, icmp }
 
+typedef _ExitGroups = List<List<String?>>;
+
+const _defaultExit = <List<String?>>[
+  [null],
+];
+
 typedef _MultiCandidate = ({
   String probeId,
   ServerItem server,
@@ -753,7 +759,7 @@ class PingService {
           : _planMultiPingBatchSync(planInput);
       final byCore = <VpnBackend, List<ServerItem>>{};
       final singles = <ServerItem>[];
-      final exitsById = <String, List<String?>>{};
+      final exitsById = <String, _ExitGroups>{};
       for (var i = 0; i < servers.length; i++) {
         final server = servers[i];
         final item = planned[i];
@@ -899,7 +905,7 @@ class PingService {
     }
   }
 
-  static List<({bool mergeable, VpnBackend core, List<String?> exits})>
+  static List<({bool mergeable, VpnBackend core, _ExitGroups exits})>
   _planMultiPingBatchSync(
     ({
       List<({String id, String config, bool viaTemplate})> items,
@@ -917,7 +923,7 @@ class PingService {
       ),
   ];
 
-  static ({bool mergeable, VpnBackend core, List<String?> exits})
+  static ({bool mergeable, VpnBackend core, _ExitGroups exits})
   _planMultiPingOne(
     String serverConfig,
     AppSettings settings, {
@@ -941,7 +947,7 @@ class PingService {
       return (
         mergeable: false,
         core: viaTemplate ? VpnBackend.mihomo : VpnBackend.xray,
-        exits: const <String?>[null],
+        exits: _defaultExit,
       );
     }
     if (ProxyChainConfig.looksLikeChain(trimmed) ||
@@ -953,7 +959,7 @@ class PingService {
       return (
         mergeable: detectServerFormat(trimmed) != ServerFormat.unknown,
         core: coreOf(trimmed),
-        exits: const <String?>[null],
+        exits: _defaultExit,
       );
     }
     if (CustomClashConfig.looksLikeClash(trimmed)) {
@@ -962,7 +968,7 @@ class PingService {
         return (
           mergeable: clash.routeNodes(MihomoConfigGen.proxyName) != null,
           core: VpnBackend.mihomo,
-          exits: const <String?>[null],
+          exits: _defaultExit,
         );
       }
     }
@@ -970,21 +976,16 @@ class PingService {
       final custom = CustomXrayConfig.tryParse(trimmed);
       if (custom != null) {
         final core = viaTemplate ? VpnBackend.mihomo : VpnBackend.xray;
-        final tags = core == VpnBackend.xray
-            ? custom.pingExitTags()
-            : const <String>[];
         return (
           mergeable: true,
           core: core,
-          exits: tags.isEmpty ? const <String?>[null] : tags,
+          exits: core == VpnBackend.xray
+              ? custom.pingExitGroups()
+              : _defaultExit,
         );
       }
     }
-    return (
-      mergeable: false,
-      core: coreOf(trimmed),
-      exits: const <String?>[null],
-    );
+    return (mergeable: false, core: coreOf(trimmed), exits: _defaultExit);
   }
 
   static Future<List<PingResult>> _pingUrlMulti(
@@ -998,7 +999,7 @@ class PingService {
     required String? outboundInterface,
     void Function(PingResult)? onResult,
     Set<String> templateServers = const {},
-    Map<String, List<String?>>? precomputedExits,
+    required Map<String, _ExitGroups> precomputedExits,
   }) async {
     if (servers.isEmpty) return [];
     if (servers.length == 1) {
@@ -1016,13 +1017,18 @@ class PingService {
       return [result];
     }
 
-    final exitsByServer = <String, List<String?>>{
-      for (final s in servers)
-        s.id: precomputedExits?[s.id] ?? _pingExitCandidates(core, s.config),
-    };
+    bool hasMore(String id) {
+      final groups = precomputedExits[id]!;
+      return groups.length > 1 || groups.first.length > 1;
+    }
+
     final pass1 = <_MultiCandidate>[
       for (final s in servers)
-        (probeId: s.id, server: s, exitTag: exitsByServer[s.id]!.first),
+        (
+          probeId: s.id,
+          server: s,
+          exitTag: precomputedExits[s.id]!.first.first,
+        ),
     ];
     final pass1Results = await _runMultiCandidates(
       pass1,
@@ -1034,33 +1040,34 @@ class PingService {
       takenPorts: takenPorts,
       outboundInterface: outboundInterface,
       onResult: onResult,
-      emitImmediate: (c, r) =>
-          r.success || exitsByServer[c.server.id]!.length <= 1,
+      emitImmediate: (c, r) => r.success || !hasMore(c.server.id),
     );
 
     final finalByServer = <String, PingResult>{
       for (final s in servers) s.id: ?pass1Results[s.id],
     };
 
-    final needFallback = <ServerItem>[
-      for (final s in servers)
-        if (!(finalByServer[s.id]?.success ?? false) &&
-            exitsByServer[s.id]!.length > 1)
-          s,
-    ];
-    if (needFallback.isNotEmpty) {
-      final fallbackCandidates = <_MultiCandidate>[
-        for (final s in needFallback)
-          for (var i = 1; i < exitsByServer[s.id]!.length; i++)
-            (
-              probeId: '${s.id}#$i',
-              server: s,
-              exitTag: exitsByServer[s.id]![i],
-            ),
+    final pending = <String, Queue<List<_MultiCandidate>>>{};
+    for (final s in servers) {
+      if (!hasMore(s.id) || finalByServer[s.id]?.success == true) continue;
+      final groups = precomputedExits[s.id]!;
+      var index = 1;
+      pending[s.id] = Queue.of([
+        for (final (i, group) in groups.indexed)
+          if (i > 0 || group.length > 1)
+            [
+              for (final tag in group.skip(i == 0 ? 1 : 0))
+                (probeId: '${s.id}#${index++}', server: s, exitTag: tag),
+            ],
+      ]);
+    }
+    while (pending.isNotEmpty) {
+      final candidates = [
+        for (final groups in pending.values) ...groups.removeFirst(),
       ];
-      final fallbackResults = <String, PingResult>{};
-      for (final chunk in _chunked(fallbackCandidates, multiPingChunk)) {
-        fallbackResults.addAll(
+      final results = <String, PingResult>{};
+      for (final chunk in _chunked(candidates, multiPingChunk)) {
+        results.addAll(
           await _runMultiCandidates(
             chunk,
             settings,
@@ -1073,29 +1080,23 @@ class PingService {
           ),
         );
       }
-      for (final s in needFallback) {
-        PingResult? bestAlive;
-        for (var i = 1; i < exitsByServer[s.id]!.length; i++) {
-          final r = fallbackResults['${s.id}#$i'];
-          if (r == null || !r.success) continue;
-          if (bestAlive == null ||
-              (r.latencyMs ?? 999999) < (bestAlive.latencyMs ?? 999999)) {
-            bestAlive = r;
-          }
+      // порядок как у одиночной проверки, независимо от того, кто ответил раньше
+      for (final candidate in candidates) {
+        final id = candidate.server.id;
+        final result = results[candidate.probeId];
+        if (result == null || !result.success || !pending.containsKey(id)) {
+          continue;
         }
-        final chosen =
-            bestAlive ??
-            finalByServer[s.id] ??
-            PingResult(
-              serverId: s.id,
-              serverName: s.displayName,
-              success: false,
-              error: 'no result',
-              pingType: PingType.url,
-            );
-        finalByServer[s.id] = chosen;
-        onResult?.call(chosen);
+        pending.remove(id);
+        finalByServer[id] = result;
+        onResult?.call(result);
       }
+      pending.removeWhere((id, groups) {
+        if (groups.isNotEmpty) return false;
+        final failure = finalByServer[id];
+        if (failure != null) onResult?.call(failure);
+        return true;
+      });
     }
 
     return [
