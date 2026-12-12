@@ -1,3 +1,4 @@
+import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:keqdroid/models/app_settings.dart';
 import 'package:keqdroid/models/server_item.dart';
@@ -41,5 +42,40 @@ void main() {
 
   test('no active server sends nothing', () {
     expect(homeWidgetServer(null, const AppSettings()), isNull);
+  });
+
+  test('widget scheme pair follows system or pins forced app brightness', () {
+    final light = ColorScheme.fromSeed(
+      seedColor: const Color(0xFF3A86FF),
+      brightness: Brightness.light,
+    );
+    final dark = ColorScheme.fromSeed(
+      seedColor: const Color(0xFF3A86FF),
+      brightness: Brightness.dark,
+    );
+
+    final systemPair = homeWidgetSchemePair(
+      mode: ThemeMode.system,
+      light: light,
+      dark: dark,
+    );
+    expect(systemPair.light, same(light));
+    expect(systemPair.dark, same(dark));
+
+    final forcedDark = homeWidgetSchemePair(
+      mode: ThemeMode.dark,
+      light: light,
+      dark: dark,
+    );
+    expect(forcedDark.light, same(dark));
+    expect(forcedDark.dark, same(dark));
+
+    final forcedLight = homeWidgetSchemePair(
+      mode: ThemeMode.light,
+      light: light,
+      dark: dark,
+    );
+    expect(forcedLight.light, same(light));
+    expect(forcedLight.dark, same(light));
   });
 }

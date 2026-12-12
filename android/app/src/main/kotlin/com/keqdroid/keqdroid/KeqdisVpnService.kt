@@ -632,6 +632,11 @@ class KeqdisVpnService : VpnService() {
         super.onRevoke()
     }
 
+    override fun onConfigurationChanged(newConfig: android.content.res.Configuration) {
+        super.onConfigurationChanged(newConfig)
+        if (Build.VERSION.SDK_INT < 31) HomeWidget.refresh(this)
+    }
+
     override fun onDestroy() {
         // полный cleanup() тут был бы runBlocking на main thread, то есть ANR. ветка только для убийства без stopVpn()
         if (!cleanupDone) {

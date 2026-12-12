@@ -2,7 +2,7 @@
 
 It's one app on every platform, but how you control the connection and which permissions it needs differ from platform to platform. How VPN mode differs from Proxy mode is explained on the [Modes](/en/modes) page.
 
-The app follows the system's light or dark mode until you choose one in “Appearance”, and system accent colors update live.
+The app follows the system's light or dark mode. You can switch it manually in “Appearance”, and the next time the system theme changes, the app follows it again. System accent colors update live.
 
 ## Android
 

@@ -552,15 +552,23 @@ class _FontSwatch extends StatelessWidget {
   }
 }
 
-class _AppearanceThemesTab extends StatelessWidget {
+class _AppearanceThemesTab extends ConsumerWidget {
   final AppSettings current;
   final Future<void> Function(AppSettings) onSave;
   const _AppearanceThemesTab({required this.current, required this.onSave});
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context, WidgetRef ref) {
     final l10n = AppLocalizations.of(context)!;
     final isDesktop = PlatformBootstrap.isDesktop;
+    final snapshot = current.followSystemTheme
+        ? ref.watch(systemThemeProvider)
+        : null;
+    final systemBrightness = resolveSystemBrightness(
+      platformBrightness: ref.watch(platformBrightnessProvider),
+      snapshot: snapshot,
+      isWatch: PlatformBootstrap.isWatch,
+    );
     // отдельным сливером: GridView(shrinkWrap) раскладывал все плитки на каждом кадре смены темы
     return SmoothScroll(
       builder: (context, controller) => CustomScrollView(
@@ -569,7 +577,7 @@ class _AppearanceThemesTab extends StatelessWidget {
           SliverPadding(
             padding: const EdgeInsets.all(16),
             sliver: SliverList.list(
-              children: _controls(context, l10n, isDesktop),
+              children: _controls(context, l10n, isDesktop, systemBrightness),
             ),
           ),
           SliverPadding(
@@ -585,6 +593,7 @@ class _AppearanceThemesTab extends StatelessWidget {
     BuildContext context,
     AppLocalizations l10n,
     bool isDesktop,
+    Brightness systemBrightness,
   ) {
     final isDark = Theme.of(context).brightness == Brightness.dark;
     return [
@@ -602,8 +611,13 @@ class _AppearanceThemesTab extends StatelessWidget {
           ),
         ],
         selected: isDark,
-        allowReselect: current.followSystemBrightness,
-        onChanged: (v) => onSave(current.copyWith(darkTheme: v)),
+        onChanged: (v) => onSave(
+          current.copyWith(
+            darkTheme: v,
+            followSystemBrightness: false,
+            systemBrightnessAtPin: systemBrightness.name,
+          ),
+        ),
         height: 56,
       ),
       const SizedBox(height: ExpressiveSpacing.large),

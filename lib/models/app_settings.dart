@@ -26,6 +26,7 @@ class AppSettings {
   final bool autoPing;
   final bool darkTheme;
   final bool followSystemBrightness;
+  final String? systemBrightnessAtPin;
   final bool followSystemTheme;
   final String themePresetId;
 
@@ -100,6 +101,9 @@ class AppSettings {
   static int normalizeUpdatePromptDays(Object? v) =>
       v is num && (v == 1 || v == 7) ? v.toInt() : 3;
 
+  static String? normalizeBrightnessPin(Object? v) =>
+      v == 'light' || v == 'dark' ? v as String : null;
+
   const AppSettings({
     this.localPort = 2080,
     this.httpPort = 2081,
@@ -117,6 +121,7 @@ class AppSettings {
     this.autoPing = false,
     this.darkTheme = false,
     bool? followSystemBrightness,
+    String? systemBrightnessAtPin,
     this.followSystemTheme = true,
     this.themePresetId = 'ocean',
     this.customThemeSeed = '',
@@ -164,7 +169,13 @@ class AppSettings {
     this.showUptimeInNotification = true,
     this.notifySubscriptionUpdates = true,
     this.uiScale = 1.0,
-  }) : followSystemBrightness = followSystemBrightness ?? !darkTheme;
+  }) : followSystemBrightness = followSystemBrightness ?? !darkTheme,
+       systemBrightnessAtPin = (followSystemBrightness ?? !darkTheme)
+           ? null
+           : (systemBrightnessAtPin == 'light' ||
+                     systemBrightnessAtPin == 'dark'
+                 ? systemBrightnessAtPin
+                 : null);
 
   Map<String, dynamic> toJson() => {
     'localPort': localPort,
@@ -183,6 +194,7 @@ class AppSettings {
     'autoPing': autoPing,
     'darkTheme': darkTheme,
     'followSystemBrightness': followSystemBrightness,
+    'systemBrightnessAtPin': systemBrightnessAtPin,
     'followSystemTheme': followSystemTheme,
     'themePresetId': themePresetId,
     'customThemeSeed': customThemeSeed,
@@ -273,6 +285,9 @@ class AppSettings {
       darkTheme: json['darkTheme'] as bool? ?? false,
       // старые настройки писали false по умолчанию, только true отличим от отсутствия выбора
       followSystemBrightness: json['followSystemBrightness'] as bool?,
+      systemBrightnessAtPin: normalizeBrightnessPin(
+        json['systemBrightnessAtPin'],
+      ),
       followSystemTheme: json['followSystemTheme'] as bool? ?? true,
       themePresetId: json['themePresetId'] as String? ?? 'ocean',
       customThemeSeed: json['customThemeSeed'] as String? ?? '',
@@ -450,6 +465,7 @@ class AppSettings {
     bool? autoPing,
     bool? darkTheme,
     bool? followSystemBrightness,
+    String? systemBrightnessAtPin,
     bool? followSystemTheme,
     String? themePresetId,
     String? customThemeSeed,
@@ -516,6 +532,16 @@ class AppSettings {
     followSystemBrightness:
         followSystemBrightness ??
         (darkTheme == null && this.followSystemBrightness),
+    systemBrightnessAtPin:
+        (followSystemBrightness ??
+            (darkTheme == null && this.followSystemBrightness))
+        ? null
+        : (systemBrightnessAtPin ??
+              (darkTheme != null ||
+                      (followSystemTheme != null &&
+                          followSystemTheme != this.followSystemTheme)
+                  ? null
+                  : this.systemBrightnessAtPin)),
     followSystemTheme: followSystemTheme ?? this.followSystemTheme,
     themePresetId: themePresetId ?? this.themePresetId,
     customThemeSeed: customThemeSeed ?? this.customThemeSeed,
@@ -604,6 +630,7 @@ class AppSettings {
           autoPing == other.autoPing &&
           darkTheme == other.darkTheme &&
           followSystemBrightness == other.followSystemBrightness &&
+          systemBrightnessAtPin == other.systemBrightnessAtPin &&
           followSystemTheme == other.followSystemTheme &&
           themePresetId == other.themePresetId &&
           customThemeSeed == other.customThemeSeed &&
@@ -679,6 +706,7 @@ class AppSettings {
     autoPing,
     darkTheme,
     followSystemBrightness,
+    systemBrightnessAtPin,
     followSystemTheme,
     themePresetId,
     customThemeSeed,

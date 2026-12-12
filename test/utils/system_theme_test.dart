@@ -210,5 +210,65 @@ void main() {
       expect(resolveThemeMode(auto, accentOnlySnap), ThemeMode.system);
       expect(resolveThemeMode(auto, null), ThemeMode.system);
     });
+
+    test('resolveSystemBrightness and resolveThemeMode handle watch and expired pin', () {
+      expect(
+        resolveSystemBrightness(
+          platformBrightness: Brightness.light,
+          isWatch: true,
+        ),
+        Brightness.dark,
+      );
+      expect(
+        resolveThemeMode(
+          const AppSettings(),
+          null,
+          platformBrightness: Brightness.light,
+          isWatch: true,
+        ),
+        ThemeMode.dark,
+      );
+
+      const pinnedWhileLight = AppSettings(
+        darkTheme: true,
+        followSystemBrightness: false,
+        systemBrightnessAtPin: 'light',
+      );
+      expect(
+        resolveThemeMode(
+          pinnedWhileLight,
+          null,
+          platformBrightness: Brightness.light,
+        ),
+        ThemeMode.dark,
+      );
+      const pinnedLightWhileDark = AppSettings(
+        darkTheme: false,
+        followSystemBrightness: false,
+        systemBrightnessAtPin: 'dark',
+      );
+      // Когда яркость ОС сменилась на light, но снимок GTK ещё не дочитан (snapshotSettled=false), пин не сбрасывается раньше времени.
+      expect(
+        resolveThemeMode(
+          pinnedLightWhileDark,
+          null,
+          platformBrightness: Brightness.light,
+          snapshotSettled: false,
+        ),
+        ThemeMode.light,
+      );
+      expect(
+        resolveThemeMode(
+          const AppSettings(
+            darkTheme: false,
+            followSystemBrightness: false,
+            systemBrightnessAtPin: 'light',
+          ),
+          null,
+          platformBrightness: Brightness.dark,
+        ),
+        ThemeMode.system,
+      );
+    });
   });
 }

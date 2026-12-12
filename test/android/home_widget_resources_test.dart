@@ -445,12 +445,9 @@ Color _role(ColorScheme s, String role) => switch (role) {
   _ => throw ArgumentError(role),
 };
 
-// до первого запуска приложения виджет красится как приложение по умолчанию: Ocean, светлая
-String _colors() {
-  final scheme = buildPresetScheme(
-    resolveThemePreset('ocean'),
-    Brightness.light,
-  );
+// до первого запуска приложения виджет красится как приложение по умолчанию: Ocean, светлая и тёмная
+String _colors(Brightness brightness) {
+  final scheme = buildPresetScheme(resolveThemePreset('ocean'), brightness);
   final b = StringBuffer()
     ..writeln('<?xml version="1.0" encoding="utf-8"?>')
     ..writeln(_header)
@@ -738,7 +735,8 @@ $_header
     tools:ignore="UseAppTint"
     android:id="@+id/w_root"
     android:layout_width="match_parent"
-    android:layout_height="match_parent">
+    android:layout_height="match_parent"
+    android:forceDarkAllowed="false">
 ${_slot(k, 'a')}${_slot(k, 'b')}</FrameLayout>
 ''';
 
@@ -764,7 +762,8 @@ Map<String, String> _generate() {
     },
     '$_res/drawable/widget_logo_loading.xml': _logoLoading(),
     '$_res/drawable/widget_logo_settle.xml': _logoSettle(logoPaths),
-    '$_res/values/widget_colors.xml': _colors(),
+    '$_res/values/widget_colors.xml': _colors(Brightness.light),
+    '$_res/values-night/widget_colors.xml': _colors(Brightness.dark),
   };
 }
 
@@ -777,14 +776,16 @@ void main() {
     final stale = <String>[];
     for (final e in generated.entries) {
       final file = File(e.key);
-      if (update) {
-        file.parent.createSync(recursive: true);
-        file.writeAsStringSync(e.value);
-        continue;
-      }
       final actual = file.existsSync()
           ? file.readAsStringSync().replaceAll('\r\n', '\n')
           : null;
+      if (update) {
+        if (actual != e.value) {
+          file.parent.createSync(recursive: true);
+          file.writeAsStringSync(e.value);
+        }
+        continue;
+      }
       if (actual != e.value) stale.add(e.key);
     }
     expect(
@@ -825,8 +826,28 @@ void main() {
       final xml = generated['$_res/layout/widget_${k.name}.xml']!;
       expect(xml, contains('android:tint='), reason: k.name);
       expect(xml, contains('tools:ignore="UseAppTint"'), reason: k.name);
+      expect(xml, contains('android:forceDarkAllowed="false"'), reason: k.name);
       expect(xml, isNot(contains('app:tint=')), reason: k.name);
     }
+  });
+
+  test('night widget colors provide dark default palette', () {
+    final lightXml = generated['$_res/values/widget_colors.xml']!;
+    final darkXml = generated['$_res/values-night/widget_colors.xml']!;
+    expect(lightXml, isNot(equals(darkXml)));
+    final darkScheme = buildPresetScheme(
+      resolveThemePreset('ocean'),
+      Brightness.dark,
+    );
+    final hex = darkScheme.surfaceContainer
+        .toARGB32()
+        .toRadixString(16)
+        .padLeft(8, '0')
+        .toUpperCase();
+    expect(
+      darkXml,
+      contains('<color name="widget_surface_container">#$hex</color>'),
+    );
   });
 
   test('every view HomeWidget.kt touches exists in a widget layout', () {

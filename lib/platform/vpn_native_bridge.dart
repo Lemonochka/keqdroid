@@ -58,12 +58,16 @@ class VpnNativeBridge {
 
   static Future<void> updateHomeWidget({
     Map<String, int>? colors,
+    Map<String, int>? lightColors,
+    Map<String, int>? darkColors,
     Map<String, Object?>? server,
   }) async {
     if (!isAndroid) return;
     try {
       await channel.invokeMethod<void>('updateHomeWidget', {
         'colors': ?colors,
+        'lightColors': ?lightColors,
+        'darkColors': ?darkColors,
         'server': ?server,
       });
     } on PlatformException catch (e) {

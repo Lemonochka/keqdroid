@@ -14,14 +14,16 @@ class PlatformBootstrap {
       await DesktopBackgroundService.init();
     }
     if (Platform.isAndroid) {
+      const channel = MethodChannel('keqdroid_vpn_channel');
       try {
-        _isTelevision =
-            await const MethodChannel(
-              'keqdroid_vpn_channel',
-            ).invokeMethod<bool>('isTelevision') ??
-            false;
+        _isTelevision = await channel.invokeMethod<bool>('isTelevision') ?? false;
       } on PlatformException {
         _isTelevision = false;
+      }
+      try {
+        _isWatch = await channel.invokeMethod<bool>('isWatch') ?? false;
+      } on PlatformException {
+        _isWatch = false;
       }
     }
   }
@@ -45,4 +47,14 @@ class PlatformBootstrap {
       KequiPlatform.isTelevisionOverride = value;
 
   static bool get isTelevision => KequiPlatform.isTelevision;
+
+  static set _isWatch(bool value) => KequiPlatform.isWatchDefault = value;
+
+  @visibleForTesting
+  static bool? get debugIsWatchOverride => KequiPlatform.isWatchOverride;
+
+  static set debugIsWatchOverride(bool? value) =>
+      KequiPlatform.isWatchOverride = value;
+
+  static bool get isWatch => KequiPlatform.isWatch;
 }

@@ -52,6 +52,16 @@ import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.net.Socket
 
+internal fun isWatchMode(
+    uiMode: Int,
+    currentModeType: Int?,
+    hasWatchFeature: Boolean,
+): Boolean =
+    hasWatchFeature ||
+        currentModeType == android.content.res.Configuration.UI_MODE_TYPE_WATCH ||
+        (uiMode and android.content.res.Configuration.UI_MODE_TYPE_MASK) ==
+        android.content.res.Configuration.UI_MODE_TYPE_WATCH
+
 class MainActivity : FlutterFragmentActivity() {
 
     companion object {
@@ -450,6 +460,8 @@ class MainActivity : FlutterFragmentActivity() {
                                 applicationContext,
                                 call.argument<Map<*, *>>("colors"),
                                 call.argument<Map<*, *>>("server"),
+                                lightColors = call.argument<Map<*, *>>("lightColors"),
+                                darkColors = call.argument<Map<*, *>>("darkColors"),
                             )
                             result.success(null)
                         }
@@ -680,6 +692,14 @@ class MainActivity : FlutterFragmentActivity() {
                         "isTelevision" -> result.success(
                             (getSystemService(android.content.Context.UI_MODE_SERVICE) as? android.app.UiModeManager)
                                 ?.currentModeType == android.content.res.Configuration.UI_MODE_TYPE_TELEVISION,
+                        )
+                        "isWatch" -> result.success(
+                            isWatchMode(
+                                uiMode = resources.configuration.uiMode,
+                                currentModeType = (getSystemService(android.content.Context.UI_MODE_SERVICE) as? android.app.UiModeManager)
+                                    ?.currentModeType,
+                                hasWatchFeature = packageManager.hasSystemFeature(PackageManager.FEATURE_WATCH),
+                            ),
                         )
                         "getNativeInternals" -> {
                             // версии ядер панель читает из файлов, а nativeLibraryDir из Dart не виден

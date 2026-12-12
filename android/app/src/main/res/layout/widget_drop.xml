@@ -5,7 +5,8 @@
     tools:ignore="UseAppTint"
     android:id="@+id/w_root"
     android:layout_width="match_parent"
-    android:layout_height="match_parent">
+    android:layout_height="match_parent"
+    android:forceDarkAllowed="false">
     <FrameLayout
         android:id="@+id/w_a_fade"
         android:layout_width="match_parent"

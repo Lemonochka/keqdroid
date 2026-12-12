@@ -427,6 +427,7 @@ class SettingsBackupService {
           !normalizedRaw.containsKey('followSystemBrightness')) {
         merged.remove('followSystemBrightness');
       }
+      merged.remove('systemBrightnessAtPin');
       // до 26.09.2026 fake-ip лежал под именем mihomoFakeIp
       if (!normalizedRaw.containsKey('fakeIp') &&
           normalizedRaw.containsKey('mihomoFakeIp')) {

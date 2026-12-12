@@ -32,20 +32,49 @@ class SystemThemeSnapshot {
   int get hashCode => Object.hash(light, dark, brightness, source);
 }
 
+Brightness resolveSystemBrightness({
+  required Brightness platformBrightness,
+  SystemThemeSnapshot? snapshot,
+  bool isWatch = false,
+}) {
+  if (snapshot?.brightness != null) return snapshot!.brightness!;
+  // на Wear OS интерфейс всегда тёмный, но прошивки не ставят UI_MODE_NIGHT_YES, и FlutterView шлёт light
+  if (isWatch) return Brightness.dark;
+  return platformBrightness;
+}
+
 ThemeMode resolveThemeMode(
   AppSettings settings,
-  SystemThemeSnapshot? snapshot,
-) {
-  if (!settings.followSystemBrightness) {
+  SystemThemeSnapshot? snapshot, {
+  Brightness? platformBrightness,
+  bool isWatch = false,
+  bool snapshotSettled = true,
+}) {
+  final effectiveSystem = platformBrightness == null
+      ? snapshot?.brightness
+      : resolveSystemBrightness(
+          platformBrightness: platformBrightness,
+          snapshot: snapshot,
+          isWatch: isWatch,
+        );
+  final pinChanged =
+      snapshotSettled &&
+      !settings.followSystemBrightness &&
+      effectiveSystem != null &&
+      settings.systemBrightnessAtPin != null &&
+      settings.systemBrightnessAtPin != effectiveSystem.name;
+  if (!settings.followSystemBrightness && !pinChanged) {
     return settings.darkTheme ? ThemeMode.dark : ThemeMode.light;
   }
   // режим дота берём из тех же цветов: CSS и dconf пишутся не одновременно,
   // а цвета и режим из одного файла не могут разойтись даже на кадр
-  return switch (snapshot?.brightness) {
-    Brightness.dark => ThemeMode.dark,
-    Brightness.light => ThemeMode.light,
-    null => ThemeMode.system,
-  };
+  if (snapshot?.brightness != null) {
+    return snapshot!.brightness == Brightness.dark
+        ? ThemeMode.dark
+        : ThemeMode.light;
+  }
+  if (isWatch) return ThemeMode.dark;
+  return ThemeMode.system;
 }
 
 SystemThemeSnapshot snapshotFromSeed(Color seed, {required String source}) {

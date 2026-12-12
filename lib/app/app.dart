@@ -407,14 +407,97 @@ void _syncWindowsWindowBrightness(bool dark) {
   scheduleMicrotask(() => WindowsDesktopService.setWindowDarkMode(dark));
 }
 
-ColorScheme? _lastHomeWidgetScheme;
+(ColorScheme, ColorScheme, ColorScheme)? _lastHomeWidgetSchemes;
 
-void _syncHomeWidgetPalette(ColorScheme scheme) {
-  if (!Platform.isAndroid || scheme == _lastHomeWidgetScheme) return;
-  _lastHomeWidgetScheme = scheme;
+@visibleForTesting
+void resetHomeWidgetPaletteCacheForTest() {
+  _lastHomeWidgetSchemes = null;
+}
+
+void _syncHomeWidgetPalette({
+  required ThemeMode mode,
+  required ColorScheme light,
+  required ColorScheme dark,
+  required ColorScheme active,
+}) {
+  if (!VpnNativeBridge.isAndroid) return;
+  final pair = homeWidgetSchemePair(mode: mode, light: light, dark: dark);
+  final key = (pair.light, pair.dark, active);
+  if (key == _lastHomeWidgetSchemes) return;
+  _lastHomeWidgetSchemes = key;
   scheduleMicrotask(
-    () => VpnNativeBridge.updateHomeWidget(colors: homeWidgetColors(scheme)),
+    () => VpnNativeBridge.updateHomeWidget(
+      colors: homeWidgetColors(active),
+      lightColors: homeWidgetColors(pair.light),
+      darkColors: homeWidgetColors(pair.dark),
+    ),
   );
+}
+
+// прямые ref.listen на NotifierProvider без промежуточного ref.watch: в фоне при paused
+// планировщик Riverpod ждёт vsync кадра, а прямой слушатель отправляет цвета виджету сразу
+final homeWidgetPaletteSyncProvider =
+    NotifierProvider<_HomeWidgetPaletteSyncNotifier, void>(
+      _HomeWidgetPaletteSyncNotifier.new,
+    );
+
+class _HomeWidgetPaletteSyncNotifier extends Notifier<void> {
+  @override
+  void build() {
+    if (!VpnNativeBridge.isAndroid) return;
+    final useSystem = ref.watch(
+      settingsNotifierProvider.select(
+        (a) => a.value?.followSystemTheme ?? true,
+      ),
+    );
+    ref.listen<AsyncValue<AppSettings>>(
+      settingsNotifierProvider,
+      (_, _) => _push(),
+    );
+    ref.listen<Brightness>(platformBrightnessProvider, (_, _) => _push());
+    if (useSystem) {
+      ref.listen<SystemThemeSnapshot?>(
+        systemThemeProvider,
+        (_, _) => _push(),
+      );
+    }
+    _push();
+  }
+
+  void _push() {
+    if (!VpnNativeBridge.isAndroid) return;
+    final settings =
+        ref.read(settingsNotifierProvider).value ?? const AppSettings();
+    final useSystem = settings.followSystemTheme;
+    final snapshot = useSystem ? ref.read(systemThemeProvider) : null;
+    final platformBrightness = ref.read(platformBrightnessProvider);
+    final snapshotSettled =
+        !useSystem || ref.read(systemThemeProvider.notifier).isSettled;
+    final mode = resolveThemeMode(
+      settings,
+      snapshot,
+      platformBrightness: platformBrightness,
+      isWatch: PlatformBootstrap.isWatch,
+      snapshotSettled: snapshotSettled,
+    );
+    final preset = themePresetFor(settings);
+    final light = useSystem
+        ? (snapshot?.light ?? _fallbackSystemSnapshot.light)
+        : buildPresetScheme(preset, Brightness.light);
+    final rawDark = useSystem
+        ? (snapshot?.dark ?? _fallbackSystemSnapshot.dark)
+        : buildPresetScheme(preset, Brightness.dark);
+    final dark = settings.amoledBlack ? applyAmoledBlack(rawDark) : rawDark;
+    final activeIsDark =
+        mode == ThemeMode.dark ||
+        (mode == ThemeMode.system && platformBrightness == Brightness.dark);
+    _syncHomeWidgetPalette(
+      mode: mode,
+      light: light,
+      dark: dark,
+      active: activeIsDark ? dark : light,
+    );
+  }
 }
 
 class KeqdroidApp extends ConsumerWidget {
@@ -426,7 +509,9 @@ class KeqdroidApp extends ConsumerWidget {
     // держит провайдер живым: списки по ссылкам обновляются раз в сутки и без открытого экрана
     ref.listen(ruleListsProvider, (_, _) {});
     ref.listen(homeWidgetSyncProvider, (_, _) {});
+    ref.listen(homeWidgetPaletteSyncProvider, (_, _) {});
     ref.watch(androidSnapshotSyncProvider);
+    ref.watch(systemBrightnessSyncProvider);
 
     final settings =
         ref.watch(settingsNotifierProvider).value ?? const AppSettings();
@@ -452,22 +537,34 @@ class KeqdroidApp extends ConsumerWidget {
         : ServerIconPalette.protocol;
 
     final locale = localeFromSettings(settings);
+    final platformBrightness = ref.watch(platformBrightnessProvider);
+    final snapshotSettled =
+        !useSystem || ref.read(systemThemeProvider.notifier).isSettled;
+    final themeMode = resolveThemeMode(
+      settings,
+      snapshot,
+      platformBrightness: platformBrightness,
+      isWatch: PlatformBootstrap.isWatch,
+      snapshotSettled: snapshotSettled,
+    );
+    final effectiveLight = useSystem ? lightScheme : customLight;
+    final effectiveDark = dark(useSystem ? darkScheme : customDark);
 
     return MaterialApp(
       onGenerateTitle: (context) => AppLocalizations.of(context)!.appTitle,
       debugShowCheckedModeBanner: false,
-      themeMode: resolveThemeMode(settings, snapshot),
+      themeMode: themeMode,
       // анимация темы пересобирает всё дерево на каждом кадре, на Pixel 6a по 55 мс
       themeAnimationDuration: Duration.zero,
       theme: buildAppTheme(
-        useSystem ? lightScheme : customLight,
+        effectiveLight,
         flair: flair,
         fontFamily: fontFamily,
         iconShape: iconShape,
         iconPalette: iconPalette,
       ),
       darkTheme: buildAppTheme(
-        dark(useSystem ? darkScheme : customDark),
+        effectiveDark,
         flair: flair,
         fontFamily: fontFamily,
         iconShape: iconShape,
@@ -491,7 +588,6 @@ class KeqdroidApp extends ConsumerWidget {
         final theme = Theme.of(context);
         _syncAndroidWindowBackground(theme.colorScheme.surface);
         _syncWindowsWindowBrightness(theme.brightness == Brightness.dark);
-        _syncHomeWidgetPalette(theme.colorScheme);
         final icons = theme.brightness == Brightness.dark
             ? Brightness.light
             : Brightness.dark;

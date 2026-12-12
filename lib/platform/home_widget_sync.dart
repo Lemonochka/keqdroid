@@ -28,6 +28,16 @@ Map<String, int> homeWidgetColors(ColorScheme s) => {
   'onErrorContainer': s.onErrorContainer.toARGB32(),
 };
 
+({ColorScheme light, ColorScheme dark}) homeWidgetSchemePair({
+  required ThemeMode mode,
+  required ColorScheme light,
+  required ColorScheme dark,
+}) => switch (mode) {
+  ThemeMode.light => (light: light, dark: light),
+  ThemeMode.dark => (light: dark, dark: dark),
+  ThemeMode.system => (light: light, dark: dark),
+};
+
 // в key лежит сырое имя, по нему нативная часть узнаёт сервер последней сессии
 typedef HomeWidgetServer = ({
   String key,

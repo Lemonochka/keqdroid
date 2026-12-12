@@ -9,6 +9,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.SharedPreferences
 import android.content.res.ColorStateList
+import android.content.res.Configuration
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
@@ -125,14 +126,18 @@ internal object HomeWidget {
     )
 
     private class Data(
-        val colors: Map<String, Int>,
+        val lightColors: Map<String, Int>,
+        val darkColors: Map<String, Int>,
+        val isNight: Boolean,
         val name: String,
         val ping: String?,
         val since: Long,
         val tap: PendingIntent,
         val open: PendingIntent,
     ) {
-        fun color(role: String) = colors.getValue(role)
+        fun light(role: String) = lightColors.getValue(role)
+        fun dark(role: String) = darkColors.getValue(role)
+        fun active(role: String) = if (isNight) dark(role) else light(role)
     }
 
     private class Frame(
@@ -186,10 +191,27 @@ internal object HomeWidget {
         edit.apply()
     }
 
-    fun store(context: Context, colors: Map<*, *>?, server: Map<*, *>?) {
-        val edit = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+    private fun putColors(edit: SharedPreferences.Editor, prefix: String, colors: Map<*, *>?) {
         colors?.forEach { (role, argb) ->
-            if (role is String && argb is Number) edit.putInt("color_$role", argb.toInt())
+            if (role is String && argb is Number) edit.putInt("$prefix$role", argb.toInt())
+        }
+    }
+
+    fun store(
+        context: Context,
+        colors: Map<*, *>?,
+        server: Map<*, *>?,
+        lightColors: Map<*, *>? = null,
+        darkColors: Map<*, *>? = null,
+    ) {
+        val edit = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+        putColors(edit, "color_", colors)
+        putColors(edit, "light_", lightColors)
+        putColors(edit, "dark_", darkColors)
+        if (colors != null && lightColors == null && darkColors == null) {
+            DEFAULT_COLORS.keys.forEach { role ->
+                edit.remove("light_$role").remove("dark_$role")
+            }
         }
         if (server != null) {
             edit.putString("server_key", server["key"] as? String)
@@ -304,10 +326,41 @@ internal object HomeWidget {
         manager.updateAppWidget(id, views(app, manager, id, frame, data))
     }
 
+    private fun themedContext(app: Context, night: Boolean): Context {
+        val config = Configuration(app.resources.configuration)
+        config.uiMode = (config.uiMode and Configuration.UI_MODE_NIGHT_MASK.inv()) or
+            if (night) Configuration.UI_MODE_NIGHT_YES else Configuration.UI_MODE_NIGHT_NO
+        return app.createConfigurationContext(config)
+    }
+
+    private fun isDarkArgb(argb: Int): Boolean {
+        val r = (argb ushr 16) and 0xFF
+        val g = (argb ushr 8) and 0xFF
+        val b = argb and 0xFF
+        return 2126 * r + 7152 * g + 722 * b < 1280000
+    }
+
     private fun data(app: Context, prefs: SharedPreferences, look: Look): Data {
-        val colors = DEFAULT_COLORS.mapValues { (role, res) ->
-            if (prefs.contains("color_$role")) prefs.getInt("color_$role", 0) else app.getColor(res)
+        val lightCtx by lazy { themedContext(app, night = false) }
+        val darkCtx by lazy { themedContext(app, night = true) }
+        val hasLegacy = prefs.contains("color_surfaceContainer")
+        val legacyDark = hasLegacy && isDarkArgb(prefs.getInt("color_surfaceContainer", 0))
+        val lightColors = DEFAULT_COLORS.mapValues { (role, res) ->
+            when {
+                prefs.contains("light_$role") -> prefs.getInt("light_$role", 0)
+                !legacyDark && prefs.contains("color_$role") -> prefs.getInt("color_$role", 0)
+                else -> lightCtx.getColor(res)
+            }
         }
+        val darkColors = DEFAULT_COLORS.mapValues { (role, res) ->
+            when {
+                prefs.contains("dark_$role") -> prefs.getInt("dark_$role", 0)
+                legacyDark && prefs.contains("color_$role") -> prefs.getInt("color_$role", 0)
+                else -> darkCtx.getColor(res)
+            }
+        }
+        val isNight = (app.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) ==
+            Configuration.UI_MODE_NIGHT_YES
         val server = widgetServer(
             last = app.getSharedPreferences(KeqdisVpnService.PREFS_QS, Context.MODE_PRIVATE)
                 .getString(KeqdisVpnService.KEY_QS_LAST_SERVER_NAME, null),
@@ -329,7 +382,9 @@ internal object HomeWidget {
             )
         }
         return Data(
-            colors = colors,
+            lightColors = lightColors,
+            darkColors = darkColors,
+            isNight = isNight,
             name = server.name,
             ping = server.ping,
             since = if (look == Look.ON && since > 0) since else SystemClock.elapsedRealtime(),
@@ -417,20 +472,58 @@ internal object HomeWidget {
 
     private fun shown(on: Boolean) = if (on) View.VISIBLE else View.GONE
 
-    private fun tint(rv: RemoteViews, id: Int, color: Int) {
+    // на Android 12+ меняем imageTintList из макета сразу парой для светлой и тёмной темы
+    private fun imageRole(rv: RemoteViews, id: Int, d: Data, role: String) {
         if (Build.VERSION.SDK_INT >= 31) {
-            rv.setColorStateList(id, "setIndeterminateTintList", ColorStateList.valueOf(color))
+            rv.setColorStateList(
+                id,
+                "setImageTintList",
+                ColorStateList.valueOf(d.light(role)),
+                ColorStateList.valueOf(d.dark(role)),
+            )
+        } else {
+            rv.setInt(id, "setColorFilter", d.active(role))
+        }
+    }
+
+    private fun progressRole(rv: RemoteViews, id: Int, d: Data, role: String) {
+        if (Build.VERSION.SDK_INT >= 31) {
+            rv.setColorStateList(
+                id,
+                "setIndeterminateTintList",
+                ColorStateList.valueOf(d.light(role)),
+                ColorStateList.valueOf(d.dark(role)),
+            )
+        }
+    }
+
+    private fun backgroundRole(rv: RemoteViews, id: Int, d: Data, role: String) {
+        if (Build.VERSION.SDK_INT >= 31) {
+            rv.setColorStateList(
+                id,
+                "setBackgroundTintList",
+                ColorStateList.valueOf(d.light(role)),
+                ColorStateList.valueOf(d.dark(role)),
+            )
+        }
+    }
+
+    private fun textRole(rv: RemoteViews, id: Int, d: Data, role: String) {
+        if (Build.VERSION.SDK_INT >= 31) {
+            rv.setColorInt(id, "setTextColor", d.light(role), d.dark(role))
+        } else {
+            rv.setTextColor(id, d.active(role))
         }
     }
 
     // pour: слой только что появился, вода наливается и логотип доворачивается; без него всё стоит
     private fun fill(rv: RemoteViews, app: Context, kind: Kind, s: Slot, look: Look, d: Data, pour: Boolean) {
-        rv.setInt(s.bg, "setColorFilter", d.color("surfaceContainer"))
+        imageRole(rv, s.bg, d, "surfaceContainer")
 
         val error = look == Look.ERROR
         val idle = look == Look.OFF || error
-        val front = d.color(if (error) "errorContainer" else "primaryContainer")
-        val back = d.color(if (error) "error" else "primary")
+        val front = if (error) "errorContainer" else "primaryContainer"
+        val back = if (error) "error" else "primary"
         val pouring = pour && !idle
         val still = when (look) {
             Look.CONNECTING -> kind.busy
@@ -445,31 +538,35 @@ internal object HomeWidget {
         rv.setViewVisibility(s.pourBusyF, shown(pouring && look == Look.CONNECTING))
         rv.setViewVisibility(s.pourOnB, shown(pouring && look == Look.ON))
         rv.setViewVisibility(s.pourOnF, shown(pouring && look == Look.ON))
-        rv.setInt(s.stillB, "setColorFilter", back)
-        rv.setInt(s.stillF, "setColorFilter", front)
-        tint(rv, s.pourBusyB, back)
-        tint(rv, s.pourBusyF, front)
-        tint(rv, s.pourOnB, back)
-        tint(rv, s.pourOnF, front)
+        imageRole(rv, s.stillB, d, back)
+        imageRole(rv, s.stillF, d, front)
+        progressRole(rv, s.pourBusyB, d, back)
+        progressRole(rv, s.pourBusyF, d, front)
+        progressRole(rv, s.pourOnB, d, back)
+        progressRole(rv, s.pourOnF, d, front)
 
         val (fill, glyph) = when (look) {
-            Look.OFF -> d.color("surfaceContainerHighest") to d.color("onSurfaceVariant")
-            Look.CONNECTING -> d.color("primaryContainer") to d.color("onPrimaryContainer")
-            Look.ON -> d.color("primary") to d.color("onPrimary")
-            Look.ERROR -> d.color("errorContainer") to d.color("onErrorContainer")
+            Look.OFF -> "surfaceContainerHighest" to "onSurfaceVariant"
+            Look.CONNECTING -> "primaryContainer" to "onPrimaryContainer"
+            Look.ON -> "primary" to "onPrimary"
+            Look.ERROR -> "errorContainer" to "onErrorContainer"
         }
         // у капли кнопки нет, логотип стоит прямо на воде
         val logo = if (kind != Kind.DROP) glyph else when (look) {
-            Look.OFF -> d.color("onSurfaceVariant")
-            Look.CONNECTING, Look.ON -> d.color("primary")
-            Look.ERROR -> d.color("onErrorContainer")
+            Look.OFF -> "onSurfaceVariant"
+            Look.CONNECTING, Look.ON -> "primary"
+            Look.ERROR -> "onErrorContainer"
         }
-        rv.setViewVisibility(s.logo, shown(idle || (look == Look.ON && !pour)))
-        rv.setViewVisibility(s.load, shown(look == Look.CONNECTING))
-        rv.setViewVisibility(s.settle, shown(look == Look.ON && pour))
-        rv.setInt(s.logo, "setColorFilter", logo)
-        tint(rv, s.load, logo)
-        tint(rv, s.settle, logo)
+        val canTintProgress = Build.VERSION.SDK_INT >= 31
+        rv.setViewVisibility(
+            s.logo,
+            shown(idle || (look == Look.ON && !pour) || (look == Look.CONNECTING && !canTintProgress)),
+        )
+        rv.setViewVisibility(s.load, shown(look == Look.CONNECTING && canTintProgress))
+        rv.setViewVisibility(s.settle, shown(look == Look.ON && pour && canTintProgress))
+        imageRole(rv, s.logo, d, logo)
+        progressRole(rv, s.load, d, logo)
+        progressRole(rv, s.settle, d, logo)
         rv.setOnClickPendingIntent(s.btn, d.tap)
         rv.setContentDescription(
             s.btn,
@@ -480,10 +577,10 @@ internal object HomeWidget {
         )
         if (kind == Kind.DROP) return
 
-        rv.setInt(s.btnBg, "setColorFilter", fill)
+        imageRole(rv, s.btnBg, d, fill)
         rv.setOnClickPendingIntent(s.slot, d.open)
         rv.setTextViewText(s.name, d.name)
-        rv.setTextColor(s.name, d.color("onSurface"))
+        textRole(rv, s.name, d, "onSurface")
         val on = look == Look.ON
         rv.setViewVisibility(s.status, shown(!on))
         rv.setTextViewText(
@@ -496,24 +593,23 @@ internal object HomeWidget {
                 },
             ),
         )
-        rv.setTextColor(s.status, d.color(if (error) "error" else "onSurfaceVariant"))
+        textRole(rv, s.status, d, if (error) "error" else "onSurfaceVariant")
         if (kind == Kind.PLAQUE) {
             rv.setViewVisibility(s.clock, shown(on))
-            rv.setTextColor(s.clock, d.color("onSurfaceVariant"))
+            textRole(rv, s.clock, d, "onSurfaceVariant")
             rv.setChronometer(s.clock, d.since, app.getString(R.string.widget_clock_format), on)
         } else {
             rv.setViewVisibility(s.onRow, shown(on))
-            rv.setTextColor(s.clock, d.color("onSurface"))
+            textRole(rv, s.clock, d, "onSurface")
             rv.setChronometer(s.clock, d.since, null, on)
-            rv.setViewVisibility(s.ping, shown(on && d.ping != null))
+            rv.setViewVisibility(s.ping, shown(on && !d.ping.isNullOrBlank()))
             rv.setTextViewText(s.ping, d.ping ?: "")
-            rv.setTextColor(s.ping, d.color("onSecondaryContainer"))
             if (Build.VERSION.SDK_INT >= 31) {
-                rv.setColorStateList(
-                    s.ping,
-                    "setBackgroundTintList",
-                    ColorStateList.valueOf(d.color("secondaryContainer")),
-                )
+                textRole(rv, s.ping, d, "onSecondaryContainer")
+                backgroundRole(rv, s.ping, d, "secondaryContainer")
+            } else {
+                // до Android 12 backgroundTint плашки берётся из XML по системной теме, текст держим в паре с ним
+                rv.setTextColor(s.ping, app.getColor(R.color.widget_on_secondary_container))
             }
         }
     }

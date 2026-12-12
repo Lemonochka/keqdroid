@@ -54,6 +54,9 @@ const _machineLocalKeys = <String>{
   'launchAtStartupElevated',
   'autostartInTray',
   'hotkeys',
+  // Снимок яркости ОС этого устройства в момент ручного выбора темы:
+  // на другом устройстве якорь выставится по его собственной системной теме.
+  'systemBrightnessAtPin',
 };
 
 void main() {
@@ -490,5 +493,49 @@ void main() {
         throwsFormatException,
       );
     });
+
+    test(
+      'импорт настроек сбрасывает якорь systemBrightnessAtPin целевой машины',
+      () async {
+        final target = _MockStorageService();
+        when(() => target.getSettings()).thenAnswer(
+          (_) async => const AppSettings(
+            darkTheme: false,
+            followSystemBrightness: false,
+            systemBrightnessAtPin: 'dark',
+          ),
+        );
+        when(() => target.getRoutes()).thenAnswer((_) async => const []);
+        when(() => target.getRoutingProfiles()).thenAnswer(
+          (_) async => const [],
+        );
+        AppSettings? saved;
+        when(() => target.saveSettings(any())).thenAnswer((inv) async {
+          saved = inv.positionalArguments.first as AppSettings;
+        });
+        when(() => target.saveRoutes(any())).thenAnswer((_) async {});
+
+        final backup = KeqdroidBackup(
+          version: SettingsBackupService.currentVersion,
+          exportedAt: DateTime.utc(2026, 12, 12),
+          data: {
+            'appSettings': {
+              'darkTheme': true,
+              'followSystemBrightness': false,
+            },
+          },
+        );
+        await SettingsBackupService.applyBackup(
+          target,
+          backup: backup,
+          sections: {BackupSection.appSettings},
+        );
+
+        expect(saved, isNotNull);
+        expect(saved!.darkTheme, isTrue);
+        expect(saved!.followSystemBrightness, isFalse);
+        expect(saved!.systemBrightnessAtPin, isNull);
+      },
+    );
   });
 }
