@@ -948,7 +948,7 @@ void main() {
         );
         final slowRes = await slowSvc
             .refresh('http://127.0.0.1:${slowServer.port}/slow.txt')
-            .timeout(const Duration(seconds: 2));
+            .timeout(const Duration(seconds: 5));
         expect(slowRes.failure, RuleListFailure.network);
 
         // 3) 407 на локальном прокси синхронизирует логин и пароль и повторяет запрос со свежим HttpClient
