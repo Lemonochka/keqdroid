@@ -21,6 +21,7 @@
   "updateWhatsNew": "Neuerungen:",
   "updateActionLater": "Später",
   "updateActionNow": "Aktualisieren",
+  "updateActionCancel": "Abbrechen",
   "updateApplying": "Update wird installiert…",
   "errorSubscriptionTitle": "Abonnementfehler",
   "errorConnectionPermission": "Verbindung fehlgeschlagen: Berechtigung",

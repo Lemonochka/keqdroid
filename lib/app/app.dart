@@ -63,10 +63,7 @@ ColorScheme _schemeFromDynamic(
   Brightness brightness,
 ) {
   Color c(mcu.DynamicColor role) => Color(role.getArgb(d));
-  return ColorScheme.fromSeed(
-    seedColor: seed,
-    brightness: brightness,
-  ).copyWith(
+  return ColorScheme.fromSeed(seedColor: seed, brightness: brightness).copyWith(
     primary: c(mcu.MaterialDynamicColors.primary),
     onPrimary: c(mcu.MaterialDynamicColors.onPrimary),
     primaryContainer: c(mcu.MaterialDynamicColors.primaryContainer),
@@ -456,10 +453,7 @@ class _HomeWidgetPaletteSyncNotifier extends Notifier<void> {
     );
     ref.listen<Brightness>(platformBrightnessProvider, (_, _) => _push());
     if (useSystem) {
-      ref.listen<SystemThemeSnapshot?>(
-        systemThemeProvider,
-        (_, _) => _push(),
-      );
+      ref.listen<SystemThemeSnapshot?>(systemThemeProvider, (_, _) => _push());
     }
     _push();
   }
@@ -620,6 +614,7 @@ class KeqdroidApp extends ConsumerWidget {
       ],
       supportedLocales: AppLocalizations.supportedLocales,
       navigatorKey: rootNavigatorKey,
+      navigatorObservers: [LiquidToast.navigatorObserver],
       home: home,
     );
   }

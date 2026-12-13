@@ -3,6 +3,7 @@ import 'dart:io';
 
 import 'package:crypto/crypto.dart';
 import 'package:cryptography/cryptography.dart';
+import 'package:dio/dio.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:keqdroid/services/release_signature.dart';
@@ -211,6 +212,34 @@ void main() {
       expect(cachedZip.parent.listSync().map((entry) => entry.path), [
         cachedZip.path,
       ]);
+    });
+
+    test('отмена докачки по кускам не запускает скачивание целиком', () async {
+      await cachedZip.parent.create(recursive: true);
+      await cachedZip.writeAsBytes(release(2));
+      final info = await prepare('0.41.5', release(3));
+      final token = CancelToken();
+
+      await expectLater(
+        HttpOverrides.runWithHttpOverrides(
+          () => UpdateService.downloadAndInstall(
+            info,
+            cancelToken: token,
+            onProgress: (_, _) {
+              if (!token.isCancelled) token.cancel('cancelled');
+            },
+          ),
+          _RealHttpOverrides(),
+        ),
+        throwsA(
+          isA<DioException>().having(
+            (e) => e.type,
+            'type',
+            DioExceptionType.cancel,
+          ),
+        ),
+      );
+      expect(ranges, isNot(contains(null)));
     });
   });
 }

@@ -58,6 +58,13 @@ class UpdateDownloadNotice {
     await _call('cancelUpdateNotice');
   }
 
+  Future<void> cancelled() async {
+    if (_over) return;
+    _over = true;
+    await _call('stopUpdateDownload');
+    await _call('cancelUpdateNotice');
+  }
+
   Future<void> failed() async {
     if (_over) return;
     _over = true;

@@ -46,6 +46,9 @@ class AppLocalizationsZh extends AppLocalizations {
   String get updateActionNow => '更新';
 
   @override
+  String get updateActionCancel => '取消';
+
+  @override
   String get updateApplying => '正在安装更新…';
 
   @override

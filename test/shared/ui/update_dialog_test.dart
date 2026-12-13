@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_markdown_plus/flutter_markdown_plus.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -66,6 +67,7 @@ const _notesWithShieldsBadges = '''
 
 - The tray menu has Connect and Disconnect at the top.
 ''';
+
 class _StuckStorage extends StorageService {
   _StuckStorage(super.prefs);
 
@@ -135,54 +137,257 @@ void main() {
     await tester.pump();
 
     expect(find.byType(LinearProgressIndicator), findsOneWidget);
-    expect(find.text('Обновить'), findsOneWidget);
+    expect(find.text('Обновить'), findsNothing);
+    expect(find.text('Отмена'), findsOneWidget);
     expect(layout(), before);
 
-    Navigator.of(tester.element(find.byType(AlertDialog))).pop();
+    await tester.tap(find.text('Отмена'));
+    await tester.pump();
+    expect(find.byType(LinearProgressIndicator), findsNothing);
+    expect(find.text('Обновить'), findsOneWidget);
+    expect(find.text('Отмена'), findsNothing);
+    expect(layout(), before);
+
+    await tester.tap(find.text('Позже'));
     await tester.pumpAndSettle();
   });
 
-  test(
-    'sanitizeReleaseNotes вырезает плитки скачивания и оставляет только текст',
-    () {
-      final cleaned = sanitizeReleaseNotes(_notesWithBadgeTable);
-
-      expect(cleaned, startsWith('## macOS'));
-      expect(cleaned, isNot(contains('&nbsp;')));
-      expect(cleaned, isNot(contains('Telegram')));
-      expect(cleaned, isNot(contains('Installer')));
-      expect(cleaned, isNot(contains('AppImage')));
-      expect(cleaned, contains('## Settings and diagnostics'));
-      expect(cleaned, contains('## Android TV'));
-
-      final cleanedOld = sanitizeReleaseNotes(_notesWithShieldsBadges);
-      expect(cleanedOld, startsWith('## Linux'));
-      expect(cleanedOld, isNot(contains('shields.io')));
-      expect(cleanedOld, isNot(contains('![Android]')));
-
-      final withCodeTag = sanitizeReleaseNotes(
-        '<table><tr><td><picture><img src="a.svg"></picture>&nbsp;</td></tr></table>\n'
-        '[![Android](https://img.shields.io/badge/Android-APK-green)](https://example.com/a.apk)\n\n'
-        '- Parses JSON wrapped in `<pre>` or between `<table>` and `</table>` (&amp;lt;ok&amp;gt;).',
-      );
-      expect(
-        withCodeTag,
-        '- Parses JSON wrapped in `<pre>` or between `<table>` and `</table>` (&lt;ok&gt;).',
+  testWidgets(
+    'во всех 5 языках и при шрифте x1.3 смена на «Отмена» не двигает кнопки',
+    (tester) async {
+      tester.view.physicalSize = const Size(1080, 2400);
+      tester.view.devicePixelRatio = 2.625;
+      addTearDown(tester.view.reset);
+      SharedPreferences.setMockInitialValues({});
+      final storage = _StuckStorage(await SharedPreferences.getInstance());
+      final info = UpdateInfo(
+        currentVersion: '0.43.0',
+        latestVersion: '0.44.0',
+        downloadUrl: 'https://example.invalid/keqdroid.apk',
+        apkSize: 40 * 1024 * 1024,
       );
 
-      final releaseDir = Directory('release');
-      if (releaseDir.existsSync()) {
-        for (final file in releaseDir.listSync().whereType<File>()) {
-          if (!file.path.endsWith('.md')) continue;
-          final text = sanitizeReleaseNotes(file.readAsStringSync());
-          expect(text, isNotEmpty, reason: file.path);
-          expect(text, isNot(contains('&nbsp;')), reason: file.path);
-          expect(text, isNot(contains('shields.io')), reason: file.path);
-          expect(text, isNot(contains('.github/badges/')), reason: file.path);
+      for (final locale in AppLocalizations.supportedLocales) {
+        final l10n = await AppLocalizations.delegate.load(locale);
+        await tester.pumpWidget(
+          ProviderScope(
+            overrides: [
+              storageProvider.overrideWithValue(storage),
+              vpnStateProvider.overrideWith(_FakeVpn.new),
+            ],
+            child: MaterialApp(
+              localizationsDelegates: AppLocalizations.localizationsDelegates,
+              supportedLocales: AppLocalizations.supportedLocales,
+              locale: locale,
+              builder: (context, child) => MediaQuery(
+                data: MediaQuery.of(
+                  context,
+                ).copyWith(textScaler: const TextScaler.linear(1.3)),
+                child: child!,
+              ),
+              home: Builder(
+                builder: (context) => TextButton(
+                  onPressed: () => showUpdateDialog(context, info),
+                  child: const Text('open'),
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.tap(find.text('open'));
+        await tester.pumpAndSettle();
+
+        final buttons = find.descendant(
+          of: find.byType(AlertDialog),
+          matching: find.byWidgetPredicate((w) => w is ButtonStyleButton),
+        );
+        List<(double, double, double)> layout() {
+          final rects = [
+            for (var i = 0; i < 3; i++) tester.getRect(buttons.at(i)),
+          ];
+          return [
+            for (final r in rects) (r.left, r.width, r.top - rects.first.top),
+          ];
         }
+
+        void expectSameLayout(
+          List<(double, double, double)> actual,
+          List<(double, double, double)> expected,
+        ) {
+          for (var i = 0; i < expected.length; i++) {
+            expect(actual[i].$1, closeTo(expected[i].$1, 1e-6));
+            expect(actual[i].$2, closeTo(expected[i].$2, 1e-6));
+            expect(actual[i].$3, closeTo(expected[i].$3, 1e-6));
+          }
+        }
+
+        final before = layout();
+        await tester.tap(find.text(l10n.updateActionNow));
+        await tester.pump();
+        expect(
+          find.text(l10n.updateActionCancel),
+          findsOneWidget,
+          reason: locale.languageCode,
+        );
+        expectSameLayout(layout(), before);
+
+        await tester.tap(find.text(l10n.updateActionCancel));
+        await tester.pump();
+        expectSameLayout(layout(), before);
+
+        await tester.tap(find.text(l10n.updateActionLater));
+        await tester.pumpAndSettle();
       }
     },
   );
+
+  testWidgets('«Отмена» обрывает живое скачивание обновления без ошибки', (
+    tester,
+  ) async {
+    final mockHttp = HttpOverrides.current;
+    HttpOverrides.global = null;
+    const pathChannel = MethodChannel('plugins.flutter.io/path_provider');
+    final tempDir = (await tester.runAsync(
+      () => Directory.systemTemp.createTemp('update_cancel_test_'),
+    ))!;
+    tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+      pathChannel,
+      (call) async => tempDir.path,
+    );
+    final server = (await tester.runAsync(
+      () => HttpServer.bind(InternetAddress.loopbackIPv4, 0),
+    ))!;
+    final stall = Completer<void>();
+    final requested = Completer<void>();
+    addTearDown(() async {
+      HttpOverrides.global = mockHttp;
+      tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+        pathChannel,
+        null,
+      );
+      if (!stall.isCompleted) stall.complete();
+      await tester.runAsync(() async {
+        await server.close(force: true);
+        if (tempDir.existsSync()) await tempDir.delete(recursive: true);
+      });
+    });
+    server.listen((req) async {
+      if (!requested.isCompleted) requested.complete();
+      req.response
+        ..statusCode = HttpStatus.ok
+        ..contentLength = 1024 * 1024
+        ..add(List<int>.filled(64 * 1024, 7));
+      await req.response.flush();
+      await stall.future;
+      try {
+        await req.response.close();
+      } catch (_) {}
+    });
+
+    SharedPreferences.setMockInitialValues({});
+    final prefs = (await tester.runAsync(SharedPreferences.getInstance))!;
+    final storage = StorageService(prefs);
+    final info = UpdateInfo(
+      currentVersion: '0.43.0',
+      latestVersion: '0.44.0',
+      downloadUrl:
+          'http://127.0.0.1:${server.port}/keqdroid-0.44.0-android.apk',
+      assetName: 'keqdroid-0.44.0-android.apk',
+      apkSize: 1024 * 1024,
+    );
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          storageProvider.overrideWithValue(storage),
+          vpnStateProvider.overrideWith(_FakeVpn.new),
+        ],
+        child: MaterialApp(
+          localizationsDelegates: AppLocalizations.localizationsDelegates,
+          supportedLocales: AppLocalizations.supportedLocales,
+          locale: const Locale('ru'),
+          home: Scaffold(
+            body: Builder(
+              builder: (context) => TextButton(
+                onPressed: () => showUpdateDialog(context, info),
+                child: const Text('open'),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.tap(find.text('open'));
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('Обновить'));
+    for (var i = 0; i < 200 && !requested.isCompleted; i++) {
+      await tester.runAsync(
+        () => Future<void>.delayed(const Duration(milliseconds: 10)),
+      );
+      await tester.pump(const Duration(milliseconds: 10));
+    }
+    expect(requested.isCompleted, isTrue);
+
+    expect(find.byType(LinearProgressIndicator), findsOneWidget);
+    expect(find.text('Отмена'), findsOneWidget);
+
+    await tester.tap(find.text('Отмена'));
+    for (var i = 0; i < 20; i++) {
+      await tester.runAsync(
+        () => Future<void>.delayed(const Duration(milliseconds: 10)),
+      );
+      await tester.pump(const Duration(milliseconds: 10));
+    }
+    await tester.pumpAndSettle();
+
+    expect(find.byType(LinearProgressIndicator), findsNothing);
+    expect(find.text('Обновить'), findsOneWidget);
+    expect(find.byType(SnackBar), findsNothing);
+    expect(tempDir.listSync(), isEmpty);
+
+    await tester.tap(find.text('Позже'));
+    await tester.pumpAndSettle();
+    expect(find.byType(AlertDialog), findsNothing);
+  });
+
+  test('sanitizeReleaseNotes вырезает плитки скачивания и оставляет только текст', () {
+    final cleaned = sanitizeReleaseNotes(_notesWithBadgeTable);
+
+    expect(cleaned, startsWith('## macOS'));
+    expect(cleaned, isNot(contains('&nbsp;')));
+    expect(cleaned, isNot(contains('Telegram')));
+    expect(cleaned, isNot(contains('Installer')));
+    expect(cleaned, isNot(contains('AppImage')));
+    expect(cleaned, contains('## Settings and diagnostics'));
+    expect(cleaned, contains('## Android TV'));
+
+    final cleanedOld = sanitizeReleaseNotes(_notesWithShieldsBadges);
+    expect(cleanedOld, startsWith('## Linux'));
+    expect(cleanedOld, isNot(contains('shields.io')));
+    expect(cleanedOld, isNot(contains('![Android]')));
+
+    final withCodeTag = sanitizeReleaseNotes(
+      '<table><tr><td><picture><img src="a.svg"></picture>&nbsp;</td></tr></table>\n'
+      '[![Android](https://img.shields.io/badge/Android-APK-green)](https://example.com/a.apk)\n\n'
+      '- Parses JSON wrapped in `<pre>` or between `<table>` and `</table>` (&amp;lt;ok&amp;gt;).',
+    );
+    expect(
+      withCodeTag,
+      '- Parses JSON wrapped in `<pre>` or between `<table>` and `</table>` (&lt;ok&gt;).',
+    );
+
+    final releaseDir = Directory('release');
+    if (releaseDir.existsSync()) {
+      for (final file in releaseDir.listSync().whereType<File>()) {
+        if (!file.path.endsWith('.md')) continue;
+        final text = sanitizeReleaseNotes(file.readAsStringSync());
+        expect(text, isNotEmpty, reason: file.path);
+        expect(text, isNot(contains('&nbsp;')), reason: file.path);
+        expect(text, isNot(contains('shields.io')), reason: file.path);
+        expect(text, isNot(contains('.github/badges/')), reason: file.path);
+      }
+    }
+  });
 
   testWidgets('окно обновления показывает только текст без плиток и &nbsp;', (
     tester,

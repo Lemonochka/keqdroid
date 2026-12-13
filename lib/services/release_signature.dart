@@ -65,13 +65,16 @@ class ReleaseSignature {
     Dio dio, {
     required String sumsUrl,
     required String signatureUrl,
+    CancelToken? cancelToken,
   }) async {
     final sums = await dio.get<List<int>>(
       sumsUrl,
+      cancelToken: cancelToken,
       options: Options(responseType: ResponseType.bytes),
     );
     final signature = await dio.get<String>(
       signatureUrl,
+      cancelToken: cancelToken,
       options: Options(responseType: ResponseType.plain),
     );
     final bytes = sums.data;

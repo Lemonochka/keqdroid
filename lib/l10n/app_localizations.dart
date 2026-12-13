@@ -167,6 +167,12 @@ abstract class AppLocalizations {
   /// **'Update'**
   String get updateActionNow;
 
+  /// No description provided for @updateActionCancel.
+  ///
+  /// In en, this message translates to:
+  /// **'Cancel'**
+  String get updateActionCancel;
+
   /// No description provided for @updateApplying.
   ///
   /// In en, this message translates to:

@@ -1,5 +1,7 @@
 import 'dart:async';
 import 'dart:io';
+import 'dart:math' as math;
+import 'package:dio/dio.dart' show CancelToken;
 import 'package:keqdroid/shared/ui/expressive.dart';
 
 import 'package:flutter/material.dart';
@@ -165,12 +167,31 @@ class _UpdateDialogState extends ConsumerState<_UpdateDialog> {
   bool _downloading = false;
   bool _applying = false;
   double _progress = 0;
+  int _runId = 0;
+  CancelToken? _cancelToken;
+  UpdateDownloadNotice? _notice;
+
+  @override
+  void dispose() {
+    if (_downloading && !_applying) {
+      _cancelToken?.cancel('disposed');
+      final notice = _notice;
+      if (notice != null) unawaited(notice.cancelled());
+    }
+    super.dispose();
+  }
 
   @override
   Widget build(BuildContext context) {
-    final accent = Theme.of(context).colorScheme.primary;
-    final textColor = Theme.of(context).colorScheme.onSurface;
-    final subtitleColor = Theme.of(context).colorScheme.onSurfaceVariant;
+    final cs = Theme.of(context).colorScheme;
+    final accent = cs.primary;
+    final textColor = cs.onSurface;
+    final subtitleColor = cs.onSurfaceVariant;
+    final primaryLabel = widget.info.openInBrowser
+        ? context.l10n.updateOpenDownload
+        : context.l10n.updateActionNow;
+    final cancelLabel = context.l10n.updateActionCancel;
+    final showCancel = _downloading && !widget.info.openInBrowser;
     final notes = widget.info.releaseNotes;
     final sanitizedNotes = notes != null && notes.isNotEmpty
         ? sanitizeReleaseNotes(notes)
@@ -251,8 +272,9 @@ class _UpdateDialogState extends ConsumerState<_UpdateDialog> {
                         listBullet: Theme.of(context).textTheme.bodySmall
                             ?.copyWith(color: subtitleColor, height: 1.4),
                         listIndent: 16,
-                        strong: Theme.of(context).textTheme.labelMedium
-                            ?.copyWith(color: subtitleColor),
+                        strong: Theme.of(
+                          context,
+                        ).textTheme.labelMedium?.copyWith(color: subtitleColor),
                         em: Theme.of(context).textTheme.bodySmall?.copyWith(
                           color: subtitleColor,
                           fontStyle: FontStyle.italic,
@@ -304,19 +326,23 @@ class _UpdateDialogState extends ConsumerState<_UpdateDialog> {
             child: Text(context.l10n.updateActionLater),
           ),
           FilledButton(
-            onPressed: _downloading ? null : _downloadAndInstall,
+            onPressed: showCancel
+                ? (_applying ? null : _cancelDownload)
+                : (_downloading ? null : _downloadAndInstall),
             style: FilledButton.styleFrom(
-              backgroundColor: accent,
+              backgroundColor: showCancel ? cs.secondaryContainer : accent,
+              foregroundColor: showCancel
+                  ? cs.onSecondaryContainer
+                  : cs.onPrimary,
               shape: RoundedRectangleBorder(
                 borderRadius: BorderRadius.circular(ExpressiveShape.medium),
               ),
             ),
-            // процент живёт под полосой: в кнопке он менял её ширину, и при крупном
-            // шрифте ряд кнопок прыгал в столбик и обратно
-            child: Text(
-              widget.info.openInBrowser
-                  ? context.l10n.updateOpenDownload
-                  : context.l10n.updateActionNow,
+            // процент живёт под полосой, а ширина кнопки держит обе подписи: при крупном
+            // шрифте и смене «Обновить» на «Отмена» ряд кнопок не прыгает
+            child: _StableActionLabel(
+              active: showCancel ? cancelLabel : primaryLabel,
+              other: showCancel ? primaryLabel : cancelLabel,
             ),
           ),
         ],
@@ -330,7 +356,25 @@ class _UpdateDialogState extends ConsumerState<_UpdateDialog> {
     return context.l10n.settingsDownloading;
   }
 
+  void _cancelDownload() {
+    if (!_downloading || _applying) return;
+    _runId++;
+    final token = _cancelToken;
+    final notice = _notice;
+    _cancelToken = null;
+    _notice = null;
+    token?.cancel('cancelled');
+    if (notice != null) unawaited(notice.cancelled());
+    setState(() {
+      _downloading = false;
+      _applying = false;
+      _progress = 0;
+    });
+  }
+
   Future<void> _downloadAndInstall() async {
+    final runId = ++_runId;
+    final token = CancelToken();
     final container = ProviderScope.containerOf(context, listen: false);
     final notice = UpdateDownloadNotice.supported && !widget.info.openInBrowser
         ? UpdateDownloadNotice(context.l10n, widget.info.displayLatestVersion)
@@ -339,30 +383,38 @@ class _UpdateDialogState extends ConsumerState<_UpdateDialog> {
       _downloading = true;
       _applying = false;
       _progress = 0;
+      _cancelToken = token;
+      _notice = notice;
     });
     if (notice != null) unawaited(notice.started());
 
     try {
       final vpn = container.read(vpnStateProvider).value;
       final settings = await container.read(storageProvider).getSettings();
+      if (!mounted || _runId != runId || token.isCancelled) return;
       final restarting = await UpdateService.downloadAndInstall(
         widget.info,
         viaLocalProxy: vpn?.status == VpnStatus.connected,
         // порт сессии: если настроенный был занят, ядро слушает другой
         httpPort: ActiveLocalPorts().httpPortOr(settings.httpPort),
+        cancelToken: token,
         onProgress: (received, total) {
-          if (total <= 0) return;
+          if (total <= 0 || _runId != runId || token.isCancelled) return;
           notice?.progress(received / total);
           if (mounted) setState(() => _progress = received / total);
         },
         onApplying: () {
-          if (mounted) setState(() => _applying = true);
+          if (!mounted || _runId != runId || token.isCancelled) return;
+          setState(() => _applying = true);
         },
         beforeInstaller: notice?.downloaded,
         // только перед самым выходом: путь через браузер этот колбэк не зовёт
-        beforeRestart: Platform.isWindows || Platform.isLinux || Platform.isMacOS
+        beforeRestart:
+            Platform.isWindows || Platform.isLinux || Platform.isMacOS
             ? () async {
-                if (mounted) setState(() => _applying = true);
+                if (mounted && _runId == runId) {
+                  setState(() => _applying = true);
+                }
                 final status = container.read(vpnStateProvider).value?.status;
                 if (status == VpnStatus.connected ||
                     status == VpnStatus.connecting) {
@@ -372,22 +424,82 @@ class _UpdateDialogState extends ConsumerState<_UpdateDialog> {
               }
             : null,
       );
+      if (!mounted || _runId != runId) return;
       if (restarting) return;
-      if (mounted) {
-        setState(() => _downloading = false);
-        Navigator.pop(context);
-      }
+      setState(() {
+        _downloading = false;
+        _cancelToken = null;
+        _notice = null;
+      });
+      Navigator.pop(context);
     } catch (e) {
+      if (UpdateService.isCancelled(e, token) || _runId != runId) {
+        await notice?.cancelled();
+        if (mounted && _runId == runId) {
+          setState(() {
+            _downloading = false;
+            _applying = false;
+            _progress = 0;
+            _cancelToken = null;
+            _notice = null;
+          });
+        }
+        return;
+      }
       await notice?.failed();
-      if (mounted) {
+      if (mounted && _runId == runId) {
         setState(() {
           _downloading = false;
           _applying = false;
+          _cancelToken = null;
+          _notice = null;
         });
         AppSnack.of(context).showSnackBar(
           SnackBar(content: Text(context.l10n.settingsDownloadFailed('$e'))),
         );
       }
     }
+  }
+}
+
+class _StableActionLabel extends StatelessWidget {
+  final String active;
+  final String other;
+
+  const _StableActionLabel({required this.active, required this.other});
+
+  static double _measure(
+    String text,
+    TextStyle style,
+    TextDirection direction,
+    TextScaler scaler,
+    Locale? locale,
+  ) {
+    final painter = TextPainter(
+      text: TextSpan(text: text, style: style),
+      textDirection: direction,
+      textScaler: scaler,
+      locale: locale,
+      maxLines: 1,
+    )..layout();
+    final width = painter.width;
+    painter.dispose();
+    return width;
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final style = DefaultTextStyle.of(context).style;
+    final direction = Directionality.of(context);
+    final scaler = MediaQuery.textScalerOf(context);
+    final locale = Localizations.maybeLocaleOf(context);
+    final minWidth = math.max(
+      _measure(active, style, direction, scaler, locale),
+      _measure(other, style, direction, scaler, locale),
+    );
+    return ConstrainedBox(
+      constraints: BoxConstraints(minWidth: minWidth),
+      child: Text(active, textAlign: TextAlign.center),
+    );
   }
 }

@@ -21,6 +21,7 @@
   "updateWhatsNew": "What's new:",
   "updateActionLater": "Later",
   "updateActionNow": "Update",
+  "updateActionCancel": "Cancel",
   "updateApplying": "Applying update...",
   "errorSubscriptionTitle": "Subscription error",
   "errorConnectionPermission": "Connection failed: permission",

@@ -46,6 +46,9 @@ class AppLocalizationsRu extends AppLocalizations {
   String get updateActionNow => 'Обновить';
 
   @override
+  String get updateActionCancel => 'Отмена';
+
+  @override
   String get updateApplying => 'Установка обновления...';
 
   @override

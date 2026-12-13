@@ -46,6 +46,9 @@ class AppLocalizationsFa extends AppLocalizations {
   String get updateActionNow => 'به‌روزرسانی';
 
   @override
+  String get updateActionCancel => 'لغو';
+
+  @override
   String get updateApplying => 'در حال اعمال به‌روزرسانی...';
 
   @override

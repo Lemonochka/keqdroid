@@ -85,5 +85,13 @@ void main() {
       'channel': 'Загрузка обновления',
       'title': 'Скачивается обновление 0.38.0',
     });
+
+    await tester.tap(find.text('Отмена'));
+    await tester.pump();
+
+    expect(
+      [for (final c in calls) c.method],
+      ['startUpdateDownload', 'stopUpdateDownload', 'cancelUpdateNotice'],
+    );
   });
 }

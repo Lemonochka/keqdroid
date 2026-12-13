@@ -21,6 +21,7 @@
   "updateWhatsNew": "更新内容：",
   "updateActionLater": "稍后",
   "updateActionNow": "更新",
+  "updateActionCancel": "取消",
   "updateApplying": "正在安装更新…",
   "errorSubscriptionTitle": "订阅错误",
   "errorConnectionPermission": "连接失败：权限",

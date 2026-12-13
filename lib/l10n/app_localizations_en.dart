@@ -46,6 +46,9 @@ class AppLocalizationsEn extends AppLocalizations {
   String get updateActionNow => 'Update';
 
   @override
+  String get updateActionCancel => 'Cancel';
+
+  @override
   String get updateApplying => 'Applying update...';
 
   @override

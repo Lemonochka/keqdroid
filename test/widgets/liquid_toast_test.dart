@@ -33,6 +33,7 @@ Future<BuildContext> _pumpPc(WidgetTester tester) async {
   late BuildContext captured;
   await tester.pumpWidget(
     MaterialApp(
+      navigatorObservers: [LiquidToast.navigatorObserver],
       builder: (context, child) => LiquidToastHost(child: child!),
       home: Scaffold(
         body: Row(
@@ -221,21 +222,33 @@ void main() {
       await expectGone(tester);
     });
 
-    testWidgets(
-      'down or away from the edge it stays, and still leaves on time',
-      (tester) async {
-        final drop = await showDrop(tester);
-        final rest = tester.getTopLeft(drop);
-        await tester.fling(drop, const Offset(0, 300), 1000);
-        await tester.pumpAndSettle();
-        await tester.fling(drop, const Offset(300, 0), 1000);
-        await tester.pumpAndSettle();
-        expect(LiquidToast.current.value, isNotNull);
-        expect(tester.getTopLeft(drop), rest);
-        await tester.pump(const Duration(seconds: 4));
-        await expectGone(tester);
-      },
-    );
+    testWidgets('pulled or flicked to the opposite edge, it leaves that way', (
+      tester,
+    ) async {
+      var drop = await showDrop(tester);
+      final rest = tester.getTopLeft(drop);
+      await tester.drag(drop, const Offset(300, 0));
+      await expectGone(tester);
+
+      drop = await showDrop(tester);
+      await tester.fling(drop, const Offset(60, 0), 1000);
+      await tester.pump(const Duration(milliseconds: 120));
+      expect(tester.getTopLeft(drop).dx, greaterThan(rest.dx + 60));
+      await expectGone(tester);
+    });
+
+    testWidgets('pulled down it stays, and still leaves on time', (
+      tester,
+    ) async {
+      final drop = await showDrop(tester);
+      final rest = tester.getTopLeft(drop);
+      await tester.fling(drop, const Offset(0, 300), 1000);
+      await tester.pumpAndSettle();
+      expect(LiquidToast.current.value, isNotNull);
+      expect(tester.getTopLeft(drop), rest);
+      await tester.pump(const Duration(seconds: 4));
+      await expectGone(tester);
+    });
 
     testWidgets('a short slow pull springs back and the timer starts over', (
       tester,
@@ -252,17 +265,27 @@ void main() {
       expect(tester.getTopLeft(drop).dx, closeTo(rest.dx, 0.5));
       await tester.pump(const Duration(seconds: 2));
       expect(LiquidToast.current.value, isNotNull);
+      await tester.timedDrag(
+        drop,
+        const Offset(60, 0),
+        const Duration(milliseconds: 600),
+      );
+      await tester.pumpAndSettle();
+      expect(tester.getTopLeft(drop).dx, closeTo(rest.dx, 0.5));
+      await tester.pump(const Duration(seconds: 2));
+      expect(LiquidToast.current.value, isNotNull);
       await tester.pump(const Duration(seconds: 2));
       await expectGone(tester);
     });
 
-    testWidgets('in right-to-left text it goes to the right edge', (
+    testWidgets('in right-to-left text it swipes into either horizontal edge', (
       tester,
     ) async {
-      final drop = await showDrop(tester, direction: TextDirection.rtl);
+      var drop = await showDrop(tester, direction: TextDirection.rtl);
       await tester.drag(drop, const Offset(-300, 0));
-      await tester.pumpAndSettle();
-      expect(LiquidToast.current.value, isNotNull);
+      await expectGone(tester);
+
+      drop = await showDrop(tester, direction: TextDirection.rtl);
       await tester.drag(drop, const Offset(300, 0));
       await expectGone(tester);
     });
@@ -324,6 +347,102 @@ void main() {
       await tester.pumpAndSettle();
       expect(LiquidToast.source.value, 272);
     });
+
+    testWidgets(
+      'the drop on PC also swipes away into the opposite window edge',
+      (tester) async {
+        LiquidToast.enabled = true;
+        final context = await _pumpPc(tester);
+        AppSnack.of(
+          context,
+        ).showSnackBar(const SnackBar(content: Text('готово')));
+        await tester.pumpAndSettle();
+        await tester.drag(find.text('готово'), const Offset(300, 0));
+        await tester.pumpAndSettle();
+        expect(LiquidToast.current.value, isNull);
+        expect(find.text('готово'), findsNothing);
+      },
+    );
+
+    testWidgets(
+      'on a fullscreenDialog menu or a page over a sheet it comes from the window edge',
+      (tester) async {
+        LiquidToast.enabled = true;
+        final context = await _pumpPc(tester);
+        late BuildContext editorPage;
+        unawaited(
+          Navigator.of(context).push(
+            MaterialPageRoute<void>(
+              fullscreenDialog: true,
+              builder: (_) => Scaffold(
+                body: Builder(
+                  builder: (context) {
+                    editorPage = context;
+                    return const SizedBox.expand();
+                  },
+                ),
+              ),
+            ),
+          ),
+        );
+        // уже на первом кадре перехода кромка панели не висит в воздухе
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 16));
+        expect(LiquidToast.source.value, 0);
+        await tester.pumpAndSettle();
+        expect(LiquidToast.source.value, 0);
+        AppSnack.of(
+          editorPage,
+        ).showSnackBar(const SnackBar(content: Text('сохранено')));
+        await tester.pumpAndSettle();
+        expect(
+          tester.getTopLeft(find.text('сохранено')).dx,
+          closeTo(inset, 0.5),
+        );
+        LiquidToast.hide();
+        Navigator.of(editorPage).pop();
+        await tester.pumpAndSettle();
+        expect(LiquidToast.source.value, 272);
+
+        // а если страница открыта поверх шторки или диалога, панель тоже скрыта
+        late BuildContext sheetCtx;
+        unawaited(
+          showModalBottomSheet<void>(
+            context: context,
+            builder: (ctx) {
+              sheetCtx = ctx;
+              return const SizedBox(height: 120);
+            },
+          ),
+        );
+        await tester.pumpAndSettle();
+        expect(LiquidToast.source.value, 272);
+
+        late BuildContext subPage;
+        unawaited(
+          Navigator.of(sheetCtx).push(
+            MaterialPageRoute<void>(
+              builder: (_) => Scaffold(
+                body: Builder(
+                  builder: (context) {
+                    subPage = context;
+                    return const SizedBox.expand();
+                  },
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        expect(LiquidToast.source.value, 0);
+        Navigator.of(subPage).pop();
+        await tester.pumpAndSettle();
+        expect(LiquidToast.source.value, 272);
+        Navigator.of(sheetCtx).pop();
+        await tester.pumpAndSettle();
+        expect(LiquidToast.source.value, 272);
+      },
+    );
 
     testWidgets('a dialog leaves the panel visible, so the panel edge stays', (
       tester,

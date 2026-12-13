@@ -7,8 +7,8 @@ import 'package:flutter/rendering.dart';
 import 'expressive.dart';
 import 'floating_bar.dart';
 
-// Уведомление Модерна: капля вытекает из левого края экрана, растекается в плитку над лентой и уходит обратно
-// в край. В письме справа налево капля идёт из правого края, смахивается в тот же край
+// Уведомление Модерна: капля вытекает из края экрана (в письме справа налево из правого),
+// растекается в плитку над лентой и смахивается в любой боковой край окна
 class LiquidToast {
   const LiquidToast({
     required this.message,
@@ -39,6 +39,9 @@ class LiquidToast {
 
   // на ПК отступ кромки, из которой вытекает капля, от края окна; на телефоне null
   static final source = ValueNotifier<double?>(null);
+
+  // следит за полноэкранными страницами поверх боковой панели с первого кадра перехода
+  static final NavigatorObserver navigatorObserver = _ToastRouteObserver();
 
   static void show(LiquidToast toast) => current.value = toast;
 
@@ -120,13 +123,15 @@ class _LiquidToastHostState extends State<LiquidToastHost>
   static const _drop = Size(44, 36);
 
   late final AnimationController _t;
-  // насколько плитку утянули пальцем к её краю, в пикселях
+  // сдвиг плитки пальцем по горизонтали: > 0 к своему краю, < 0 к противоположному
   late final AnimationController _pull;
   late final Listenable _motion;
   final ui.FragmentShader? _shader = FloatingBar.newDropShader();
   LiquidToast? _shown;
   // лента на момент показа: спрячет её прокрутка, уведомление не прыгает
   bool _bar = false;
+  bool _sinking = false;
+  bool _exitToEnd = false;
   double _height = FloatingBar.height;
   Timer? _timer;
   int _generation = 0;
@@ -159,16 +164,22 @@ class _LiquidToastHostState extends State<LiquidToastHost>
     final inPlace =
         next != null && next.inPlace && _shown != null && _t.value > 0;
     if (!inPlace && _shown != null && _t.value > 0) {
+      _sinking = true;
       await _sink();
       if (!mounted || generation != _generation) return;
+      _sinking = false;
     }
     setState(() {
+      _sinking = false;
       _shown = next;
       if (inPlace) return;
       _appearance++;
       _bar = FloatingBar.barOnScreen.value != null && !FloatingBar.hidden.value;
     });
-    if (!inPlace) _pull.value = 0;
+    if (!inPlace) {
+      _pull.value = 0;
+      _exitToEnd = false;
+    }
     if (next == null) return;
     await ExpressiveMotion.springTo(
       _t,
@@ -200,19 +211,36 @@ class _LiquidToastHostState extends State<LiquidToastHost>
   void _onDragUpdate(DragUpdateDetails d, bool rtl) {
     if (LiquidToast.current.value == null) return;
     _timer?.cancel();
-    _pull.value = math.max(0, _pull.value + (rtl ? d.delta.dx : -d.delta.dx));
+    _pull.value += rtl ? d.delta.dx : -d.delta.dx;
   }
 
   void _onDragEnd(DragEndDetails d, bool rtl) {
     final toast = LiquidToast.current.value;
     if (toast == null) return;
-    final toEdge = (rtl ? 1 : -1) * (d.primaryVelocity ?? 0);
+    final toStart = (rtl ? 1.0 : -1.0) * (d.primaryVelocity ?? 0);
+    final toEnd = -toStart;
     // пороги как у Dismissible: бросок от 700 px/с или сдвиг на 0,4 ширины
     final width = _width(
       MediaQuery.sizeOf(context),
       LiquidToast.source.value ?? 0,
     );
-    if (toEdge >= 700 || (width > 0 && _pull.value >= 0.4 * width)) {
+    if (toStart >= 700) {
+      _exitToEnd = false;
+      LiquidToast.hide();
+      return;
+    }
+    if (toEnd >= 700) {
+      _exitToEnd = true;
+      LiquidToast.hide();
+      return;
+    }
+    if (width > 0 && _pull.value >= 0.4 * width) {
+      _exitToEnd = false;
+      LiquidToast.hide();
+      return;
+    }
+    if (width > 0 && -_pull.value >= 0.4 * width) {
+      _exitToEnd = true;
       LiquidToast.hide();
       return;
     }
@@ -234,15 +262,18 @@ class _LiquidToastHostState extends State<LiquidToastHost>
   @override
   Widget build(BuildContext context) {
     final toast = _shown;
-    return Stack(
-      children: [
-        widget.child,
-        if (toast != null)
-          AnimatedBuilder(
-            animation: _motion,
-            builder: (context, _) => _layout(context, toast),
-          ),
-      ],
+    return _HostTickers(
+      enabled: TickerMode.valuesOf(context).enabled,
+      child: Stack(
+        children: [
+          widget.child,
+          if (toast != null)
+            AnimatedBuilder(
+              animation: _motion,
+              builder: (context, _) => _layout(context, toast),
+            ),
+        ],
+      ),
     );
   }
 
@@ -269,30 +300,46 @@ class _LiquidToastHostState extends State<LiquidToastHost>
       Size(width, _height),
       Curves.easeOut.transform(grow),
     )!;
+    final toEnd = _sinking ? _exitToEnd : _pull.value < 0;
     // на ПК плитка стоит у своей кромки, на телефоне посередине
     final restStart = source == null
         ? (mq.size.width - width) / 2
         : FloatingBar.margin;
-    // начало за краем на всю склейку: бугорок у края тает, а не обрывается
-    final start =
-        edgeAt -
-        _drop.width -
-        _goo +
-        (restStart + _drop.width + _goo) * t -
-        _pull.value;
+    final double start;
+    if (_sinking && _exitToEnd) {
+      final restEnd = mq.size.width - edgeAt - restStart - width;
+      final end =
+          mq.size.width +
+          _drop.width +
+          _goo -
+          (restEnd + _drop.width + _goo) * t -
+          _pull.value;
+      start = end - size.width;
+    } else {
+      // начало за краем на всю склейку: бугорок у края тает, а не обрывается
+      start =
+          edgeAt -
+          _drop.width -
+          _goo +
+          (restStart + _drop.width + _goo) * t -
+          _pull.value;
+    }
     final rect = Rect.fromLTWH(
       rtl ? mq.size.width - start - size.width : start,
       centerY - size.height / 2,
       size.width,
       size.height,
     );
+    final pullToEdge = toEnd ? -_pull.value : _pull.value;
     // склейка с краем только в пути: в покое плитка стоит отдельно, а утянутую край ловит
     final goo = math.max(
       _goo * (t / 0.2).clamp(0.0, 1.0) * ((1 - t) / 0.25).clamp(0.0, 1.0),
-      _pull.value.clamp(0.0, _goo),
+      pullToEdge.clamp(0.0, _goo),
     );
     final radius = math.min(_radius, size.height / 2);
-    final edge = rtl ? (-1.0, 0.0, edgeAt - mq.size.width) : (1.0, 0.0, edgeAt);
+    final edge = toEnd
+        ? (rtl ? (1.0, 0.0, 0.0) : (-1.0, 0.0, -mq.size.width))
+        : (rtl ? (-1.0, 0.0, edgeAt - mq.size.width) : (1.0, 0.0, edgeAt));
     final drop = Stack(
       children: [
         Positioned.fill(
@@ -422,8 +469,78 @@ class _BeyondEdge extends CustomClipper<Rect> {
   bool shouldReclip(_BeyondEdge old) => old.edge != edge || old.rtl != rtl;
 }
 
-// Кромка, из которой капля вытекает на ПК, это боковая панель. Страница поверх закрывает панель,
-// и тогда капля идёт из края окна. secondaryAnimation двигают только страницы, диалоги нет
+class _HostTickers extends InheritedWidget {
+  const _HostTickers({required this.enabled, required super.child});
+
+  final bool enabled;
+
+  @override
+  bool updateShouldNotify(_HostTickers old) => old.enabled != enabled;
+}
+
+class _ToastRouteObserver extends NavigatorObserver {
+  final Set<Route<dynamic>> _covering = {};
+  final ValueNotifier<int> depth = ValueNotifier<int>(0);
+
+  static bool _coversPanel(Route<dynamic>? route) =>
+      route is ModalRoute && route.opaque && !route.isFirst;
+
+  void _sync() {
+    _covering.removeWhere((r) => r.navigator == null);
+    depth.value = _covering.length;
+  }
+
+  void _clear() {
+    if (_covering.isEmpty) return;
+    _covering.clear();
+    depth.value = 0;
+  }
+
+  @override
+  void didPush(Route<dynamic> route, Route<dynamic>? previousRoute) {
+    if (_coversPanel(route)) {
+      _covering.add(route);
+      _sync();
+    }
+  }
+
+  @override
+  void didReplace({Route<dynamic>? newRoute, Route<dynamic>? oldRoute}) {
+    if (oldRoute != null) _covering.remove(oldRoute);
+    if (_coversPanel(newRoute)) _covering.add(newRoute!);
+    _sync();
+  }
+
+  @override
+  void didRemove(Route<dynamic> route, Route<dynamic>? previousRoute) {
+    if (_covering.remove(route)) _sync();
+  }
+
+  @override
+  void didPop(Route<dynamic> route, Route<dynamic>? previousRoute) {
+    if (!_covering.contains(route)) return;
+    final anim = route is ModalRoute ? route.animation : null;
+    if (anim != null && anim.status != AnimationStatus.dismissed) {
+      late final AnimationStatusListener listener;
+      void finish() {
+        anim.removeStatusListener(listener);
+        if (_covering.remove(route)) _sync();
+      }
+
+      listener = (status) {
+        if (status == AnimationStatus.dismissed) finish();
+      };
+      anim.addStatusListener(listener);
+      unawaited((route as ModalRoute).completed.whenComplete(finish));
+      return;
+    }
+    _covering.remove(route);
+    _sync();
+  }
+}
+
+// Кромка, из которой капля вытекает на ПК, это боковая панель. Полноэкранная страница поверх
+// скрывает панель (в том числе fullscreenDialog и страницы над шторками), тогда капля идёт из края окна
 class LiquidToastSource extends StatefulWidget {
   const LiquidToastSource({super.key, required this.child});
 
@@ -436,20 +553,41 @@ class LiquidToastSource extends StatefulWidget {
 class _LiquidToastSourceState extends State<LiquidToastSource> {
   Animation<double>? _cover;
   double _width = 0;
+  bool _coveredByOverlay = false;
   bool _scheduled = false;
+
+  _ToastRouteObserver get _observer =>
+      LiquidToast.navigatorObserver as _ToastRouteObserver;
+
+  @override
+  void initState() {
+    super.initState();
+    _observer.depth.addListener(_publish);
+  }
 
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
     final cover = ModalRoute.of(context)?.secondaryAnimation;
-    if (cover == _cover) return;
-    _cover?.removeListener(_publish);
-    _cover = cover?..addListener(_publish);
+    final hostTickers =
+        context.dependOnInheritedWidgetOfExactType<_HostTickers>()?.enabled ??
+        true;
+    final coveredByOverlay =
+        hostTickers && !TickerMode.valuesOf(context).enabled;
+    final changed = cover != _cover || coveredByOverlay != _coveredByOverlay;
+    if (!changed) return;
+    if (cover != _cover) {
+      _cover?.removeListener(_publish);
+      _cover = cover?..addListener(_publish);
+    }
+    _coveredByOverlay = coveredByOverlay;
     _publish();
   }
 
   @override
   void dispose() {
+    _observer.depth.removeListener(_publish);
+    _observer._clear();
     _cover?.removeListener(_publish);
     WidgetsBinding.instance.addPostFrameCallback(
       (_) => LiquidToast.source.value = null,
@@ -464,7 +602,11 @@ class _LiquidToastSourceState extends State<LiquidToastSource> {
     WidgetsBinding.instance.addPostFrameCallback((_) {
       _scheduled = false;
       if (!mounted) return;
-      LiquidToast.source.value = (_cover?.value ?? 0) > 0 ? 0 : _width;
+      final covered =
+          _coveredByOverlay ||
+          _observer.depth.value > 0 ||
+          (_cover?.value ?? 0) > 0;
+      LiquidToast.source.value = covered ? 0 : _width;
     });
   }
 

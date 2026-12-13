@@ -149,20 +149,18 @@ class UpdateService {
         return await inFlight;
       } catch (_) {
         // прямой запрос при старте мог упасть до подъёма туннеля: повторяем уже через инбаунд
-        return checkForUpdate(
-          viaLocalProxy: true,
-          httpPort: httpPort,
-        );
+        return checkForUpdate(viaLocalProxy: true, httpPort: httpPort);
       }
     }
     _autoCheckInFlightViaProxy = viaLocalProxy;
-    return _autoCheckInFlight = _autoCheck(
-      viaLocalProxy: viaLocalProxy,
-      httpPort: httpPort,
-    ).whenComplete(() {
-      _autoCheckInFlight = null;
-      _autoCheckInFlightViaProxy = false;
-    });
+    return _autoCheckInFlight =
+        _autoCheck(
+          viaLocalProxy: viaLocalProxy,
+          httpPort: httpPort,
+        ).whenComplete(() {
+          _autoCheckInFlight = null;
+          _autoCheckInFlightViaProxy = false;
+        });
   }
 
   static Future<UpdateInfo?> _autoCheck({
@@ -634,6 +632,12 @@ class UpdateService {
     return prefs.getString(_prefSkipVersion) == version;
   }
 
+  static int _downloadSeq = 0;
+
+  static bool isCancelled(Object error, [CancelToken? cancelToken]) =>
+      (cancelToken?.isCancelled ?? false) ||
+      (error is DioException && error.type == DioExceptionType.cancel);
+
   static Future<bool> downloadAndInstall(
     UpdateInfo info, {
     bool viaLocalProxy = false,
@@ -642,6 +646,7 @@ class UpdateService {
     void Function()? onApplying,
     Future<void> Function()? beforeRestart,
     Future<void> Function()? beforeInstaller,
+    CancelToken? cancelToken,
   }) async {
     if (info.openInBrowser) {
       await _openUrlInBrowser(info.downloadUrl);
@@ -655,45 +660,67 @@ class UpdateService {
       final dir = await getTemporaryDirectory();
       await sweepLeftovers(dir: dir);
       ext = extensionFromUrl(info.downloadUrl);
-      file = File('${dir.path}/$_leftoverPrefix${info.latestVersion}$ext');
+      final seq = ++_downloadSeq;
+      file = File('${dir.path}/$_leftoverPrefix${info.latestVersion}_$seq$ext');
 
       if (await file.exists()) {
         await file.delete();
       }
+      _throwIfCancelled(cancelToken, info.downloadUrl);
 
       final cachedZip = await _portableZipCache(ext);
       final assembled =
           (cachedZip != null || (Platform.isAndroid && ext == '.apk')) &&
-          await _assembleFromLocalZip(dio, info, file, onProgress, cachedZip);
+          await _assembleFromLocalZip(
+            dio,
+            info,
+            file,
+            onProgress,
+            cachedZip,
+            cancelToken: cancelToken,
+          );
       if (!assembled) {
-        await _downloadWhole(dio, info, file, onProgress);
+        await _downloadWhole(
+          dio,
+          info,
+          file,
+          onProgress,
+          cancelToken: cancelToken,
+        );
       }
 
       // непроверенный файл установщику не отдаём
       try {
-        await _verifyDownloadedFile(file, info, dio);
+        await _verifyDownloadedFile(file, info, dio, cancelToken: cancelToken);
+        _throwIfCancelled(cancelToken, info.downloadUrl);
       } on _IntegrityError catch (e) {
-        if (await file.exists()) {
-          await file.delete();
-        }
+        await _deleteQuietly(file);
         if (!assembled) rethrow;
         AppLogger.instance.warn(
           'Update assembled from local data failed the checksum, '
           'downloading it whole: $e',
         );
-        await _downloadWhole(dio, info, file, onProgress);
+        await _downloadWhole(
+          dio,
+          info,
+          file,
+          onProgress,
+          cancelToken: cancelToken,
+        );
         try {
-          await _verifyDownloadedFile(file, info, dio);
+          await _verifyDownloadedFile(
+            file,
+            info,
+            dio,
+            cancelToken: cancelToken,
+          );
+          _throwIfCancelled(cancelToken, info.downloadUrl);
         } catch (_) {
-          if (await file.exists()) {
-            await file.delete();
-          }
+          await _deleteQuietly(file);
           rethrow;
         }
       } catch (_) {
-        if (await file.exists()) {
-          await file.delete();
-        }
+        await _deleteQuietly(file);
         rethrow;
       }
       onApplying?.call();
@@ -795,14 +822,31 @@ class UpdateService {
     } catch (_) {}
   }
 
+  static void _throwIfCancelled(CancelToken? cancelToken, String url) {
+    if (cancelToken == null || !cancelToken.isCancelled) return;
+    throw cancelToken.cancelError ??
+        DioException.requestCancelled(
+          requestOptions: RequestOptions(path: url),
+          reason: 'cancelled',
+        );
+  }
+
+  static Future<void> _deleteQuietly(File file) async {
+    try {
+      if (await file.exists()) await file.delete();
+    } catch (_) {}
+  }
+
   static Future<void> _downloadWhole(
     Dio dio,
     UpdateInfo info,
     File file,
-    void Function(int received, int total)? onProgress,
-  ) => dio.download(
+    void Function(int received, int total)? onProgress, {
+    CancelToken? cancelToken,
+  }) => dio.download(
     info.downloadUrl,
     file.path,
+    cancelToken: cancelToken,
     onReceiveProgress: (received, total) {
       if (total > 0) {
         onProgress?.call(received, total);
@@ -846,8 +890,9 @@ class UpdateService {
     UpdateInfo info,
     File file,
     void Function(int received, int total)? onProgress,
-    File? cachedZip,
-  ) async {
+    File? cachedZip, {
+    CancelToken? cancelToken,
+  }) async {
     try {
       final path = cachedZip?.path ?? await VpnNativeBridge.installedApkPath();
       if (path == null) return false;
@@ -860,9 +905,10 @@ class UpdateService {
         target: file,
         centralDirectoryFollowsData: cachedZip != null,
         onProgress: onProgress,
+        cancelToken: cancelToken,
       );
       if (result == null) {
-        if (await file.exists()) await file.delete();
+        await _deleteQuietly(file);
         return false;
       }
       AppLogger.instance.info(
@@ -871,11 +917,12 @@ class UpdateService {
       );
       return true;
     } catch (e) {
+      await _deleteQuietly(file);
+      if (isCancelled(e, cancelToken)) rethrow;
       AppLogger.instance.warn(
         'Could not assemble the update from local data, '
         'downloading it whole: $e',
       );
-      if (await file.exists()) await file.delete();
       return false;
     }
   }
@@ -907,8 +954,9 @@ class UpdateService {
   static Future<void> _verifyDownloadedFile(
     File file,
     UpdateInfo info,
-    Dio dio,
-  ) async {
+    Dio dio, {
+    CancelToken? cancelToken,
+  }) async {
     if (!_assetMatchesReleaseVersion(info.assetName, info.latestVersion)) {
       throw StateError(
         'Release asset ${info.assetName} does not match target version ${info.latestVersion}; '
@@ -931,6 +979,7 @@ class UpdateService {
       dio,
       sumsUrl: checksumUrl,
       signatureUrl: signatureUrl,
+      cancelToken: cancelToken,
     );
     final expected = _parseSha256(manifest, info.assetName);
     if (expected == null) {
@@ -963,9 +1012,7 @@ class UpdateService {
   }
 
   static final _bareSha256 = RegExp(r'^\s*([a-fA-F0-9]{64})\s*$');
-  static final _gnuSha256Line = RegExp(
-    r'^\s*([a-fA-F0-9]{64})\s+\*?(.+?)\s*$',
-  );
+  static final _gnuSha256Line = RegExp(r'^\s*([a-fA-F0-9]{64})\s+\*?(.+?)\s*$');
   static final _bsdSha256Line = RegExp(
     r'^\s*SHA256\s*\((.+?)\)\s*=\s*([a-fA-F0-9]{64})\s*$',
     caseSensitive: false,

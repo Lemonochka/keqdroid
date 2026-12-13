@@ -21,6 +21,7 @@
   "updateWhatsNew": "Что нового:",
   "updateActionLater": "Позже",
   "updateActionNow": "Обновить",
+  "updateActionCancel": "Отмена",
   "updateApplying": "Установка обновления...",
   "errorSubscriptionTitle": "Ошибка подписки",
   "errorConnectionPermission": "Ошибка подключения: разрешение",

@@ -22,13 +22,20 @@ class ZipPieceDownload {
     required File target,
     bool centralDirectoryFollowsData = false,
     void Function(int received, int total)? onProgress,
+    CancelToken? cancelToken,
   }) async {
-    final probe = await _probe(dio, Uri.parse(url));
+    final probe = await _probe(dio, Uri.parse(url), cancelToken: cancelToken);
     if (probe == null) return null;
     final (:uri, :total) = probe;
 
     final tailStart = math.max(0, total - 128 * 1024);
-    final tail = await _fetch(dio, uri, tailStart, total);
+    final tail = await _fetch(
+      dio,
+      uri,
+      tailStart,
+      total,
+      cancelToken: cancelToken,
+    );
     final end = ZipLayout.findEnd(tail);
     if (end == null) return null;
     final cdStart = end.centralDirectoryOffset;
@@ -36,7 +43,7 @@ class ZipPieceDownload {
     if (cdEnd > total) return null;
     final cd = cdStart >= tailStart
         ? Uint8List.sublistView(tail, cdStart - tailStart, cdEnd - tailStart)
-        : await _fetch(dio, uri, cdStart, cdEnd);
+        : await _fetch(dio, uri, cdStart, cdEnd, cancelToken: cancelToken);
     final entries = ZipLayout.parseCentralDirectory(cd, end.entryCount)
       ..sort((a, b) => a.localHeaderOffset.compareTo(b.localHeaderOffset));
     if (entries.isEmpty || entries.last.localHeaderOffset >= cdStart) {
@@ -58,15 +65,19 @@ class ZipPieceDownload {
 
       final out = await target.open(mode: FileMode.write);
       var received = 0;
+      var ok = false;
       try {
         for (final piece in plan.pieces) {
+          if (cancelToken?.isCancelled ?? false) {
+            throw _cancelError(cancelToken!, uri);
+          }
           if (piece.download) {
             await _stream(dio, uri, piece.at, piece.at + piece.length, out, (
               n,
             ) {
               received += n;
               onProgress?.call(received, toDownload);
-            });
+            }, cancelToken: cancelToken);
           } else {
             await _copy(source, piece.from, piece.length, out);
           }
@@ -84,8 +95,14 @@ class ZipPieceDownload {
             throw StateError('local header at $header does not fit');
           }
         }
+        ok = true;
       } finally {
         await out.close();
+        if (!ok && await target.exists()) {
+          try {
+            await target.delete();
+          } catch (_) {}
+        }
       }
       return (downloaded: toDownload, total: total);
     } finally {
@@ -158,11 +175,23 @@ class ZipPieceDownload {
     return _Plan(pieces, reusedAt);
   }
 
-  static Future<({Uri uri, int total})?> _probe(Dio dio, Uri uri) async {
+  static DioException _cancelError(CancelToken token, Uri uri) =>
+      token.cancelError ??
+      DioException.requestCancelled(
+        requestOptions: RequestOptions(path: uri.toString()),
+        reason: 'cancelled',
+      );
+
+  static Future<({Uri uri, int total})?> _probe(
+    Dio dio,
+    Uri uri, {
+    CancelToken? cancelToken,
+  }) async {
     // за редиректом GitHub подписанная ссылка на час, ходим сразу туда, а не через редирект на каждый кусок
     for (var hop = 0; hop < 5; hop++) {
       final response = await dio.getUri<ResponseBody>(
         uri,
+        cancelToken: cancelToken,
         options: Options(
           responseType: ResponseType.stream,
           followRedirects: false,
@@ -191,9 +220,22 @@ class ZipPieceDownload {
     return null;
   }
 
-  static Future<Uint8List> _fetch(Dio dio, Uri uri, int start, int end) async {
+  static Future<Uint8List> _fetch(
+    Dio dio,
+    Uri uri,
+    int start,
+    int end, {
+    CancelToken? cancelToken,
+  }) async {
     final bytes = BytesBuilder(copy: false);
-    await _request(dio, uri, start, end, (chunk) async => bytes.add(chunk));
+    await _request(
+      dio,
+      uri,
+      start,
+      end,
+      (chunk) async => bytes.add(chunk),
+      cancelToken: cancelToken,
+    );
     return bytes.takeBytes();
   }
 
@@ -203,22 +245,25 @@ class ZipPieceDownload {
     int start,
     int end,
     RandomAccessFile out,
-    void Function(int) onChunk,
-  ) => _request(dio, uri, start, end, (chunk) async {
+    void Function(int) onChunk, {
+    CancelToken? cancelToken,
+  }) => _request(dio, uri, start, end, (chunk) async {
     await out.writeFrom(chunk);
     onChunk(chunk.length);
-  });
+  }, cancelToken: cancelToken);
 
   static Future<void> _request(
     Dio dio,
     Uri uri,
     int start,
     int end,
-    Future<void> Function(Uint8List chunk) sink,
-  ) async {
+    Future<void> Function(Uint8List chunk) sink, {
+    CancelToken? cancelToken,
+  }) async {
     if (end <= start) return;
     final response = await dio.getUri<ResponseBody>(
       uri,
+      cancelToken: cancelToken,
       options: Options(
         responseType: ResponseType.stream,
         headers: {'Range': 'bytes=$start-${end - 1}'},
@@ -233,17 +278,66 @@ class ZipPieceDownload {
       await body.listen(null).cancel();
       throw StateError('server ignored the range $start-${end - 1}');
     }
+    final done = Completer<void>();
+    Future<void>? pendingWrite;
     var got = 0;
-    await for (final chunk in body) {
-      got += chunk.length;
-      if (got > end - start) {
-        throw StateError('range $start-${end - 1} overran');
-      }
-      await sink(chunk);
+    late final StreamSubscription<Uint8List> sub;
+    sub = body.listen(
+      (chunk) {
+        sub.pause();
+        final write = () async {
+          got += chunk.length;
+          if (got > end - start) {
+            throw StateError('range $start-${end - 1} overran');
+          }
+          await sink(chunk);
+        }();
+        pendingWrite = write;
+        write.then(
+          (_) {
+            if (!(cancelToken?.isCancelled ?? false) && !done.isCompleted) {
+              sub.resume();
+            }
+          },
+          onError: (Object e, StackTrace st) async {
+            await sub.cancel().catchError((_) {});
+            if (!done.isCompleted) done.completeError(e, st);
+          },
+        );
+      },
+      onDone: () async {
+        try {
+          await pendingWrite;
+        } catch (_) {}
+        if (done.isCompleted) return;
+        if (got != end - start) {
+          done.completeError(
+            StateError('range $start-${end - 1} ended after $got bytes'),
+          );
+          return;
+        }
+        done.complete();
+      },
+      onError: (Object e, StackTrace st) async {
+        try {
+          await pendingWrite;
+        } catch (_) {}
+        if (!done.isCompleted) done.completeError(e, st);
+      },
+      cancelOnError: true,
+    );
+    if (cancelToken != null) {
+      unawaited(
+        cancelToken.whenCancel.then((err) async {
+          await sub.cancel().catchError((_) {});
+          try {
+            await pendingWrite;
+          } catch (_) {}
+          if (!done.isCompleted) done.completeError(err);
+        }),
+      );
     }
-    if (got != end - start) {
-      throw StateError('range $start-${end - 1} ended after $got bytes');
-    }
+    await done.future;
   }
 
   static Future<void> _copy(

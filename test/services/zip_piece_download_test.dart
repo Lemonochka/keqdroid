@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 import 'dart:typed_data';
 
@@ -184,4 +185,71 @@ void main() {
       throwsStateError,
     );
   });
+
+  test(
+    'отмена посреди докачки кусков обрывает поток и удаляет недокачанный файл',
+    () async {
+      final old = release(randomBytes(120000, 10));
+      final next = release(
+        randomBytes(130000, 11),
+        geo: randomBytes(100000, 5),
+      );
+      files['/file.apk'] = next;
+      final target = File('${dir.path}/update.apk');
+      final stall = Completer<void>();
+      final midPiece = Completer<void>();
+      addTearDown(() {
+        if (!stall.isCompleted) stall.complete();
+      });
+
+      await server.close(force: true);
+      server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      server.listen((request) async {
+        final body = files['/file.apk']!;
+        final m = RegExp(
+          r'^bytes=(\d+)-(\d+)$',
+        ).firstMatch(request.headers.value('range')!)!;
+        final start = int.parse(m[1]!);
+        final end = int.parse(m[2]!);
+        final slice = Uint8List.sublistView(body, start, end + 1);
+        request.response
+          ..statusCode = HttpStatus.partialContent
+          ..headers.set('content-range', 'bytes $start-$end/${body.length}');
+        if (end != 0 && end != body.length - 1) {
+          request.response.add(Uint8List.sublistView(slice, 0, 4096));
+          await request.response.flush();
+          if (!midPiece.isCompleted) midPiece.complete();
+          await stall.future;
+        } else {
+          request.response.add(slice);
+        }
+        try {
+          await request.response.close();
+        } catch (_) {}
+      });
+
+      final token = CancelToken();
+      final future = ZipPieceDownload.assemble(
+        dio: Dio(),
+        url: url('/file.apk'),
+        base: await installed(old),
+        target: target,
+        cancelToken: token,
+      );
+      await midPiece.future;
+      token.cancel('cancelled');
+
+      await expectLater(
+        future,
+        throwsA(
+          isA<DioException>().having(
+            (e) => e.type,
+            'type',
+            DioExceptionType.cancel,
+          ),
+        ),
+      );
+      expect(target.existsSync(), isFalse);
+    },
+  );
 }
