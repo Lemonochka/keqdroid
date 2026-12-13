@@ -1409,17 +1409,7 @@ class _ServersTabState extends ConsumerState<ServersTab>
   Future<void> _jumpToActiveServer() async {
     final id = ref.read(serversProvider).activeServerId;
     if (id == null) return;
-    final anchors = ServerGroupAnchors.instance;
-    final place = anchors.placeOfServer(id);
-    if (place == null) return;
-    if (place.collapsed) {
-      ref
-          .read(collapsedServerGroupsProvider.notifier)
-          .update((m) => {...m, place.groupKey: false});
-      await WidgetsBinding.instance.endOfFrame;
-      if (!mounted) return;
-    }
-    await anchors.jumpToServer(id);
+    await ServerGroupAnchors.instance.jumpToServer(id);
   }
 
   Future<void> _toggleVpn(VpnStatus status) async {

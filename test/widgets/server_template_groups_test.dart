@@ -112,6 +112,24 @@ Future<void> _settle(WidgetTester tester) async {
 }
 
 void main() {
+  testWidgets('«Показать в списке» возвращается из групп к активному серверу', (
+    tester,
+  ) async {
+    final container = await _pump(tester);
+    await tester.tap(find.text('Группы · 2'));
+    await _settle(tester);
+    expect(find.text('YouTube'), findsOneWidget);
+
+    await tester.tap(find.byTooltip('Показать в списке'));
+    await _settle(tester);
+    expect(find.text('YouTube'), findsNothing);
+    expect(
+      find.byKey(ValueKey(_servers.first.id)).hitTestable(),
+      findsOneWidget,
+    );
+    expect(container.read(serversProvider).activeServerId, _servers.first.id);
+  });
+
   testWidgets('группы вместо серверов, выбор в шторке сохраняется в подписке', (
     tester,
   ) async {

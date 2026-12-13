@@ -1505,6 +1505,9 @@ class _SubCardState extends ConsumerState<_SubCard>
 
   // Пинг раз в 200 мс перестраивает группу целиком. Плитка, у которой ничего не поменялось, уходит прежним
   // виджетом и не собирается заново, свой пинг она и так слушает сама
+  // Запас на несколько экранов, в том числе в сетке. Иначе после длинной
+  // прокрутки в каждой группе оставались все просмотренные плитки с колбэками.
+  static const _tileCacheLimit = 128;
   final _tiles = <String, ({Object inputs, Widget tile})>{};
   List<ServerItem> _shown = const [];
 
@@ -1588,6 +1591,45 @@ class _SubCardState extends ConsumerState<_SubCard>
     return _sortedCache = sortServersBy(source, mode);
   }
 
+  bool _revealActiveRow() {
+    if (!mounted) return false;
+    final key = _collapseKey;
+    final collapsed = ref.read(collapsedServerGroupsProvider)[key] ?? false;
+    final sub = widget.subscription;
+    var changed = false;
+    if (sub != null && ref.read(autoSkipPickingProvider) != sub.id) {
+      // Как на плашке: для главной группы показываем её строку, для узла
+      // возвращаемся к серверам. Сам выбор при переходе не меняем.
+      final template = ref.read(subscriptionTemplateProvider(sub.id));
+      final active = ref.read(serversProvider).activeServer;
+      if (template != null && active != null) {
+        final showGroups =
+            template.mainChoice(sub.groupChoices) != null &&
+            template.nodeFor(active) != null;
+        if ((ref.read(serverGroupsTabProvider)[sub.id] ?? false) !=
+            showGroups) {
+          ref
+              .read(serverGroupsTabProvider.notifier)
+              .update((m) => {...m, sub.id: showGroups});
+          changed = true;
+        }
+      }
+    }
+    if (collapsed) {
+      ref
+          .read(collapsedServerGroupsProvider.notifier)
+          .update((m) => {...m, key: false});
+    }
+    // Для прыжка сразу нужна полная высота. Иначе в первом кадре пружины
+    // maxScrollExtent ещё от свёрнутого списка, и цель обрезается по нему.
+    if (collapsed || _open.isAnimating) {
+      _shut = false;
+      _open.value = 1;
+      changed = true;
+    }
+    return changed;
+  }
+
   @override
   Widget build(BuildContext context) {
     final sub = widget.subscription;
@@ -1643,34 +1685,30 @@ class _SubCardState extends ConsumerState<_SubCard>
         : _sortedFor(widget.servers, sortMode);
 
     if (activeServerId != null) {
-      if (collapsed || groupsOpen) {
-        ServerGroupAnchors.instance.registerActiveServer(
-          serverId: activeServerId,
-          groupKey: collapseKey,
-          offsetInGroup: null,
-        );
-      } else {
-        final activeIndex = sortedServers.indexWhere(
-          (s) => s.id == activeServerId,
-        );
-        if (activeIndex >= 0) {
-          final row = activeIndex ~/ widget.layout.columns;
-          ServerGroupAnchors.instance.registerActiveServer(
-            serverId: activeServerId,
-            groupKey: collapseKey,
-            offsetInGroup:
-                _GroupHeaderBackground.heightFor(
-                  sub,
-                  collapsed: false,
-                  groups: template != null,
-                ) +
-                widget.layout.gap / 2 +
-                row * widget.rowExtent,
-          );
+      var row = -1;
+      if (!collapsed) {
+        if (groupsOpen) {
+          // Группы всегда идут по одной в строке, даже в сетке серверов.
+          row = template.groups.indexWhere((g) => g.name == template.mainGroup);
         } else {
-          ServerGroupAnchors.instance.unregisterActiveServer(collapseKey);
+          final index = sortedServers.indexWhere((s) => s.id == activeServerId);
+          if (index >= 0) row = index ~/ widget.layout.columns;
         }
       }
+      ServerGroupAnchors.instance.registerActiveServer(
+        serverId: activeServerId,
+        groupKey: collapseKey,
+        reveal: _revealActiveRow,
+        offsetInGroup: row < 0
+            ? null
+            : _GroupHeaderBackground.heightFor(
+                    sub,
+                    collapsed: false,
+                    groups: template != null,
+                  ) +
+                  widget.layout.gap / 2 +
+                  row * widget.rowExtent,
+      );
     } else {
       ServerGroupAnchors.instance.unregisterActiveServer(collapseKey);
     }
@@ -1836,6 +1874,9 @@ class _SubCardState extends ConsumerState<_SubCard>
         onDelete: () => ref.read(serversProvider.notifier).delete(server.id),
         onPing: () => ref.read(serversProvider.notifier).pingSingle(server.id),
       );
+      if (cached == null && _tiles.length >= _tileCacheLimit) {
+        _tiles.remove(_tiles.keys.first);
+      }
       _tiles[server.id] = (inputs: inputs, tile: tile);
       return tile;
     }

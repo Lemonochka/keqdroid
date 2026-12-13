@@ -258,6 +258,32 @@ void main() {
       expect(anchors.placeOfServer('srv-gone'), isNull);
     });
 
+    testWidgets('смена сервера во время раскрытия отменяет прежний прыжок', (
+      tester,
+    ) async {
+      final controller = ScrollController();
+      addTearDown(controller.dispose);
+      await _pump(tester, _list(controller: controller));
+      final anchors = ServerGroupAnchors.instance;
+      anchors.registerActiveServer(
+        serverId: 'old',
+        groupKey: 'g3',
+        offsetInGroup: null,
+        reveal: () => true,
+      );
+      final jump = anchors.jumpToServer('old');
+      anchors.registerActiveServer(
+        serverId: 'new',
+        groupKey: 'g4',
+        offsetInGroup: 100,
+      );
+      await tester.pumpAndSettle();
+      expect(await jump, isFalse);
+      expect(controller.offset, 0);
+      await _pump(tester, const SizedBox());
+      expect(anchors.placeOfServer('new'), isNull);
+    });
+
     testWidgets('про чужой сервер реестр молчит', (tester) async {
       final controller = ScrollController();
       addTearDown(controller.dispose);

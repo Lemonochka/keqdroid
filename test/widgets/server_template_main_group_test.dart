@@ -151,6 +151,18 @@ Map<String, String> _choices(ProviderContainer container) =>
 
 void main() {
   testWidgets(
+    '«Показать в списке» открывает главную группу, если выбрана она',
+    (tester) async {
+      final container = await _pump(tester, choices: {_main: _public});
+      expect(find.text(_main), findsNothing);
+      await tester.tap(find.byTooltip('Показать в списке'));
+      await _settle(tester);
+      expect(find.text(_main).hitTestable(), findsOneWidget);
+      expect(_choices(container), {_main: _public});
+    },
+  );
+
+  testWidgets(
     'главная группа первой строкой, флаги стран не печатаются буквами',
     (tester) async {
       await _pump(tester);

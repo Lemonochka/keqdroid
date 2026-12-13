@@ -28,6 +28,11 @@ jobs:
       - run: flutter pub get
       - run: flutter analyze
       - run: flutter test
+      - name: Run keqtris package tests
+        working-directory: packages/keqtris
+        run: |
+          flutter pub get
+          flutter test
       - run: flutter build linux --debug
 
   windows-checks:

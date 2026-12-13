@@ -85,20 +85,32 @@ class ServerGroupAnchors {
 
   // снимаем только свою запись: на кросс-фейде сменщица регистрируется раньше, чем уходящая диспоузится
   void unregister(String groupKey, BuildContext context) {
-    if (identical(_anchors[groupKey], context)) _anchors.remove(groupKey);
+    if (identical(_anchors[groupKey], context)) {
+      _anchors.remove(groupKey);
+      unregisterActiveServer(groupKey);
+    }
   }
 
-  ({String serverId, String groupKey, double? offsetInGroup})? _activeServer;
+  ({
+    String serverId,
+    String groupKey,
+    double? offsetInGroup,
+    bool Function()? reveal,
+  })?
+  _activeServer;
 
   void registerActiveServer({
     required String serverId,
     required String groupKey,
     required double? offsetInGroup,
+    // true, если нужно дождаться новой раскладки перед вычислением цели.
+    bool Function()? reveal,
   }) {
     _activeServer = (
       serverId: serverId,
       groupKey: groupKey,
       offsetInGroup: offsetInGroup,
+      reveal: reveal,
     );
   }
 
@@ -117,8 +129,13 @@ class ServerGroupAnchors {
     Duration duration = const Duration(milliseconds: 420),
     Curve curve = Curves.easeOutCubic,
   }) async {
-    final active = _activeServer;
+    var active = _activeServer;
     if (active == null || active.serverId != serverId) return false;
+    if (active.reveal?.call() == true) {
+      await SchedulerBinding.instance.endOfFrame;
+      active = _activeServer;
+      if (active == null || active.serverId != serverId) return false;
+    }
     final offsetInGroup = active.offsetInGroup;
     if (offsetInGroup == null) return false;
     return jumpTo(
