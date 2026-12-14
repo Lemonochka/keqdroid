@@ -15,6 +15,7 @@ For the connection mode, add one of the following lines to `/etc/portage/package
 | ----------------------- | --------------------------- |
 | Proxy and TUN (default) | `sys-apps/util-linux caps`  |
 | Proxy only              | `net-vpn/keqdroid-bin -tun` |
+
 Then install it via:
 
 ```bash

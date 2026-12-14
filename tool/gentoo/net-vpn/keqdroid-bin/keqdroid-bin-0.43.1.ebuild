@@ -11,7 +11,7 @@ LICENSE="AGPL-3 GPL-3 MPL-2.0 OFL-1.1"
 SLOT="0"
 KEYWORDS="-* ~amd64"
 IUSE="+tun"
-RESTRICT="strip"
+RESTRICT="mirror strip"
 
 BDEPEND="dev-util/patchelf"
 RDEPEND="
