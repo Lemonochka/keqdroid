@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=KeqDroid
+Comment=proxy/VPN client
+Exec=keqdroid %u
+MimeType=x-scheme-handler/keqdroid;x-scheme-handler/keqdis;
+Icon=keqdroid
+Categories=Network;
+Terminal=false
+StartupWMClass=com.keqdroid.keqdroid
