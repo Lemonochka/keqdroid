@@ -165,6 +165,30 @@ $_header
 </vector>
 ''';
 
+String _animatedSelector({
+  required String restDrawable,
+  required String playDrawable,
+  required String animatedVector,
+}) =>
+    '''
+<?xml version="1.0" encoding="utf-8"?>
+$_header
+<animated-selector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt">
+    <item
+        android:id="@+id/play"
+        android:drawable="$playDrawable"
+        android:state_enabled="true" />
+    <item
+        android:id="@+id/rest"
+        android:drawable="$restDrawable" />
+    <transition
+        android:fromId="@id/rest"
+        android:toId="@id/play">
+$animatedVector    </transition>
+</animated-selector>
+''';
+
 // Налив от кнопки цепочкой форм из LiquidWaveSim. Гребни к концу тормозят до нуля, последняя форма
 // совпадает со стоячей картинкой, на которую виджет её потом меняет
 String _pourWater(_Kind k, _Layer l, _State from, _State to) {
@@ -219,37 +243,39 @@ String _pourWater(_Kind k, _Layer l, _State from, _State to) {
   final morphs = StringBuffer();
   for (var f = 0; f < _pourFrames; f++) {
     morphs.write('''
-                <objectAnimator
-                    android:duration="${(frameDt * 1000).round()}"
-                    android:interpolator="@android:anim/linear_interpolator"
-                    android:propertyName="pathData"
-                    android:valueFrom="${frames[f]}"
-                    android:valueTo="${frames[f + 1]}"
-                    android:valueType="pathType" />
+                        <objectAnimator
+                            android:duration="${(frameDt * 1000).round()}"
+                            android:interpolator="@android:anim/linear_interpolator"
+                            android:propertyName="pathData"
+                            android:valueFrom="${frames[f]}"
+                            android:valueTo="${frames[f + 1]}"
+                            android:valueType="pathType" />
 ''');
   }
-  return '''
-<?xml version="1.0" encoding="utf-8"?>
-$_header
-<animated-vector xmlns:android="http://schemas.android.com/apk/res/android"
-    xmlns:aapt="http://schemas.android.com/aapt">
-    <aapt:attr name="android:drawable">
+  return _animatedSelector(
+    restDrawable: '@drawable/widget_water_${k.name}_${from.name}_${l.name}',
+    playDrawable: '@drawable/widget_water_${k.name}_${to.name}_${l.name}',
+    animatedVector:
+        '''
+        <animated-vector>
+            <aapt:attr name="android:drawable">
 ${_vectorOpen(k.w, k.h)}
-            <path
-                android:name="water"
-                android:fillColor="#FFFFFFFF"
-                android:fillAlpha="${_n(min(1.0, to.alpha * l.alpha))}"
-                android:pathData="${frames.last}" />
-        </vector>
-    </aapt:attr>
-    <target android:name="water">
-        <aapt:attr name="android:animation">
-            <set android:ordering="sequentially">
-$morphs            </set>
-        </aapt:attr>
-    </target>
-</animated-vector>
-''';
+                    <path
+                        android:name="water"
+                        android:fillColor="#FFFFFFFF"
+                        android:fillAlpha="${_n(min(1.0, to.alpha * l.alpha))}"
+                        android:pathData="${frames.last}" />
+                </vector>
+            </aapt:attr>
+            <target android:name="water">
+                <aapt:attr name="android:animation">
+                    <set android:ordering="sequentially">
+$morphs                    </set>
+                </aapt:attr>
+            </target>
+        </animated-vector>
+''',
+  );
 }
 
 // логотип и есть загрузка: волнистая дуга укорачивается и растёт, дорожка дорисовывает круг, всё вращается
@@ -286,130 +312,133 @@ const _dot =
 String _logoLoading() {
   String trims(String prop, double full, double short) =>
       '''
-                <propertyValuesHolder android:propertyName="$prop">
-                    <keyframe android:fraction="0" android:value="${_n4(full)}" />
-                    <keyframe
-                        android:fraction="0.5"
-                        android:interpolator="@android:anim/accelerate_decelerate_interpolator"
-                        android:value="${_n4(short)}" />
-                    <keyframe
-                        android:fraction="1"
-                        android:interpolator="@android:anim/accelerate_decelerate_interpolator"
-                        android:value="${_n4(full)}" />
-                </propertyValuesHolder>
+                        <propertyValuesHolder android:propertyName="$prop">
+                            <keyframe android:fraction="0" android:value="${_n4(full)}" />
+                            <keyframe
+                                android:fraction="0.5"
+                                android:interpolator="@android:anim/accelerate_decelerate_interpolator"
+                                android:value="${_n4(short)}" />
+                            <keyframe
+                                android:fraction="1"
+                                android:interpolator="@android:anim/accelerate_decelerate_interpolator"
+                                android:value="${_n4(full)}" />
+                        </propertyValuesHolder>
 ''';
-  return '''
-<?xml version="1.0" encoding="utf-8"?>
-$_header
-<animated-vector xmlns:android="http://schemas.android.com/apk/res/android"
-    xmlns:aapt="http://schemas.android.com/aapt">
-    <aapt:attr name="android:drawable">
+  return _animatedSelector(
+    restDrawable: '@drawable/ic_notification',
+    playDrawable: '@drawable/ic_notification',
+    animatedVector:
+        '''
+        <animated-vector>
+            <aapt:attr name="android:drawable">
 ${_vectorOpen(24, 24)}
-            <group
-                android:name="spin"
-                android:pivotX="12"
-                android:pivotY="12">
-                <path
-                    android:name="wave"
-                    android:pathData="${_logoWavePath()}"
-                    android:strokeColor="#FFFFFFFF"
-                    android:strokeLineCap="round"
-                    android:strokeWidth="1.83"
-                    android:trimPathEnd="${_n4(_fullSweep / 360)}" />
-                <path
-                    android:name="track"
-                    android:pathData="${_logoTrackPath()}"
-                    android:strokeAlpha="0.5"
-                    android:strokeColor="#FFFFFFFF"
-                    android:strokeLineCap="round"
-                    android:strokeWidth="1.83"
-                    android:trimPathEnd="${_n4((360 - _gap) / 360)}"
-                    android:trimPathStart="${_n4((_fullSweep + _gap) / 360)}" />
-            </group>
-            <path
-                android:fillColor="#FFFFFFFF"
-                android:pathData="$_dot" />
-        </vector>
-    </aapt:attr>
-    <target android:name="spin">
-        <aapt:attr name="android:animation">
-            <objectAnimator
-                android:duration="3000"
-                android:interpolator="@android:anim/linear_interpolator"
-                android:propertyName="rotation"
-                android:repeatCount="infinite"
-                android:valueFrom="0"
-                android:valueTo="720"
-                android:valueType="floatType" />
-        </aapt:attr>
-    </target>
-    <target android:name="wave">
-        <aapt:attr name="android:animation">
-            <objectAnimator
-                android:duration="3000"
-                android:interpolator="@android:anim/linear_interpolator"
-                android:repeatCount="infinite">
-${trims('trimPathEnd', _fullSweep / 360, _shortSweep / 360)}            </objectAnimator>
-        </aapt:attr>
-    </target>
-    <target android:name="track">
-        <aapt:attr name="android:animation">
-            <objectAnimator
-                android:duration="3000"
-                android:interpolator="@android:anim/linear_interpolator"
-                android:repeatCount="infinite">
-${trims('trimPathStart', (_fullSweep + _gap) / 360, (_shortSweep + _gap) / 360)}            </objectAnimator>
-        </aapt:attr>
-    </target>
-</animated-vector>
-''';
+                    <group
+                        android:name="spin"
+                        android:pivotX="12"
+                        android:pivotY="12">
+                        <path
+                            android:name="wave"
+                            android:pathData="${_logoWavePath()}"
+                            android:strokeColor="#FFFFFFFF"
+                            android:strokeLineCap="round"
+                            android:strokeWidth="1.83"
+                            android:trimPathEnd="${_n4(_fullSweep / 360)}" />
+                        <path
+                            android:name="track"
+                            android:pathData="${_logoTrackPath()}"
+                            android:strokeAlpha="0.5"
+                            android:strokeColor="#FFFFFFFF"
+                            android:strokeLineCap="round"
+                            android:strokeWidth="1.83"
+                            android:trimPathEnd="${_n4((360 - _gap) / 360)}"
+                            android:trimPathStart="${_n4((_fullSweep + _gap) / 360)}" />
+                    </group>
+                    <path
+                        android:fillColor="#FFFFFFFF"
+                        android:pathData="$_dot" />
+                </vector>
+            </aapt:attr>
+            <target android:name="spin">
+                <aapt:attr name="android:animation">
+                    <objectAnimator
+                        android:duration="3000"
+                        android:interpolator="@android:anim/linear_interpolator"
+                        android:propertyName="rotation"
+                        android:repeatCount="infinite"
+                        android:valueFrom="0"
+                        android:valueTo="720"
+                        android:valueType="floatType" />
+                </aapt:attr>
+            </target>
+            <target android:name="wave">
+                <aapt:attr name="android:animation">
+                    <objectAnimator
+                        android:duration="3000"
+                        android:interpolator="@android:anim/linear_interpolator"
+                        android:repeatCount="infinite">
+${trims('trimPathEnd', _fullSweep / 360, _shortSweep / 360)}                    </objectAnimator>
+                </aapt:attr>
+            </target>
+            <target android:name="track">
+                <aapt:attr name="android:animation">
+                    <objectAnimator
+                        android:duration="3000"
+                        android:interpolator="@android:anim/linear_interpolator"
+                        android:repeatCount="infinite">
+${trims('trimPathStart', (_fullSweep + _gap) / 360, (_shortSweep + _gap) / 360)}                    </objectAnimator>
+                </aapt:attr>
+            </target>
+        </animated-vector>
+''',
+  );
 }
 
 String _n4(double v) => v.toStringAsFixed(4);
 
 // после загрузки логотип не встаёт рывком, а доворачивается с её скорости
-String _logoSettle(List<String> logoPaths) =>
-    '''
-<?xml version="1.0" encoding="utf-8"?>
-$_header
-<animated-vector xmlns:android="http://schemas.android.com/apk/res/android"
-    xmlns:aapt="http://schemas.android.com/aapt">
-    <aapt:attr name="android:drawable">
+String _logoSettle(List<String> logoPaths) => _animatedSelector(
+  restDrawable: '@drawable/ic_notification',
+  playDrawable: '@drawable/ic_notification',
+  animatedVector:
+      '''
+        <animated-vector>
+            <aapt:attr name="android:drawable">
 ${_vectorOpen(24, 24)}
-            <group
-                android:name="turn"
-                android:pivotX="12"
-                android:pivotY="12">
-                <path
-                    android:pathData="${logoPaths[0]}"
-                    android:strokeColor="#FFFFFFFF"
-                    android:strokeLineCap="round"
-                    android:strokeWidth="1.83" />
-                <path
-                    android:pathData="${logoPaths[1]}"
-                    android:strokeAlpha="0.5"
-                    android:strokeColor="#FFFFFFFF"
-                    android:strokeLineCap="round"
-                    android:strokeWidth="1.83" />
-            </group>
-            <path
-                android:fillColor="#FFFFFFFF"
-                android:pathData="$_dot" />
-        </vector>
-    </aapt:attr>
-    <target android:name="turn">
-        <aapt:attr name="android:animation">
-            <objectAnimator
-                android:duration="400"
-                android:interpolator="@android:anim/decelerate_interpolator"
-                android:propertyName="rotation"
-                android:valueFrom="-48"
-                android:valueTo="0"
-                android:valueType="floatType" />
-        </aapt:attr>
-    </target>
-</animated-vector>
-''';
+                    <group
+                        android:name="turn"
+                        android:pivotX="12"
+                        android:pivotY="12">
+                        <path
+                            android:pathData="${logoPaths[0]}"
+                            android:strokeColor="#FFFFFFFF"
+                            android:strokeLineCap="round"
+                            android:strokeWidth="1.83" />
+                        <path
+                            android:pathData="${logoPaths[1]}"
+                            android:strokeAlpha="0.5"
+                            android:strokeColor="#FFFFFFFF"
+                            android:strokeLineCap="round"
+                            android:strokeWidth="1.83" />
+                    </group>
+                    <path
+                        android:fillColor="#FFFFFFFF"
+                        android:pathData="$_dot" />
+                </vector>
+            </aapt:attr>
+            <target android:name="turn">
+                <aapt:attr name="android:animation">
+                    <objectAnimator
+                        android:duration="400"
+                        android:interpolator="@android:anim/decelerate_interpolator"
+                        android:propertyName="rotation"
+                        android:valueFrom="-48"
+                        android:valueTo="0"
+                        android:valueType="floatType" />
+                </aapt:attr>
+            </target>
+        </animated-vector>
+''',
+);
 
 // роли темы, которые виджет красит: имя цвета в ресурсах и ключ, который шлёт homeWidgetColors
 const _roles = {
@@ -482,6 +511,8 @@ Map<String, String> _fill(String id, {bool gone = false}) => {
   if (gone) 'android:visibility': 'gone',
 };
 
+// На ColorOS ProgressBar игнорирует setIndeterminateTintList из RemoteViews,
+// поэтому налив и вращение логотипа идут через ImageView с animated-selector
 String _progress(
   String id,
   String drawable,
@@ -489,16 +520,16 @@ String _progress(
   String indent, {
   String? size,
   bool gone = true,
-}) => _view('ProgressBar', {
+}) => _view('ImageView', {
   'android:id': '@+id/$id',
   'android:layout_width': size ?? 'match_parent',
   'android:layout_height': size ?? 'match_parent',
   if (size != null) 'android:layout_gravity': 'center',
+  'android:enabled': 'false',
   'android:importantForAccessibility': 'no',
-  'android:indeterminate': 'true',
-  'android:indeterminateDrawable': '@drawable/$drawable',
-  'android:indeterminateOnly': 'false',
-  'android:indeterminateTint': '@color/widget_$tint',
+  if (size == null) 'android:scaleType': 'fitXY',
+  'android:src': '@drawable/$drawable',
+  'android:tint': '@color/widget_$tint',
   if (gone) 'android:visibility': 'gone',
 }, indent);
 

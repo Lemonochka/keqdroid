@@ -3,9 +3,12 @@ package com.keqdroid.keqdroid
 import android.appwidget.AppWidgetManager
 import android.content.Context
 import android.content.res.Configuration
+import android.graphics.drawable.AnimatedStateListDrawable
+import android.os.SystemClock
 import android.util.SizeF
 import android.view.View
 import android.view.ViewGroup
+import android.widget.Chronometer
 import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.RemoteViews
@@ -14,12 +17,16 @@ import com.keqdroid.keqdroid.HomeWidget.Kind
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows
 import org.robolectric.annotation.Config
+import org.robolectric.shadows.ShadowSystemClock
+import java.time.Duration
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34])
@@ -27,6 +34,7 @@ class HomeWidgetTest {
 
     @After
     fun reset() {
+        RoboSession.setConnectedSince(0L)
         RoboSession.setLiveStatus("stopped")
         RoboSession.prefs().edit().clear().commit()
         RoboSession.context.getSharedPreferences("keqdis_widget", Context.MODE_PRIVATE)
@@ -356,16 +364,157 @@ class HomeWidgetTest {
     }
 
     @Test
-    fun `widget size picks the nearest layout that fits`() {
+    fun `widget size maps 1-col to drop, 1-row strip to plaque, and 2x2 or larger to glass`() {
         assertEquals(Kind.DROP, HomeWidget.kindFor(57, 50))
+        assertEquals(Kind.DROP, HomeWidget.kindFor(76, 174))
+        assertEquals(Kind.PLAQUE, HomeWidget.kindFor(145, 60))
+        assertEquals(Kind.PLAQUE, HomeWidget.kindFor(250, 76))
+        assertEquals(Kind.PLAQUE, HomeWidget.kindFor(363, 76))
+        assertEquals(Kind.GLASS, HomeWidget.kindFor(105, 100))
         assertEquals(Kind.GLASS, HomeWidget.kindFor(130, 120))
-        assertEquals(Kind.PLAQUE, HomeWidget.kindFor(250, 50))
-        assertEquals(Kind.PLAQUE, HomeWidget.kindFor(330, 110))
+        assertEquals(Kind.GLASS, HomeWidget.kindFor(174, 174))
+        assertEquals(Kind.GLASS, HomeWidget.kindFor(268, 174))
+        assertEquals(Kind.GLASS, HomeWidget.kindFor(330, 110))
+        assertEquals(Kind.GLASS, HomeWidget.kindFor(363, 174))
+        assertEquals(Kind.GLASS, HomeWidget.kindFor(363, 260))
+        assertEquals(Kind.GLASS, HomeWidget.kindFor(458, 458))
+    }
+
+    @Test
+    fun `API 31 sized RemoteViews inflates glass for 2x2, 3x2, 4x2, 4x3 and plaque only for 1-row strips`() {
+        val app = RoboSession.context
+        val manager = AppWidgetManager.getInstance(app)
+        val id = Shadows.shadowOf(manager)
+            .createWidget(HomeWidgetProvider::class.java, R.layout.widget_glass)
+        HomeWidget.render(app, intArrayOf(id))
+        val rv = extractLastRemoteViews(manager, id) ?: error("No RemoteViews posted for $id")
+        val host = themedContext(night = true)
+
+        // DROP has no name TextView; PLAQUE has clock outside w_a_on_row; GLASS has w_a_on_row
+        fun layoutKind(w: Float, h: Float): Kind {
+            val v = inflateSized(host, rv, w, h)
+            if (v.findViewById<View?>(R.id.w_a_name) == null) return Kind.DROP
+            return if (v.findViewById<View?>(R.id.w_a_on_row) != null) Kind.GLASS else Kind.PLAQUE
+        }
+
+        assertEquals(Kind.DROP, layoutKind(55f, 55f))
+        assertEquals(Kind.DROP, layoutKind(76f, 174f))
+        assertEquals(Kind.PLAQUE, layoutKind(145f, 60f))
+        assertEquals(Kind.PLAQUE, layoutKind(250f, 76f))
+        assertEquals(Kind.PLAQUE, layoutKind(363f, 76f))
+        assertEquals(Kind.GLASS, layoutKind(102f, 98f))
+        assertEquals(Kind.GLASS, layoutKind(174f, 174f))
+        assertEquals(Kind.GLASS, layoutKind(268f, 174f))
+        assertEquals(Kind.GLASS, layoutKind(356f, 172f))
+        assertEquals(Kind.GLASS, layoutKind(356f, 240f))
+        assertEquals(Kind.GLASS, layoutKind(458f, 458f))
+    }
+
+    @Test
+    fun `pour wave and logo animations use ImageView tinting with active Sakura palette`() {
+        val app = RoboSession.context
+        val manager = AppWidgetManager.getInstance(app)
+        val id = Shadows.shadowOf(manager)
+            .createWidget(HomeWidgetProvider::class.java, R.layout.widget_glass)
+
+        val sakuraDark = mapOf(
+            "surfaceContainer" to 0xFF261D22.toInt(),
+            "surfaceContainerHighest" to 0xFF3C3237.toInt(),
+            "onSurface" to 0xFFEFDFE5.toInt(),
+            "onSurfaceVariant" to 0xFFD5C2C8.toInt(),
+            "primary" to 0xFFFFB0CF.toInt(),
+            "onPrimary" to 0xFF541D39.toInt(),
+            "primaryContainer" to 0xFF6F3350.toInt(),
+            "onPrimaryContainer" to 0xFFFFD8E6.toInt(),
+            "secondaryContainer" to 0xFF5A3F4B.toInt(),
+            "onSecondaryContainer" to 0xFFFAD8E6.toInt(),
+            "error" to 0xFFFFB4AB.toInt(),
+            "errorContainer" to 0xFF93000A.toInt(),
+            "onErrorContainer" to 0xFFFFDAD6.toInt(),
+        )
+        HomeWidget.store(
+            app,
+            colors = sakuraDark,
+            server = mapOf("key" to "🇳🇱 Нидерланды", "name" to "Нидерланды", "flag" to "NL", "ping" to "67 ms"),
+            lightColors = sakuraDark,
+            darkColors = sakuraDark,
+        )
+
+        setVpnConnected("🇳🇱 Нидерланды")
+        HomeWidget.render(app, intArrayOf(id))
+
+        val postedRv = extractLastRemoteViews(manager, id) ?: error("No RemoteViews posted for $id")
+        val nightView = inflateSized(themedContext(night = true), postedRv, 174f, 174f)
+
+        val pourBack = nightView.findViewById<ImageView>(R.id.w_b_pour_on_b)
+        val pourFront = nightView.findViewById<ImageView>(R.id.w_b_pour_on_f)
+        val settleLogo = nightView.findViewById<ImageView>(R.id.w_b_settle)
+
+        assertEquals(View.VISIBLE, pourBack.visibility)
+        assertEquals(View.VISIBLE, pourFront.visibility)
+        assertEquals(View.VISIBLE, settleLogo.visibility)
+        assertTrue(pourFront.isEnabled)
+        assertTrue(settleLogo.isEnabled)
+        assertTrue(pourFront.drawable is AnimatedStateListDrawable)
+        assertTrue(settleLogo.drawable is AnimatedStateListDrawable)
+        assertEquals(0xFFFFB0CF.toInt(), pourBack.imageTintList?.defaultColor)
+        assertEquals(0xFF6F3350.toInt(), pourFront.imageTintList?.defaultColor)
+        assertEquals(0xFF541D39.toInt(), settleLogo.imageTintList?.defaultColor)
+    }
+
+    @Test
+    fun `consecutive transitions keep active state in top XML child and never reset disconnect timer`() {
+        val app = RoboSession.context
+        val manager = AppWidgetManager.getInstance(app)
+        val id = Shadows.shadowOf(manager)
+            .createWidget(HomeWidgetProvider::class.java, R.layout.widget_glass)
+        val host = themedContext(night = true)
+
+        // 1. OFF -> CONNECTING
+        RoboSession.saveSnapshot(serverName = "🇳🇱 Нидерланды")
+        RoboSession.prefs().edit().putString(KeqdisVpnService.KEY_QS_STATUS, "connecting").commit()
+        RoboSession.setLiveStatus("starting")
+        HomeWidget.render(app, intArrayOf(id))
+        val connectingView = inflateSized(host, extractLastRemoteViews(manager, id)!!, 174f, 174f)
+        assertEquals(View.VISIBLE, connectingView.findViewById<View>(R.id.w_b_slot).visibility)
+        assertEquals(
+            app.getString(R.string.widget_status_connecting),
+            connectingView.findViewById<TextView>(R.id.w_b_status).text.toString(),
+        )
+
+        // 2. CONNECTING -> ON (must still put ON in w_b on top of w_a, never behind w_b!)
+        ShadowSystemClock.advanceBy(Duration.ofSeconds(30))
+        val connectedBase = SystemClock.elapsedRealtime() - 12_000L
+        setVpnConnected("🇳🇱 Нидерланды")
+        RoboSession.setConnectedSince(connectedBase)
+        HomeWidget.render(app, intArrayOf(id))
+        val onView = inflateSized(host, extractLastRemoteViews(manager, id)!!, 174f, 174f)
+        assertEquals(View.VISIBLE, onView.findViewById<View>(R.id.w_b_slot).visibility)
+        assertEquals(View.VISIBLE, onView.findViewById<View>(R.id.w_b_on_row).visibility)
+        assertEquals(connectedBase, onView.findViewById<Chronometer>(R.id.w_b_clock).base)
+
+        // 3. ON -> OFF (service clears connectedSince = 0L before widget refreshes)
+        ShadowSystemClock.advanceBy(Duration.ofSeconds(5))
+        RoboSession.setConnectedSince(0L)
+        RoboSession.prefs().edit().putString(KeqdisVpnService.KEY_QS_STATUS, "disconnected").commit()
+        RoboSession.setLiveStatus("stopped")
+        HomeWidget.render(app, intArrayOf(id))
+        val offView = inflateSized(host, extractLastRemoteViews(manager, id)!!, 174f, 174f)
+        assertEquals(View.VISIBLE, offView.findViewById<View>(R.id.w_b_slot).visibility)
+        assertEquals(View.VISIBLE, offView.findViewById<View>(R.id.w_b_status).visibility)
+        assertEquals(
+            app.getString(R.string.widget_status_off),
+            offView.findViewById<TextView>(R.id.w_b_status).text.toString(),
+        )
+        // Under layer w_a preserves previous connectedBase instead of resetting to elapsedRealtime()
+        assertEquals(connectedBase, offView.findViewById<Chronometer>(R.id.w_a_clock).base)
     }
 
     @Test
     fun `a launcher one dp short still gets the layout`() {
+        assertEquals(Kind.GLASS, HomeWidget.kindFor(95, 95))
         assertEquals(Kind.GLASS, HomeWidget.kindFor(109, 109))
+        assertEquals(Kind.PLAQUE, HomeWidget.kindFor(95, 39))
         assertEquals(Kind.PLAQUE, HomeWidget.kindFor(219, 39))
     }
 

@@ -58,6 +58,8 @@ internal object HomeWidget {
     // налив идёт 2,4 с с появления слоя, и только после него налив и доворот меняются на стоячие картинки;
     // оставленная на виду анимация повторялась бы при каждом возврате на рабочий стол
     private const val SETTLE_MS = 2700L
+    private const val FADE_SETTLE_MS = 400L
+    private const val TWO_CELL_DP = 96
 
     internal enum class Look { OFF, CONNECTING, ON, ERROR }
 
@@ -143,7 +145,6 @@ internal object HomeWidget {
     private class Frame(
         val look: Look,
         val prev: Look?,
-        val front: Int,
         val below: Boolean,
         val fadeIn: Boolean,
         val underPour: Boolean,
@@ -291,25 +292,22 @@ internal object HomeWidget {
     ) {
         val last = prefs.getString("w${id}_look", null)
             ?.let { runCatching { Look.valueOf(it) }.getOrNull() }
-        var front = prefs.getInt("w${id}_front", 0)
-        // слои меняются местами через translationZ, а он доступен RemoteViews с Android 12; на старых вид меняется сразу
         val transition = Build.VERSION.SDK_INT >= 31 && last != null && last != look
         if (transition) {
-            front = 1 - front
             prefs.edit()
                 .putString("w${id}_look", look.name)
-                .putString("w${id}_prev", last!!.name)
-                .putInt("w${id}_front", front)
+                .putString("w${id}_prev", last.name)
                 .apply()
             if (id in settling) underPouring.add(id) else underPouring.remove(id)
             settling.add(id)
             val token = tokens.getOrPut(id) { Any() }
+            val delay = if (look == Look.OFF || look == Look.ERROR) FADE_SETTLE_MS else SETTLE_MS
             handler.removeCallbacksAndMessages(token)
             handler.postAtTime({
                 settling.remove(id)
                 underPouring.remove(id)
                 render(app, intArrayOf(id))
-            }, token, SystemClock.uptimeMillis() + SETTLE_MS)
+            }, token, SystemClock.uptimeMillis() + delay)
         } else if (last != look) {
             prefs.edit().putString("w${id}_look", look.name).apply()
         }
@@ -318,7 +316,6 @@ internal object HomeWidget {
         val frame = Frame(
             look = look,
             prev = prev,
-            front = front,
             below = id in settling && prev != null,
             fadeIn = transition,
             underPour = id in underPouring,
@@ -369,7 +366,15 @@ internal object HomeWidget {
             name = prefs.getString("server_name", null),
             ping = prefs.getString("server_ping", null),
         )
-        val since = KeqdisVpnService.connectedSince
+        val now = SystemClock.elapsedRealtime()
+        val liveSince = KeqdisVpnService.connectedSince
+        val since = when {
+            look == Look.ON && liveSince > 0L -> {
+                prefs.edit().putLong("last_since", liveSince).apply()
+                liveSince
+            }
+            else -> prefs.getLong("last_since", 0L).takeIf { it in 1L..now } ?: now
+        }
         val tap = when (QuickConnect.decide(app, TAG, click = false)) {
             QuickConnect.Tap.OpenApp ->
                 activity(app, REQ_CONNECT, QuickConnect.openAppIntent(app, connect = true))
@@ -387,7 +392,7 @@ internal object HomeWidget {
             isNight = isNight,
             name = server.name,
             ping = server.ping,
-            since = if (look == Look.ON && since > 0) since else SystemClock.elapsedRealtime(),
+            since = since,
             tap = tap,
             open = activity(app, REQ_OPEN, QuickConnect.openAppIntent(app, connect = false)),
         )
@@ -418,12 +423,17 @@ internal object HomeWidget {
 
     private fun views(app: Context, manager: AppWidgetManager, id: Int, frame: Frame, data: Data): RemoteViews {
         if (Build.VERSION.SDK_INT >= 31) {
-            // лаунчер сам берёт вид под размер: 1x1 капля, 2x2 стакан, 4x1 плашка
+            // парные ширины у плашки и стакана делят плоскость размеров ровно по высоте двух строк:
+            // 1 колонка капля, 1 строка в 2+ колонки плашка, 2x2 и крупнее всегда стакан
             return RemoteViews(
                 mapOf(
-                    SizeF(40f, 40f) to kindViews(app, Kind.DROP, frame, data),
-                    SizeF(110f, 110f) to kindViews(app, Kind.GLASS, frame, data),
-                    SizeF(220f, 40f) to kindViews(app, Kind.PLAQUE, frame, data),
+                    SizeF(32f, 32f) to kindViews(app, Kind.DROP, frame, data),
+                    SizeF(96f, 32f) to kindViews(app, Kind.PLAQUE, frame, data),
+                    SizeF(200f, 32f) to kindViews(app, Kind.PLAQUE, frame, data),
+                    SizeF(320f, 32f) to kindViews(app, Kind.PLAQUE, frame, data),
+                    SizeF(96f, 96f) to kindViews(app, Kind.GLASS, frame, data),
+                    SizeF(200f, 96f) to kindViews(app, Kind.GLASS, frame, data),
+                    SizeF(320f, 96f) to kindViews(app, Kind.GLASS, frame, data),
                 ),
             )
         }
@@ -435,38 +445,40 @@ internal object HomeWidget {
         options.getInt(AppWidgetManager.OPTION_APPWIDGET_MAX_HEIGHT),
     )
 
-    // то же правило, что у RemoteViews с размерами: из влезающих ближайший
     internal fun kindFor(w: Int, h: Int): Kind {
-        if (w == 0 || h == 0) return Kind.GLASS
-        return listOf(Kind.DROP to (40 to 40), Kind.GLASS to (110 to 110), Kind.PLAQUE to (220 to 40))
-            .filter { (_, s) -> w + 1 >= s.first && h + 1 >= s.second }
-            .minByOrNull { (_, s) -> (w - s.first) * (w - s.first) + (h - s.second) * (h - s.second) }
-            ?.first ?: Kind.DROP
+        if (w <= 0 || h <= 0) return Kind.GLASS
+        if (w + 1 < TWO_CELL_DP) return Kind.DROP
+        if (h + 1 < TWO_CELL_DP) return Kind.PLAQUE
+        return Kind.GLASS
     }
 
+    // на части лаунчеров setTranslationZ не поднимает первый дочерний слой над вторым:
+    // при переходе нижний слой всегда в SLOTS[0], а проявляющийся верхний в SLOTS[1]
     private fun kindViews(app: Context, kind: Kind, frame: Frame, data: Data): RemoteViews {
         val rv = RemoteViews(app.packageName, kind.layout)
-        val top = SLOTS[frame.front]
-        val under = SLOTS[1 - frame.front]
+        val base = SLOTS[0]
+        val over = SLOTS[1]
         if (frame.below && frame.prev != null) {
-            // старый вид остаётся под новым, пока тот проявляется
-            fill(rv, app, kind, under, frame.prev, data, pour = frame.underPour)
-            rv.setViewVisibility(under.fade, View.VISIBLE)
-            rv.setViewVisibility(under.slot, View.VISIBLE)
+            fill(rv, app, kind, base, frame.prev, data, pour = frame.underPour, underLayer = true)
+            rv.setViewVisibility(base.fade, View.VISIBLE)
+            rv.setViewVisibility(base.slot, View.VISIBLE)
+            startAnimations(rv, base, frame.prev, pour = frame.underPour)
+
+            fill(rv, app, kind, over, frame.look, data, pour = true, underLayer = false)
+            rv.setViewVisibility(over.fade, View.VISIBLE)
+            if (frame.fadeIn) rv.setViewVisibility(over.slot, View.GONE)
+            rv.setViewVisibility(over.slot, View.VISIBLE)
+            startAnimations(rv, over, frame.look, pour = true)
         } else {
-            // держатель прячется первым, и исчезновение слоя внутри него уже никто не видит
-            rv.setViewVisibility(under.fade, View.GONE)
-            rv.setViewVisibility(under.slot, View.GONE)
+            resetAnimations(rv, over)
+            rv.setViewVisibility(over.fade, View.GONE)
+            rv.setViewVisibility(over.slot, View.GONE)
+
+            fill(rv, app, kind, base, frame.look, data, pour = false, underLayer = false)
+            rv.setViewVisibility(base.fade, View.VISIBLE)
+            rv.setViewVisibility(base.slot, View.VISIBLE)
+            startAnimations(rv, base, frame.look, pour = false)
         }
-        fill(rv, app, kind, top, frame.look, data, pour = frame.below)
-        if (Build.VERSION.SDK_INT >= 31) {
-            rv.setFloat(under.fade, "setTranslationZ", 0f)
-            rv.setFloat(top.fade, "setTranslationZ", 1f)
-        }
-        rv.setViewVisibility(top.fade, View.VISIBLE)
-        // LayoutTransition держателя срабатывает только на смену видимости, GONE и сразу VISIBLE перезапускают проявление
-        if (frame.fadeIn) rv.setViewVisibility(top.slot, View.GONE)
-        rv.setViewVisibility(top.slot, View.VISIBLE)
         return rv
     }
 
@@ -483,17 +495,6 @@ internal object HomeWidget {
             )
         } else {
             rv.setInt(id, "setColorFilter", d.active(role))
-        }
-    }
-
-    private fun progressRole(rv: RemoteViews, id: Int, d: Data, role: String) {
-        if (Build.VERSION.SDK_INT >= 31) {
-            rv.setColorStateList(
-                id,
-                "setIndeterminateTintList",
-                ColorStateList.valueOf(d.light(role)),
-                ColorStateList.valueOf(d.dark(role)),
-            )
         }
     }
 
@@ -516,8 +517,47 @@ internal object HomeWidget {
         }
     }
 
+    private fun resetAnimations(rv: RemoteViews, s: Slot) {
+        rv.setBoolean(s.pourBusyB, "setEnabled", false)
+        rv.setBoolean(s.pourBusyF, "setEnabled", false)
+        rv.setBoolean(s.pourOnB, "setEnabled", false)
+        rv.setBoolean(s.pourOnF, "setEnabled", false)
+        rv.setBoolean(s.load, "setEnabled", false)
+        rv.setBoolean(s.settle, "setEnabled", false)
+    }
+
+    // включать animated-selector нужно только после VISIBLE у держателей, иначе View прыгает в конец без анимации
+    private fun startAnimations(rv: RemoteViews, s: Slot, look: Look, pour: Boolean) {
+        val pouring = pour && look != Look.OFF && look != Look.ERROR
+        val canAnimateLogo = Build.VERSION.SDK_INT >= 31
+        if (pouring && look == Look.CONNECTING) {
+            rv.setBoolean(s.pourBusyB, "setEnabled", true)
+            rv.setBoolean(s.pourBusyF, "setEnabled", true)
+        }
+        if (pouring && look == Look.ON) {
+            rv.setBoolean(s.pourOnB, "setEnabled", true)
+            rv.setBoolean(s.pourOnF, "setEnabled", true)
+        }
+        if (look == Look.CONNECTING && canAnimateLogo) {
+            rv.setBoolean(s.load, "setEnabled", true)
+        }
+        if (look == Look.ON && pour && canAnimateLogo) {
+            rv.setBoolean(s.settle, "setEnabled", true)
+        }
+    }
+
     // pour: слой только что появился, вода наливается и логотип доворачивается; без него всё стоит
-    private fun fill(rv: RemoteViews, app: Context, kind: Kind, s: Slot, look: Look, d: Data, pour: Boolean) {
+    private fun fill(
+        rv: RemoteViews,
+        app: Context,
+        kind: Kind,
+        s: Slot,
+        look: Look,
+        d: Data,
+        pour: Boolean,
+        underLayer: Boolean,
+    ) {
+        resetAnimations(rv, s)
         imageRole(rv, s.bg, d, "surfaceContainer")
 
         val error = look == Look.ERROR
@@ -532,18 +572,18 @@ internal object HomeWidget {
         }
         rv.setImageViewResource(s.stillB, still[0])
         rv.setImageViewResource(s.stillF, still[1])
+        imageRole(rv, s.stillB, d, back)
+        imageRole(rv, s.stillF, d, front)
+        imageRole(rv, s.pourBusyB, d, back)
+        imageRole(rv, s.pourBusyF, d, front)
+        imageRole(rv, s.pourOnB, d, back)
+        imageRole(rv, s.pourOnF, d, front)
         rv.setViewVisibility(s.stillB, shown(!pouring))
         rv.setViewVisibility(s.stillF, shown(!pouring))
         rv.setViewVisibility(s.pourBusyB, shown(pouring && look == Look.CONNECTING))
         rv.setViewVisibility(s.pourBusyF, shown(pouring && look == Look.CONNECTING))
         rv.setViewVisibility(s.pourOnB, shown(pouring && look == Look.ON))
         rv.setViewVisibility(s.pourOnF, shown(pouring && look == Look.ON))
-        imageRole(rv, s.stillB, d, back)
-        imageRole(rv, s.stillF, d, front)
-        progressRole(rv, s.pourBusyB, d, back)
-        progressRole(rv, s.pourBusyF, d, front)
-        progressRole(rv, s.pourOnB, d, back)
-        progressRole(rv, s.pourOnF, d, front)
 
         val (fill, glyph) = when (look) {
             Look.OFF -> "surfaceContainerHighest" to "onSurfaceVariant"
@@ -557,16 +597,16 @@ internal object HomeWidget {
             Look.CONNECTING, Look.ON -> "primary"
             Look.ERROR -> "onErrorContainer"
         }
-        val canTintProgress = Build.VERSION.SDK_INT >= 31
+        val canAnimateLogo = Build.VERSION.SDK_INT >= 31
+        imageRole(rv, s.logo, d, logo)
+        imageRole(rv, s.load, d, logo)
+        imageRole(rv, s.settle, d, logo)
         rv.setViewVisibility(
             s.logo,
-            shown(idle || (look == Look.ON && !pour) || (look == Look.CONNECTING && !canTintProgress)),
+            shown(idle || (look == Look.ON && !pour) || (look == Look.CONNECTING && !canAnimateLogo)),
         )
-        rv.setViewVisibility(s.load, shown(look == Look.CONNECTING && canTintProgress))
-        rv.setViewVisibility(s.settle, shown(look == Look.ON && pour && canTintProgress))
-        imageRole(rv, s.logo, d, logo)
-        progressRole(rv, s.load, d, logo)
-        progressRole(rv, s.settle, d, logo)
+        rv.setViewVisibility(s.load, shown(look == Look.CONNECTING && canAnimateLogo))
+        rv.setViewVisibility(s.settle, shown(look == Look.ON && pour && canAnimateLogo))
         rv.setOnClickPendingIntent(s.btn, d.tap)
         rv.setContentDescription(
             s.btn,
@@ -582,6 +622,7 @@ internal object HomeWidget {
         rv.setTextViewText(s.name, d.name)
         textRole(rv, s.name, d, "onSurface")
         val on = look == Look.ON
+        val runningClock = on && !underLayer
         rv.setViewVisibility(s.status, shown(!on))
         rv.setTextViewText(
             s.status,
@@ -597,11 +638,11 @@ internal object HomeWidget {
         if (kind == Kind.PLAQUE) {
             rv.setViewVisibility(s.clock, shown(on))
             textRole(rv, s.clock, d, "onSurfaceVariant")
-            rv.setChronometer(s.clock, d.since, app.getString(R.string.widget_clock_format), on)
+            rv.setChronometer(s.clock, d.since, app.getString(R.string.widget_clock_format), runningClock)
         } else {
             rv.setViewVisibility(s.onRow, shown(on))
             textRole(rv, s.clock, d, "onSurface")
-            rv.setChronometer(s.clock, d.since, null, on)
+            rv.setChronometer(s.clock, d.since, null, runningClock)
             rv.setViewVisibility(s.ping, shown(on && !d.ping.isNullOrBlank()))
             rv.setTextViewText(s.ping, d.ping ?: "")
             if (Build.VERSION.SDK_INT >= 31) {

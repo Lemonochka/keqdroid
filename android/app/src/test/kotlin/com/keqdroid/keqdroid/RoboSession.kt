@@ -39,4 +39,8 @@ internal object RoboSession {
     fun setStartAcceptedAt(at: Long) {
         KeqdisVpnService::class.java.getDeclaredField("startAcceptedAt").apply { isAccessible = true }.setLong(null, at)
     }
+
+    fun setConnectedSince(at: Long) {
+        KeqdisVpnService::class.java.getDeclaredField("connectedSince").apply { isAccessible = true }.setLong(null, at)
+    }
 }
