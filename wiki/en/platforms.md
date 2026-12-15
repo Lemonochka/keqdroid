@@ -156,3 +156,7 @@ A backup can go to another device without a file when both are on the same Wi-Fi
 The backup travels encrypted with the key from the code. The key itself never goes over the network. A code works for one transfer and only while its screen is open.
 
 A computer has no camera, so it shows the code and the phone scans it, in either direction. Two computers use a file. If the phone says the computer does not answer, Windows may have kept keqdroid off the network: the first time a code is shown it can ask for firewall permission.
+
+### To a router
+
+To copy selected subscriptions, servers and routes to keqwrt on OpenWrt, click “For router” in “Backup & restore” and set a password of at least 12 characters. keqdroid saves a `.keqwrt` file encrypted with that password, leaving out per-app split tunneling lists and appearance settings. Open LuCI over HTTPS to import the file and enter the password – decryption happens directly in the browser.

@@ -22,13 +22,12 @@ class _BackupRestoreScreenState extends ConsumerState<_BackupRestoreScreen> {
       ? friendlyErrorDetailed(e, context)
       : backupErrorText(l10n, e);
 
-  Future<void> _export() async {
+  Future<void> _export({bool router = false}) async {
     if (_busy) return;
-    setState(() => _busy = true);
     try {
       final storage = ref.read(storageProvider);
       final sections = <BackupSection>{};
-      if (_exportSplit) sections.add(BackupSection.splitTunneling);
+      if (_exportSplit && !router) sections.add(BackupSection.splitTunneling);
       if (_exportSubs) sections.add(BackupSection.subscriptions);
       if (_exportServers) sections.add(BackupSection.servers);
       if (_exportSettings) sections.add(BackupSection.appSettings);
@@ -40,19 +39,31 @@ class _BackupRestoreScreenState extends ConsumerState<_BackupRestoreScreen> {
         return;
       }
 
+      final password = router
+          ? await showDialog<String>(
+              context: context,
+              builder: (_) => const _RouterPasswordDialog(),
+            )
+          : null;
+      if (!mounted || (router && password == null)) return;
+      setState(() => _busy = true);
       final backup = await SettingsBackupService.buildBackup(
         storage,
         sections: sections,
       );
-      final bytes = await SettingsBackupService.encodeFile(backup);
+      final bytes = router
+          ? await SettingsBackupService.encodeRouterFile(backup, password!)
+          : await SettingsBackupService.encodeFile(backup);
+      if (!mounted) return;
 
       final stamp = DateTime.now()
           .toIso8601String()
           .replaceAll(':', '-')
           .split('.')
           .first;
-      final fileName =
-          'keqdroid-backup-$stamp.${SettingsBackupService.fileExtension}';
+      final fileName = router
+          ? 'keqdroid-router-$stamp.keqwrt'
+          : 'keqdroid-backup-$stamp.${SettingsBackupService.fileExtension}';
 
       final savedPath = await AppFileDialogs.saveFile(
         dialogTitle: l10n.settingsSelectLocation,
@@ -303,6 +314,29 @@ class _BackupRestoreScreenState extends ConsumerState<_BackupRestoreScreen> {
                   ),
                 ),
               ),
+              const SizedBox(height: 8),
+              SizedBox(
+                width: double.infinity,
+                child: OutlinedButton.icon(
+                  style: OutlinedButton.styleFrom(
+                    foregroundColor: AppTheme.text(context),
+                    side: BorderSide(color: AppTheme.divider(context)),
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(
+                        ExpressiveShape.medium,
+                      ),
+                    ),
+                    padding: const EdgeInsets.symmetric(vertical: 14),
+                  ),
+                  onPressed:
+                      _busy ||
+                          !(_exportSubs || _exportServers || _exportSettings)
+                      ? null
+                      : () => _export(router: true),
+                  icon: const Icon(Icons.router_outlined),
+                  label: Text(l10n.routerExport),
+                ),
+              ),
             ],
           ),
         ),
@@ -346,6 +380,73 @@ class _BackupRestoreScreenState extends ConsumerState<_BackupRestoreScreen> {
               ),
             ],
           ),
+        ),
+      ],
+    );
+  }
+}
+
+class _RouterPasswordDialog extends StatefulWidget {
+  const _RouterPasswordDialog();
+
+  @override
+  State<_RouterPasswordDialog> createState() => _RouterPasswordDialogState();
+}
+
+class _RouterPasswordDialogState extends State<_RouterPasswordDialog> {
+  String _password = '';
+  String _repeat = '';
+
+  @override
+  Widget build(BuildContext context) {
+    final l10n = AppLocalizations.of(context)!;
+    final matches = _password == _repeat;
+    final ready = matches && _password.trim().runes.length >= 12;
+    return AlertDialog(
+      scrollable: true,
+      title: Text(l10n.routerExport),
+      content: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Text(l10n.routerExportHint),
+          const SizedBox(height: 12),
+          TextField(
+            autofocus: true,
+            obscureText: true,
+            enableSuggestions: false,
+            autocorrect: false,
+            textInputAction: TextInputAction.next,
+            decoration: InputDecoration(labelText: l10n.serverEditorPassword),
+            onChanged: (value) => setState(() => _password = value),
+          ),
+          const SizedBox(height: 8),
+          TextField(
+            obscureText: true,
+            enableSuggestions: false,
+            autocorrect: false,
+            decoration: InputDecoration(
+              labelText: l10n.routerRepeatPassword,
+              errorText: _repeat.isEmpty || matches
+                  ? null
+                  : l10n.routerMismatch,
+            ),
+            onChanged: (value) => setState(() => _repeat = value),
+            onSubmitted: (value) {
+              if (value == _password && value.trim().runes.length >= 12) {
+                Navigator.pop(context, value);
+              }
+            },
+          ),
+        ],
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.pop(context),
+          child: Text(MaterialLocalizations.of(context).cancelButtonLabel),
+        ),
+        FilledButton(
+          onPressed: ready ? () => Navigator.pop(context, _password) : null,
+          child: Text(l10n.settingsExportFile),
         ),
       ],
     );

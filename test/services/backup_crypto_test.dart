@@ -21,6 +21,26 @@ final _backup = KeqdroidBackup(
 final _releaseKey = List<int>.generate(32, (i) => i * 7 + 3);
 
 void main() {
+  test(
+    'router export requires a password and uses a fresh salt and nonce',
+    () async {
+      await expectLater(
+        SettingsBackupService.encodeRouterFile(_backup, 'short'),
+        throwsArgumentError,
+      );
+      const pass = 'Пароль для теста 42';
+      final first = await SettingsBackupService.encodeRouterFile(_backup, pass);
+      final second = await SettingsBackupService.encodeRouterFile(
+        _backup,
+        pass,
+      );
+      expect(ascii.decode(first.take(4).toList()), 'KQR1');
+      expect(first.sublist(4, 20), isNot(second.sublist(4, 20)));
+      expect(first.sublist(20, 32), isNot(second.sublist(20, 32)));
+      expect(latin1.decode(first), isNot(contains('secret-token')));
+      expect(BackupCrypto.isSealed(first), isFalse);
+    },
+  );
   tearDown(() {
     BackupKeys.releaseOverride = null;
     BackupKeys.noReleaseKey = false;

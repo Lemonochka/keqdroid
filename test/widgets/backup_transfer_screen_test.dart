@@ -140,6 +140,40 @@ void main() {
       await tester.pumpAndSettle();
     }
 
+    testWidgets(
+      'router export requires two matching passwords and can be cancelled',
+      (tester) async {
+        await openBackup(tester);
+        final button = find.text(_en.routerExport);
+        await tester.ensureVisible(button);
+        await tester.tap(button);
+        await tester.pumpAndSettle();
+        final dialog = find.byType(AlertDialog);
+        final fields = find.descendant(
+          of: dialog,
+          matching: find.byType(TextField),
+        );
+        final save = find.descendant(
+          of: dialog,
+          matching: find.byType(FilledButton),
+        );
+        expect(tester.widget<FilledButton>(save).onPressed, isNull);
+        expect(tester.widget<TextField>(fields.first).obscureText, isTrue);
+        await tester.enterText(fields.first, 'a long passphrase');
+        await tester.enterText(fields.last, 'something else');
+        await tester.pump();
+        expect(find.text(_en.routerMismatch), findsOneWidget);
+        expect(tester.widget<FilledButton>(save).onPressed, isNull);
+        await tester.enterText(fields.last, 'a long passphrase');
+        await tester.pump();
+        expect(tester.widget<FilledButton>(save).onPressed, isNotNull);
+        await tester.binding.handlePopRoute();
+        await tester.pumpAndSettle();
+        expect(dialog, findsNothing);
+        expect(find.text(_en.settingsExportFile), findsOneWidget);
+      },
+    );
+
     Future<void> openTransferSheet(WidgetTester tester) async {
       await openBackup(tester);
       // на экране одна строка без подписи, всё остальное в шторке

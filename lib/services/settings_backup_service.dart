@@ -123,6 +123,93 @@ class SettingsBackupService {
 
   static const fileExtension = 'keqdroid';
 
+  static Future<Uint8List> encodeRouterFile(
+    KeqdroidBackup backup,
+    String password,
+  ) {
+    final data = backup.data;
+    List<Map<String, dynamic>> selectedFields(
+      String section,
+      Set<String> keys,
+    ) => [
+      for (final item
+          in (data[section] as List).whereType<Map<String, dynamic>>())
+        {
+          for (final k in keys)
+            if (item.containsKey(k)) k: item[k],
+        },
+    ];
+
+    final settings = data['appSettings'];
+    final servers = data['servers'];
+    final payload = {
+      ...backup.toJson(),
+      'data': {
+        if (data.containsKey('subscriptions'))
+          'subscriptions': selectedFields('subscriptions', const {
+            'id',
+            'name',
+            'url',
+            'lastUpdatedAt',
+            'usedBytes',
+            'totalBytes',
+            'expiresAt',
+            'autoUpdate',
+            'updateIntervalHours',
+            'nameIsAuto',
+            'autoSelect',
+            'fetchIdentity',
+          }),
+        if (servers is Map)
+          'servers': {
+            'activeServerId': servers['activeServerId'],
+            'items': [
+              for (final item
+                  in (servers['items'] as List)
+                      .whereType<Map<String, dynamic>>())
+                {
+                  for (final k in [
+                    'id',
+                    'type',
+                    'config',
+                    'subscriptionId',
+                    'customName',
+                  ])
+                    if (item.containsKey(k)) k: item[k],
+                },
+            ],
+          },
+        if (data.containsKey('routes'))
+          'routes': selectedFields('routes', const {
+            'id',
+            'enabled',
+            'apps',
+            'content',
+            'sites',
+            'preset',
+            'target',
+            'server',
+            'network',
+            'ports',
+          }),
+        if (settings is Map)
+          'appSettings': {
+            for (final k in [
+              'directRules',
+              'proxyRules',
+              'blockedRules',
+              'finalOutbound',
+            ])
+              if (settings.containsKey(k)) k: settings[k],
+          },
+      },
+    };
+    return BackupCrypto.sealForRouter(
+      utf8.encode(jsonEncode(payload)),
+      password,
+    );
+  }
+
   static Future<Uint8List> encodeFile(KeqdroidBackup backup) =>
       BackupCrypto.seal(
         utf8.encode(backup.toJsonString(pretty: false)),
@@ -146,6 +233,7 @@ class SettingsBackupService {
     'finalOutbound',
     'ignoreProviderRules',
     'ignoreProviderDns',
+    'bypassStalledDirect',
     'xrayCore',
     'vpnCore',
     'fakeIp',
@@ -396,11 +484,7 @@ class SettingsBackupService {
       } else if (rawActive != null) {
         throw const FormatException('Invalid servers.activeServerId');
       }
-      parsedServers = _parseListResilient(
-        items,
-        ServerItem.fromJson,
-        'server',
-      );
+      parsedServers = _parseListResilient(items, ServerItem.fromJson, 'server');
       if (activeId != null && parsedServers.any((s) => s.id == activeId)) {
         nextActiveServerId = activeId;
       } else if (activeId == null) {

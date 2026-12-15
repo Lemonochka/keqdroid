@@ -55,7 +55,7 @@ Her sürümde tüm dosyaların karma değerlerini içeren `SHA256SUMS` ve imzas�
 
 - Açık ve koyu temalar, renk ön ayarları ve canlı sistem renkleri (Android'de Material You, Linux'ta GTK CSS ve XDG portalı, Windows ve macOS'ta sistem vurgu rengi)
 - %70'ten %140'a kadar arayüz ölçeği; tabletler ve yatay görünüm için uyarlanabilir düzen
-- Ayarların, sunucuların ve aboneliklerin şifreli yedekleri ve QR kod ile başka bir cihaza aktarım
+- Ayarların, sunucuların ve aboneliklerin şifreli yedekleri, QR kod ile başka bir cihaza aktarım ve yönlendirici (keqwrt) için parola korumalı dışa aktarma
 - LAN üzerinden yerel proxy paylaşımı
 - Ana eylemler için kısayol tuşları
 - GitHub Releases üzerinden imzalı güncellemeler
@@ -131,7 +131,7 @@ Ayrıntılı belgelere [kequinq.art/docs/keqdroid](https://kequinq.art/docs/keqd
 keqdroid'in kendi sunucusu yoktur ve kullanım istatistiği toplamaz. Şuralara bağlanır:
 
 - **eklediğiniz abonelikler, sunucular ve kural listeleri.** Bir abonelik isteği; abonelik panellerinin cihaz sayısını sınırlamak için kullandığı bir cihaz kimliği, işletim sistemi adı/sürümü ve cihaz modelini taşır. Bunu Settings → Advanced → *Share device HWID* altından kapatabilirsiniz;
-- **GitHub** (`api.github.com`, `github.com`): uygulama başladığında veya ön plana geldiğinde güncelleme kontrolleri, güncelleme indirmeleri ve istediğinizde Android'deki tam coğrafi konum veritabanı için;
+- **GitHub** (`api.github.com`, `github.com`): uygulama başladığında veya ön plana geldiğinde güncelleme kontrolleri ve istediğinizde güncelleme indirmeleri için;
 - **`www.cloudflare.com/cdn-cgi/trace`**: çıkış ülkesini göstermek için bağlı sunucu üzerinden;
 - **`ipv6.google.com`**: TUN ayarlarında IPv6 *Through the VPN* olarak ayarlandığında, IPv6 destekli sunucuları bulmak için bir gecikme testinden sonra ve günde en fazla bir kez her sunucu üzerinden;
 - **gecikme testi adresi** sunucular test edildiğinde: varsayılan olarak `connectivitycheck.gstatic.com`, ayarlardan değiştirilebilir; hız testi çalıştırdığınızda **`speed.cloudflare.com`**.

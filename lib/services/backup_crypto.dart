@@ -1,5 +1,6 @@
 import 'dart:convert';
 import 'dart:io' show gzip;
+import 'dart:isolate';
 import 'dart:math';
 import 'dart:typed_data';
 
@@ -21,6 +22,41 @@ class BackupKeyUnavailable implements Exception {
 // файл: KEQB, версия, номер ключа, соль 16 байт, в v2 длина блока 4 байта, затем nonce 12, шифротекст и тег 16
 class BackupCrypto {
   BackupCrypto._();
+
+  static Future<Uint8List> sealForRouter(
+    List<int> plain,
+    String password,
+  ) async {
+    if (password.trim().runes.length < 12) {
+      throw ArgumentError('Router password is too short');
+    }
+    if (plain.length > 16 << 20) throw const FormatException('File too large');
+    return Isolate.run(() async {
+      final random = Random.secure();
+      final header = Uint8List.fromList([
+        ...ascii.encode('KQR1'),
+        for (var i = 0; i < 16; i++) random.nextInt(256),
+      ]);
+      final key =
+          await Pbkdf2(
+            macAlgorithm: Hmac.sha256(),
+            iterations: 600000,
+            bits: 256,
+          ).deriveKey(
+            secretKey: SecretKey(utf8.encode(password)),
+            nonce: header.sublist(4),
+          );
+      try {
+        final box = await _aes.encrypt(plain, secretKey: key, aad: header);
+        return (BytesBuilder(copy: false)
+              ..add(header)
+              ..add(box.concatenation()))
+            .takeBytes();
+      } finally {
+        key.destroy();
+      }
+    });
+  }
 
   static const keyDev = 0;
   static const keyRelease = 1;
@@ -113,10 +149,11 @@ class BackupCrypto {
       if (bytes.length < _headerLengthV2 + _nonceLength + _macLength) {
         throw const FormatException('Truncated encrypted keqdroid backup');
       }
-      final boxLen = ByteData.sublistView(bytes, 22, 26).getUint32(
-        0,
-        Endian.big,
-      );
+      final boxLen = ByteData.sublistView(
+        bytes,
+        22,
+        26,
+      ).getUint32(0, Endian.big);
       if (boxLen < _nonceLength + _macLength ||
           bytes.length < _headerLengthV2 + boxLen) {
         throw const FormatException('Truncated encrypted keqdroid backup');
@@ -212,10 +249,13 @@ class BackupKeys {
 
   @visibleForTesting
   static List<int>? assemble(List<int> a, List<int> b) {
-    if (a.every((w) => w == 0) && b.every((w) => w == 0)) return null;
     final out = <int>[];
+    var nonZero = 0;
     for (var i = 0; i < a.length; i++) {
-      final word = (a[i] ^ b[i]) & 0xFFFFFFFF;
+      final ai = a[i] & 0xFFFFFFFF;
+      final bi = b[i] & 0xFFFFFFFF;
+      final word = ((ai + bi) - 2 * (ai & bi)) & 0xFFFFFFFF;
+      nonZero |= word;
       out.addAll([
         word >> 24 & 0xFF,
         word >> 16 & 0xFF,
@@ -223,7 +263,7 @@ class BackupKeys {
         word & 0xFF,
       ]);
     }
-    return out;
+    return nonZero == 0 ? null : out;
   }
 
   // сборки без секрета (собранные самостоятельно, тесты): ключ открытый, копия из них читается любой сборкой
