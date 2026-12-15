@@ -1,8 +1,8 @@
 # Core patches
 
-keqdroid 0.43.1 ships [Xray-core](https://github.com/XTLS/Xray-core) 26.11.9 and [mihomo](https://wiki.metacubex.one/) 1.19.34. Both are built from source with keqdroid changes. This page describes the main changes, and the full set is in [`tool/patches/`](https://github.com/Lemonochka/keqdroid/tree/master/tool/patches).
+keqdroid 0.44.1 ships [Xray-core](https://github.com/XTLS/Xray-core) 26.11.9 and [mihomo](https://wiki.metacubex.one/) 1.19.34. Both are built from source with keqdroid changes. This page describes the main changes, and the full set is in [`tool/patches/`](https://github.com/Lemonochka/keqdroid/tree/master/tool/patches).
 
-This release builds mihomo with Go 1.26.10 and Xray with Go 1.27.3.
+This release builds mihomo with Go 1.26.12 and Xray with Go 1.27.5.
 
 | Patch | Core | Where | What it gives |
 |---|---|---|---|
@@ -15,7 +15,9 @@ This release builds mihomo with Go 1.26.10 and Xray with Go 1.27.3.
 | [TUN on desktop](#tun-on-desktop) | Xray | Windows, Linux | split tunneling, honest ping, clean shutdown |
 | [TUN on Linux](#tun-on-linux) | both | Linux | TUN works with strict reverse path filtering, WebRTC doesn't reveal your address, servers on the computer answer people who connect from outside |
 | [TUN on macOS](#tun-on-macos) | Xray | macOS | loop-free system DNS, `.app` bundle routing and `utun` burst recovery |
-| [geo database memory](#geo-database-memory) | mihomo | everywhere | `geosite` and `geoip` rules use less memory |
+| [built-in geo databases](#built-in-geo-databases) | both | everywhere | full `geosite` and `geoip` lists work without `.dat` files on disk |
+| [stalled direct connections](#stalled-direct-connections) | both | everywhere | direct sites switch to the VPN when the ISP stalls a transfer after opening |
+| [geo database memory](#geo-database-memory) | mihomo | everywhere | local `geosite` and `geoip` files in development builds use less memory |
 
 ## REALITY on mihomo
 
@@ -89,6 +91,14 @@ There are three patches here. The first is in Xray only, the other two are in bo
 
 When TUN configures the routes, Xray points the system resolver to a DNS address inside the tunnel and sends its own `localhost` lookups to the physical router DNS so they don't loop back into the tunnel. Per-app routes match an `.app` bundle together with its helper processes, and `utun` buffer bursts (`ENOBUFS`) no longer terminate the session. The temporary DNS setting is removed when the core stops. For mihomo, the app enables system DNS interception in the configuration.
 
+## Built-in geo databases
+
+The full service and country lists for `geosite` and `geoip` rules are built directly into the cores on every platform. The app no longer ships `geoip.dat` or `geosite.dat` files next to the core or needs a separate full-database download on Android. Updating from an older release cleans up leftover `.dat` files in the app folder automatically.
+
+## Stalled direct connections
+
+When “Bypass stalled sites” is enabled on the Routing screen, the core watches connections sent direct. If a connection opens cleanly and then resets or freezes early in the transfer, subsequent connections to that site are routed through the VPN for the rest of the session while local network addresses and domestic services remain direct.
+
 ## Geo database memory
 
-On the first `geosite` or `geoip` rule, mihomo kept a list in memory for good that no rule uses, and stored every loaded domain list in two copies. The patch removes both. With Russian sites, ads and `geoip:ru` the core uses about 2.5 MB less memory, with large lists about 5 MB. Routing is not affected.
+When reading local `.dat` files in development builds without the release key, on the first `geosite` or `geoip` rule mihomo kept a list in memory for good that no rule uses, and stored every loaded domain list in two copies. The patch removes both. With Russian sites, ads and `geoip:ru` the core uses about 2.5 MB less memory, with large lists about 5 MB. Routing is not affected.
