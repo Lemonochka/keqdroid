@@ -141,4 +141,56 @@ void main() {
       const EdgeInsets.fromLTRB(1, 0, 1, 0),
     );
   });
+
+  testWidgets(
+    'маска затухания встаёт на целый физический пиксель под дробной шапкой',
+    (tester) async {
+      addTearDown(tester.view.reset);
+      Offset? maskOrigin(Layer root) {
+        Offset? walk(Layer layer, Offset sum) {
+          final next = layer is OffsetLayer ? sum + layer.offset : sum;
+          if (layer is ShaderMaskLayer) return next + layer.maskRect!.topLeft;
+          if (layer is ContainerLayer) {
+            for (Layer? c = layer.firstChild; c != null; c = c.nextSibling) {
+              final found = walk(c, next);
+              if (found != null) return found;
+            }
+          }
+          return null;
+        }
+
+        return walk(root, Offset.zero);
+      }
+
+      for (final dpr in [1.0, 1.25, 1.5, 1.75, 2.0]) {
+        tester.view.devicePixelRatio = dpr;
+        tester.view.physicalSize = Size(800 * dpr, 600 * dpr);
+        await tester.pumpWidget(
+          MediaQuery(
+            data: MediaQueryData(devicePixelRatio: dpr),
+            child: const Directionality(
+              textDirection: TextDirection.ltr,
+              child: Column(
+                children: [
+                  SizedBox(height: 310.02),
+                  Expanded(
+                    child: EdgeFadeMask(bottom: 28, child: SizedBox.expand()),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        );
+        final origin = maskOrigin(
+          tester.binding.renderViews.first.debugLayer!,
+        )!;
+        final physY = origin.dy * dpr;
+        expect(
+          (physY - physY.round()).abs(),
+          lessThan(1e-4),
+          reason: 'dpr=$dpr, physY=$physY',
+        );
+      }
+    },
+  );
 }

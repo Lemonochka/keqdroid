@@ -174,4 +174,42 @@ void main() {
     expect(tester.getSize(_nameFinder).width, lessThan(cell / 3));
     expect(find.text('VLESS'), findsOneWidget);
   });
+
+  testWidgets('текстовый блок строки встаёт на целый физический пиксель', (
+    tester,
+  ) async {
+    addTearDown(tester.view.reset);
+    for (final dpr in [1.0, 1.25, 1.5, 1.75, 2.0]) {
+      tester.view.devicePixelRatio = dpr;
+      tester.view.physicalSize = Size(800 * dpr, 600 * dpr);
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: buildAppTheme(
+            ColorScheme.fromSeed(seedColor: const Color(0xFF7B61FF)),
+          ),
+          home: Scaffold(
+            body: Align(
+              alignment: Alignment.topLeft,
+              child: SizedBox(
+                width: 420,
+                height: ServerRow.height - ExpressiveListSegment.gap,
+                child: ServerRow(
+                  server: _server,
+                  pingMs: _server.pingMs,
+                  lastTestedAt: _server.lastTestedAt,
+                  trailing: const SizedBox.square(dimension: 32),
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+      final physY = tester.getTopLeft(_nameFinder).dy * dpr;
+      expect(
+        (physY - physY.round()).abs(),
+        lessThan(1e-4),
+        reason: 'dpr=$dpr, physY=$physY',
+      );
+    }
+  });
 }

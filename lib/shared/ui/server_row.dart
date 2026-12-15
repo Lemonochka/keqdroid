@@ -1,6 +1,7 @@
 import 'dart:math';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart';
 
 import '../../models/app_settings.dart';
 import '../../models/server_item.dart';
@@ -190,6 +191,8 @@ class ServerRow extends StatelessWidget {
       overflow: TextOverflow.ellipsis,
     );
 
+    final dpr = MediaQuery.maybeDevicePixelRatioOf(context) ?? 1.0;
+
     if (layout == ServerRowLayout.card) {
       return Padding(
         padding: const EdgeInsets.symmetric(
@@ -201,42 +204,45 @@ class ServerRow extends StatelessWidget {
             avatar,
             const SizedBox(width: ExpressiveSpacing.medium),
             Expanded(
-              child: _MuteFade(
-                muted: muted,
-                opacity: 0.45,
-                child: Column(
-                  mainAxisAlignment: MainAxisAlignment.center,
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Text.rich(
-                      TextSpan(
+              child: _PixelSnapCenterY(
+                devicePixelRatio: dpr,
+                child: _MuteFade(
+                  muted: muted,
+                  opacity: 0.45,
+                  child: Column(
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Text.rich(
+                        TextSpan(
+                          children: [
+                            if (pin != null)
+                              WidgetSpan(
+                                alignment: PlaceholderAlignment.middle,
+                                child: pin,
+                              ),
+                            TextSpan(text: name),
+                          ],
+                        ),
+                        style: nameStyle,
+                        textDirection: nameDirection,
+                        textAlign: nameAlign,
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                      const SizedBox(height: ExpressiveSpacing.hairline),
+                      Row(
                         children: [
-                          if (pin != null)
-                            WidgetSpan(
-                              alignment: PlaceholderAlignment.middle,
-                              child: pin,
-                            ),
-                          TextSpan(text: name),
+                          if (status != null) ...[
+                            status!,
+                            const SizedBox(width: ExpressiveSpacing.extraSmall),
+                          ],
+                          Flexible(child: ping),
                         ],
                       ),
-                      style: nameStyle,
-                      textDirection: nameDirection,
-                      textAlign: nameAlign,
-                      maxLines: 2,
-                      overflow: TextOverflow.ellipsis,
-                    ),
-                    const SizedBox(height: ExpressiveSpacing.hairline),
-                    Row(
-                      children: [
-                        if (status != null) ...[
-                          status!,
-                          const SizedBox(width: ExpressiveSpacing.extraSmall),
-                        ],
-                        Flexible(child: ping),
-                      ],
-                    ),
-                  ],
+                    ],
+                  ),
                 ),
               ),
             ),
@@ -307,18 +313,21 @@ class ServerRow extends StatelessWidget {
           avatar,
           const SizedBox(width: ExpressiveSpacing.medium),
           Expanded(
-            child: _MuteFade(
-              muted: muted,
-              opacity: 0.45,
-              child: Column(
-                mainAxisAlignment: MainAxisAlignment.center,
-                crossAxisAlignment: CrossAxisAlignment.start,
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  title,
-                  const SizedBox(height: ExpressiveSpacing.hairline),
-                  details,
-                ],
+            child: _PixelSnapCenterY(
+              devicePixelRatio: dpr,
+              child: _MuteFade(
+                muted: muted,
+                opacity: 0.45,
+                child: Column(
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    title,
+                    const SizedBox(height: ExpressiveSpacing.hairline),
+                    details,
+                  ],
+                ),
               ),
             ),
           ),
@@ -421,4 +430,76 @@ class _MuteFade extends StatelessWidget {
     builder: (context, value, child) => Opacity(opacity: value, child: child),
     child: child,
   );
+}
+
+class _PixelSnapCenterY extends SingleChildRenderObjectWidget {
+  const _PixelSnapCenterY({
+    required this.devicePixelRatio,
+    required super.child,
+  });
+
+  final double devicePixelRatio;
+
+  @override
+  RenderObject createRenderObject(BuildContext context) =>
+      _RenderPixelSnapCenterY(devicePixelRatio);
+
+  @override
+  void updateRenderObject(
+    BuildContext context,
+    _RenderPixelSnapCenterY renderObject,
+  ) {
+    renderObject.devicePixelRatio = devicePixelRatio;
+  }
+}
+
+class _RenderPixelSnapCenterY extends RenderShiftedBox {
+  _RenderPixelSnapCenterY(this._devicePixelRatio) : super(null);
+
+  double _devicePixelRatio;
+  set devicePixelRatio(double value) {
+    if (_devicePixelRatio == value) return;
+    _devicePixelRatio = value;
+    markNeedsLayout();
+  }
+
+  BoxConstraints _childConstraints(BoxConstraints c) => BoxConstraints(
+    minWidth: c.minWidth,
+    maxWidth: c.maxWidth,
+    minHeight: 0,
+    maxHeight: c.maxHeight,
+  );
+
+  @override
+  Size computeDryLayout(covariant BoxConstraints constraints) {
+    final c = child;
+    if (c == null) return constraints.smallest;
+    final childSize = c.getDryLayout(_childConstraints(constraints));
+    return constraints.constrain(
+      Size(
+        childSize.width,
+        constraints.hasBoundedHeight ? constraints.maxHeight : childSize.height,
+      ),
+    );
+  }
+
+  @override
+  void performLayout() {
+    final c = child;
+    if (c == null) {
+      size = constraints.smallest;
+      return;
+    }
+    c.layout(_childConstraints(constraints), parentUsesSize: true);
+    size = constraints.constrain(
+      Size(
+        c.size.width,
+        constraints.hasBoundedHeight ? constraints.maxHeight : c.size.height,
+      ),
+    );
+    final dpr = _devicePixelRatio > 0 ? _devicePixelRatio : 1.0;
+    final free = max(0.0, size.height - c.size.height);
+    final dy = ((free * dpr) / 2).floorToDouble() / dpr;
+    (c.parentData! as BoxParentData).offset = Offset(0, dy);
+  }
 }

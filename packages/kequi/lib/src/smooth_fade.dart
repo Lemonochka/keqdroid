@@ -1,6 +1,7 @@
 import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart';
 
 import 'kequi_platform.dart';
 import 'shader_asset.dart';
@@ -272,66 +273,129 @@ class _EdgeFadeMaskState extends State<EdgeFadeMask> {
   @override
   Widget build(BuildContext context) {
     final dpr = MediaQuery.maybeDevicePixelRatioOf(context) ?? 1;
-    return ShaderMask(
-      blendMode: BlendMode.dstIn,
-      shaderCallback: (bounds) {
-        final shader = _shader;
-        if (shader != null) {
-          var i = 0;
-          for (final v in [
-            widget.top,
-            widget.bottom,
-            widget.bottomHidden,
-            widget.side,
-            bounds.width,
-            bounds.height,
-            dpr,
-            widget.topOutline?.inset ?? 0,
-            widget.topOutline?.radius ?? 0,
-            widget.topOutline?.gap ?? 0,
-          ]) {
-            shader.setFloat(i++, v);
+    return _PixelSnapShaderOrigin(
+      devicePixelRatio: dpr,
+      child: ShaderMask(
+        blendMode: BlendMode.dstIn,
+        shaderCallback: (bounds) {
+          final shader = _shader;
+          if (shader != null) {
+            var i = 0;
+            for (final v in [
+              widget.top,
+              widget.bottom,
+              widget.bottomHidden,
+              widget.side,
+              bounds.width,
+              bounds.height,
+              dpr,
+              widget.topOutline?.inset ?? 0,
+              widget.topOutline?.radius ?? 0,
+              widget.topOutline?.gap ?? 0,
+            ]) {
+              shader.setFloat(i++, v);
+            }
+            return shader;
           }
-          return shader;
-        }
-        final h = bounds.height;
-        return LinearGradient(
-          begin: Alignment.topCenter,
-          end: Alignment.bottomCenter,
-          colors: const [
-            Color(0x00000000),
-            Color(0xFF000000),
-            Color(0xFF000000),
-            Color(0x00000000),
-            Color(0x00000000),
-          ],
-          stops: h <= 0
-              ? const [0.0, 0.0, 1.0, 1.0, 1.0]
-              : [
-                  0.0,
-                  (widget.top / h).clamp(0.0, 1.0),
-                  ((h - widget.bottomHidden - widget.bottom) / h).clamp(
+          final h = bounds.height;
+          return LinearGradient(
+            begin: Alignment.topCenter,
+            end: Alignment.bottomCenter,
+            colors: const [
+              Color(0x00000000),
+              Color(0xFF000000),
+              Color(0xFF000000),
+              Color(0x00000000),
+              Color(0x00000000),
+            ],
+            stops: h <= 0
+                ? const [0.0, 0.0, 1.0, 1.0, 1.0]
+                : [
                     0.0,
+                    (widget.top / h).clamp(0.0, 1.0),
+                    ((h - widget.bottomHidden - widget.bottom) / h).clamp(
+                      0.0,
+                      1.0,
+                    ),
+                    ((h - widget.bottomHidden) / h).clamp(0.0, 1.0),
                     1.0,
-                  ),
-                  ((h - widget.bottomHidden) / h).clamp(0.0, 1.0),
-                  1.0,
-                ],
-        ).createShader(bounds);
-      },
-      // край маски на дробном пикселе Impeller сглаживает, и в половинке строки маска не действует:
-      // со счётчиками под шапкой горела строка карточек; срез на 1 dp внутри
-      child: ClipRect(
-        clipper: EdgeFadeInset(
-          EdgeInsets.fromLTRB(
-            widget.side > 0 ? 1 : 0,
-            widget.top > 0 ? 1 : 0,
-            widget.side > 0 ? 1 : 0,
-            widget.bottom > 0 || widget.bottomHidden > 0 ? 1 : 0,
+                  ],
+          ).createShader(bounds);
+        },
+        // край маски на дробном пикселе Impeller сглаживает, и в половинке строки маска не действует:
+        // со счётчиками под шапкой горела строка карточек; срез на 1 dp внутри
+        child: ClipRect(
+          clipper: EdgeFadeInset(
+            EdgeInsets.fromLTRB(
+              widget.side > 0 ? 1 : 0,
+              widget.top > 0 ? 1 : 0,
+              widget.side > 0 ? 1 : 0,
+              widget.bottom > 0 || widget.bottomHidden > 0 ? 1 : 0,
+            ),
           ),
+          child: widget.child,
         ),
-        child: widget.child,
       ),
+    );
+  }
+}
+
+// Skia округляет матрицу ShaderMaskLayer при рисовании, но не в Preroll: под шапкой дробной высоты
+// наведение мыши сбрасывает кэш маски и текст на полупикселе прыгает на 1 px
+class _PixelSnapShaderOrigin extends SingleChildRenderObjectWidget {
+  const _PixelSnapShaderOrigin({
+    required this.devicePixelRatio,
+    required super.child,
+  });
+
+  final double devicePixelRatio;
+
+  @override
+  RenderObject createRenderObject(BuildContext context) =>
+      _RenderPixelSnapShaderOrigin(devicePixelRatio);
+
+  @override
+  void updateRenderObject(
+    BuildContext context,
+    _RenderPixelSnapShaderOrigin renderObject,
+  ) {
+    renderObject.devicePixelRatio = devicePixelRatio;
+  }
+}
+
+class _RenderPixelSnapShaderOrigin extends RenderProxyBox {
+  _RenderPixelSnapShaderOrigin(this._devicePixelRatio);
+
+  double _devicePixelRatio;
+  set devicePixelRatio(double value) {
+    if (_devicePixelRatio == value) return;
+    _devicePixelRatio = value;
+    markNeedsPaint();
+  }
+
+  @override
+  bool get alwaysNeedsCompositing => child != null;
+
+  @override
+  void paint(PaintingContext context, Offset offset) {
+    final c = child;
+    if (c == null) {
+      layer = null;
+      return;
+    }
+    final dpr = _devicePixelRatio > 0 ? _devicePixelRatio : 1.0;
+    final global = localToGlobal(Offset.zero);
+    final snapped = Offset(
+      (global.dx * dpr).roundToDouble() / dpr,
+      (global.dy * dpr).roundToDouble() / dpr,
+    );
+    final offsetLayer = (layer as OffsetLayer?) ?? OffsetLayer();
+    offsetLayer.offset = offset + (snapped - global);
+    layer = offsetLayer;
+    context.pushLayer(
+      offsetLayer,
+      (childContext, _) => super.paint(childContext, Offset.zero),
+      Offset.zero,
     );
   }
 }
