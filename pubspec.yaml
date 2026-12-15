@@ -122,9 +122,6 @@ flutter:
     - assets/fonts/Comfortaa-OFL.txt
     - assets/fonts/Montserrat-OFL.txt
     - assets/fonts/Rubik-OFL.txt
-    # Android ships all of geosite and a trimmed geoip built by tool/geo_lite.dart.
-    - assets/geo/geoip-lite.dat
-    - assets/bin/windows/geosite.dat
   # NOTE: core binaries (assets/bin/windows, assets/bin/linux) are deliberately
   # NOT Flutter assets. Flutter bundles assets into every platform, which dragged
   # the Windows .exe + Linux ELF + geo data into the Android APK (~150 MB of dead
