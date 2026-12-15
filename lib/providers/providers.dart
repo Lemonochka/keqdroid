@@ -25,6 +25,7 @@ import '../services/app_icon_cache.dart';
 import '../services/auto_select_home.dart';
 import '../services/auto_select_watchdog.dart';
 import '../services/auto_server_select.dart';
+import '../services/backup_crypto.dart';
 import '../services/card_image_service.dart';
 import '../services/core_dial_failures.dart';
 import '../services/exit_ip_service.dart';

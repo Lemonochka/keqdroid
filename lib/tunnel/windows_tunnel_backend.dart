@@ -15,6 +15,7 @@ import '../utils/clean_core_environment.dart';
 import '../utils/mihomo_api_session.dart';
 import 'mihomo_hot_reload.dart';
 import '../utils/desktop_tun.dart';
+import 'geodata_ipc_helper.dart';
 import 'connection_mode.dart';
 import 'desktop_core_session.dart';
 import 'desktop_traffic_stats.dart';
@@ -53,6 +54,7 @@ class WindowsTunnelBackend
   Future<void>? _systemProxyEnabling;
 
   Process? _mihomoProcess;
+  final GeodataIpcHelper _geodataHelper = GeodataIpcHelper();
 
   int? get clashApiPort =>
       _mihomoProcess != null ? MihomoApiSession().port : null;
@@ -368,8 +370,23 @@ class WindowsTunnelBackend
       await ensureLocalPortsFree(request);
     }
 
+    var effectiveConfig = config;
+    if (_viaService && isTun) {
+      effectiveConfig = await _geodataHelper.startAndAttach(
+        xrayBin: await WindowsCorePaths.xrayExecutable(),
+        mihomoConfig: config,
+        tempDir: _sessionDir!.path,
+      );
+      if (_geodataHelper.pid != null) {
+        await WindowsDesktopService.registerSessionCoreProcesses(
+          xrayPid: _geodataHelper.pid!,
+          singboxPid: 0,
+        );
+      }
+    }
+
     final mihomoLog = await prepareMihomoDesktopSessionAsync(
-      config,
+      effectiveConfig,
       assertSafeForElevated: _viaService && isTun,
     );
     xrayLogThreshold = mihomoLog.threshold;
@@ -588,8 +605,11 @@ class WindowsTunnelBackend
         request.mode != _activeMode) {
       return false;
     }
+    final effectiveConfig = _viaService && _activeMode == ConnectionMode.tun
+        ? _geodataHelper.attachToReloadConfig(config)
+        : config;
     final mihomoLog = await prepareMihomoDesktopSessionAsync(
-      config,
+      effectiveConfig,
       assertSafeForElevated: _viaService && _activeMode == ConnectionMode.tun,
     );
     if (!await putMihomoConfig(
@@ -638,6 +658,7 @@ class WindowsTunnelBackend
     // mihomo слушает сигналы, а не stdin, и на Windows его остановит только жёсткий TerminateProcess;
     // уборку адаптера доделывает драйвер, её ждёт _awaitTunAdapterGone
     await stopCoreProcess(_mihomoProcess);
+    await _geodataHelper.stop();
     _xrayProcess = null;
     _mihomoProcess = null;
     _xrayMetricsPort = null;

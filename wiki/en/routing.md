@@ -78,10 +78,9 @@ Separate entries with commas, spaces or new lines.
 | `1.2.3.4`, `2001:db8::1` | a single IPv4 or IPv6 address (brackets `[…]` work too) |
 | `10.0.0.0/8` | a subnet |
 | `geoip:de` | a country's addresses |
+| `geoip:aws`, `geoip:discord`, `geoip:steam` | addresses of a cloud provider, messenger or gaming platform |
 
-`geosite` holds lists of services, not countries. For a country, use `geoip`.
-
-Android ships with a trimmed IP database. It includes `private`, `ru`, `telegram`, `refilter`, the Iranian lists, and `cn`, which Mihomo uses to verify the file. To use other countries such as `geoip:de`, download the full database from “About” → “Download the full database”. Without it, such an entry is dropped before connecting, and the route screen shows the warning “Missing from the geo databases, will be ignored”.
+`geosite` holds lists of services, not countries. For a country, use `geoip`. The full country and service databases are built into the app on every platform; if you enter an unknown code, it is dropped before connecting, and the route screen shows the warning “Missing from the geo databases, will be ignored”.
 
 ### Lists by link
 
@@ -96,10 +95,20 @@ From AdBlock lists, only whole-domain rules like `||example.com^` are used. Rule
 | Russian sites | `geosite:category-ru` |
 | Iranian sites | `geosite:ir`, `geoip:ir` and Iranian CDNs |
 | Ads & trackers | `geosite:category-ads-all` |
+| Torrents | `geosite:category-public-tracker` |
+| Banks & government services | `geosite:category-bank-ru`, `geosite:category-gov-ru`, `gosuslugi.ru`, `mos.ru`, `nalog.ru`, `nspk.ru` |
+| AI services | `geosite:category-ai-!cn` |
+| Messengers | `geosite:telegram`, `geosite:discord`, `geosite:whatsapp`, `geosite:signal`, `geoip:telegram`, `geoip:discord`, `geoip:whatsapp` |
+| Video & music | `geosite:youtube`, `geosite:twitch`, `geosite:netflix`, `geosite:spotify`, `geosite:soundcloud` |
+| Games | `geosite:category-games`, `geoip:steam`, `geoip:epic`, `geoip:riot`, `geoip:roblox`, `geoip:blizzard`, `geoip:ea`, `geoip:ubisoft`, `geoip:playstation`, `geoip:xbox` |
 | Blocked in Russia (Re-filter) | `geosite:refilter`, `geoip:refilter` |
 | Russian mobile whitelists | `geosite:ru-whitelist` |
 
 “Russian sites” doesn't include `geoip:ru`. Cache servers of foreign services hosted at Russian ISPs also look Russian by address. With `geoip:ru`, such a service would go direct to its cache and stop opening wherever it's blocked. If a site you need isn't on the list, add it as a separate route.
+
+## Bypass stalled sites
+
+Some ISPs don't refuse a connection right away, instead freezing the transfer after the first tens of kilobytes. When “Bypass stalled sites” is on and a direct connection stalls mid-transfer or is reset, the app sends subsequent connections to that site through the VPN for the rest of the session. Domestic services and local network addresses stay direct. Enabled by default.
 
 ## Which rule matched
 
@@ -118,7 +127,7 @@ Open “Advanced” → “Connections and logs” → “Connections” to see 
 | `user-…` | your routes on top of a provider's ready-made config |
 | `block-quic` | QUIC on a Vision server, see below |
 | `exit-ip-probe` | the country lookup for the flag |
-| `dns-out`, `tun-dns` | DNS |
+| `dns-out`, `tun-dns`, `dns-bootstrap`, `dns-lifted` | DNS |
 | `outside-vpn` | an app outside the VPN tried to get through the tunnel, see [Core patches](/en/cores#apps-outside-the-vpn) |
 | `tun-…` | split tunneling on desktop |
 | no rule | Everything else |

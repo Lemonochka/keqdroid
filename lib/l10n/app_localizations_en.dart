@@ -206,7 +206,7 @@ class AppLocalizationsEn extends AppLocalizations {
   String get routingCheatSheetTitle => 'How to write rules';
 
   @override
-  String get routingCheatSheetBody => 'A route reads “who → what → where”. In Custom sites each line is a domain, an IP, a geo tag or a link to a list, and where they go is the route’s own choice: direct, via VPN or blocked.\n\n## Domains\nvk.com — the domain itself and all its subdomains\nru — anything ending in .ru (a bare word, no dot)\n.example.com and *.example.com — the same as example.com\nfull:example.com — exactly this host, no subdomains\nregexp:… — a regex, if you really need to get fancy\n\n## IP addresses\n1.2.3.4 or 2001:db8::1 — a single address\n10.0.0.0/8 — a whole range (CIDR)\n\n## GeoIP: by country\ngeoip:ru — every Russian IP. Plus ready-made lists: geoip:private (local network), geoip:telegram, geoip:refilter.\nAndroid ships with a trimmed database (ru, ir, cn, private, telegram, refilter). To use other countries such as geoip:de or geoip:us, download the full database in “About” → “Download the full database”. On a computer the full database is already built in.\n\n## GeoSite: ready-made lists\ngeosite:google, geosite:netflix, geosite:telegram, geosite:category-ads-all…\nThese aren\'t countries but service categories someone already put together for you.\nHardly any countries here (just geolocation-cn and geolocation-!cn), so by-country is geoip\'s job.\n\n## Order\nTop to bottom, as on the screen: blocking, specific apps, all apps. Among all apps, a new Direct route lands above Via VPN. You can change the order: press and hold a route, then drag it up or down. Your server always goes direct before anything else, or you would get a loop. Whatever matches no route follows the Everything else row.';
+  String get routingCheatSheetBody => 'A route reads “who → what → where”. In Custom sites each line is a domain, an IP, a geo tag or a link to a list, and where they go is the route’s own choice: direct, via VPN or blocked.\n\n## Domains\nvk.com — the domain itself and all its subdomains\nru — anything ending in .ru (a bare word, no dot)\n.example.com and *.example.com — the same as example.com\nfull:example.com — exactly this host, no subdomains\nregexp:… — a regex, if you really need to get fancy\n\n## IP addresses\n1.2.3.4 or 2001:db8::1 — a single address\n10.0.0.0/8 — a whole range (CIDR)\n\n## GeoIP: by country\ngeoip:ru — every Russian IP. Plus ready-made lists: geoip:private (local network), geoip:telegram, geoip:discord, geoip:steam, geoip:aws, geoip:refilter.\n\n## GeoSite: ready-made lists\ngeosite:google, geosite:netflix, geosite:telegram, geosite:category-ads-all…\nThese aren\'t countries but service categories someone already put together for you.\nHardly any countries here (just geolocation-cn and geolocation-!cn), so by-country is geoip\'s job.\n\n## Order\nTop to bottom, as on the screen: blocking, specific apps, all apps. Among all apps, a new Direct route lands above Via VPN. You can change the order: press and hold a route, then drag it up or down. Your server always goes direct before anything else, or you would get a loop. Whatever matches no route follows the Everything else row.';
 
   @override
   String settingsRoutingItemCount(int count) {
@@ -1436,6 +1436,18 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get settingsSelectLocation => 'Select location to save backup';
+
+  @override
+  String get routerExport => 'For router';
+
+  @override
+  String get routerExportHint => 'Save selected subscriptions, servers and routes to a .keqwrt file. Open LuCI over HTTPS to import it. Choose a password of at least 12 characters.';
+
+  @override
+  String get routerRepeatPassword => 'Repeat password';
+
+  @override
+  String get routerMismatch => 'Passwords do not match';
 
   @override
   String get settingsExportFile => 'Export file';
@@ -3419,4 +3431,28 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get subscriptionLockOrder => 'Lock order';
+
+  @override
+  String get routingBypassStalledTitle => 'Bypass stalled sites';
+
+  @override
+  String get routingBypassStalledSubtitle => 'Send a direct site through the VPN if the ISP stalls the connection';
+
+  @override
+  String get settingsRoutingPresetTorrentTitle => 'Torrents';
+
+  @override
+  String get settingsRoutingPresetBanksGovTitle => 'Banks & government services';
+
+  @override
+  String get settingsRoutingPresetAiTitle => 'AI services';
+
+  @override
+  String get settingsRoutingPresetMessengersTitle => 'Messengers';
+
+  @override
+  String get settingsRoutingPresetStreamingTitle => 'Video & music';
+
+  @override
+  String get settingsRoutingPresetGamesTitle => 'Games';
 }

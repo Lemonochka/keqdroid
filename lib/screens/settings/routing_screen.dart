@@ -33,6 +33,12 @@ String _presetName(AppLocalizations l10n, String id) => switch (id) {
   'ru' => l10n.settingsRoutingPresetRuTitle,
   'ir' => l10n.settingsRoutingPresetIrTitle,
   'ads' => l10n.settingsRoutingPresetAdsTitle,
+  'torrent' => l10n.settingsRoutingPresetTorrentTitle,
+  'banks_gov' => l10n.settingsRoutingPresetBanksGovTitle,
+  'ai' => l10n.settingsRoutingPresetAiTitle,
+  'messengers' => l10n.settingsRoutingPresetMessengersTitle,
+  'streaming' => l10n.settingsRoutingPresetStreamingTitle,
+  'games' => l10n.settingsRoutingPresetGamesTitle,
   'refilter' => l10n.settingsRoutingPresetRefilterTitle,
   'whitelist' => l10n.settingsRoutingPresetWhitelistTitle,
   _ => id,
@@ -41,6 +47,12 @@ String _presetName(AppLocalizations l10n, String id) => switch (id) {
 IconData _presetIcon(String id) => switch (id) {
   'ru' || 'ir' => Icons.flag_rounded,
   'ads' => Icons.block_rounded,
+  'torrent' => Icons.downloading_rounded,
+  'banks_gov' => Icons.account_balance_rounded,
+  'ai' => Icons.auto_awesome_rounded,
+  'messengers' => Icons.forum_rounded,
+  'streaming' => Icons.play_circle_outline_rounded,
+  'games' => Icons.sports_esports_rounded,
   'refilter' => Icons.shield_rounded,
   'whitelist' => Icons.signal_cellular_alt_rounded,
   _ => Icons.playlist_add_check_rounded,
@@ -394,6 +406,11 @@ class _RoutingScreenState extends ConsumerState<_RoutingScreen> {
         (a) => a.value?.ignoreProviderDns ?? false,
       ),
     );
+    final bypassStalledDirect = ref.watch(
+      settingsNotifierProvider.select(
+        (a) => a.value?.bypassStalledDirect ?? true,
+      ),
+    );
     final templates = [
       for (final s in subs) ?ref.watch(subscriptionTemplateProvider(s.id)),
     ];
@@ -610,9 +627,9 @@ class _RoutingScreenState extends ConsumerState<_RoutingScreen> {
         if (tunnelActive || hint)
           const SizedBox(height: ExpressiveSpacing.large),
         if (loaded) ...[
-          if (showProviderRules || showProviderDns) ...[
-            ExpressiveGroup(
-              children: [
+          ExpressiveGroup(
+            children: [
+              if (showProviderRules || showProviderDns)
                 _ProviderOverridesTile(
                   rules: showProviderRules ? ignoreProviderRules : null,
                   dns: showProviderDns ? ignoreProviderDns : null,
@@ -620,10 +637,17 @@ class _RoutingScreenState extends ConsumerState<_RoutingScreen> {
                       unawaited(_saveProviderOverrides(ref, rules: v)),
                   onDns: (v) => unawaited(_saveProviderOverrides(ref, dns: v)),
                 ),
-              ],
-            ),
-            const SizedBox(height: ExpressiveSpacing.large),
-          ],
+              ExpressiveSwitchTile(
+                icon: Icons.bolt_rounded,
+                title: l10n.routingBypassStalledTitle,
+                subtitle: l10n.routingBypassStalledSubtitle,
+                value: bypassStalledDirect,
+                onChanged: (v) =>
+                    unawaited(_saveBypassStalledDirect(ref, v)),
+              ),
+            ],
+          ),
+          const SizedBox(height: ExpressiveSpacing.large),
           KeyedSubtree(
             key: _mainKey,
             child: _ProfileCard(
@@ -674,6 +698,13 @@ class _RoutingScreenState extends ConsumerState<_RoutingScreen> {
     await notifier.save(
       settings.copyWith(ignoreProviderRules: rules, ignoreProviderDns: dns),
     );
+  }
+
+  static Future<void> _saveBypassStalledDirect(WidgetRef ref, bool on) async {
+    final notifier = ref.read(settingsNotifierProvider.notifier);
+    final settings =
+        ref.read(settingsNotifierProvider).value ?? const AppSettings();
+    await notifier.save(settings.copyWith(bypassStalledDirect: on));
   }
 
   static Future<void> _reconnect(WidgetRef ref) async {

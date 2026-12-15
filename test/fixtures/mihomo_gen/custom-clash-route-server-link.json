@@ -100,6 +100,12 @@
     "enable": true,
     "ipv6": false,
     "enhanced-mode": "normal",
+    "nameserver-policy": {
+      "+.direct.example": [
+        "https://1.1.1.1/dns-query#DIRECT",
+        "https://8.8.8.8/dns-query#DIRECT"
+      ]
+    },
     "default-nameserver": [
       "https://1.1.1.1/dns-query",
       "https://8.8.8.8/dns-query"
@@ -114,10 +120,9 @@
     ],
     "direct-nameserver": [
       "https://1.1.1.1/dns-query",
-      "https://8.8.8.8/dns-query",
-      "1.1.1.1",
-      "8.8.8.8"
+      "https://8.8.8.8/dns-query"
     ],
+    "direct-nameserver-follow-policy": true,
     "respect-rules": true
   },
   "rule-providers": {},

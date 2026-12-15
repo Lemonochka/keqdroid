@@ -1,6 +1,8 @@
 import 'dart:convert';
 import 'dart:io';
 
+typedef XrayDnsRoute = ({bool direct, List<String> domains});
+
 class XrayCoreSettings {
   final String logLevel;
   final String routingDomainStrategy;
@@ -598,6 +600,10 @@ class XrayCoreSettings {
     List<String> liftedDomains = const [],
     List<String> bootstrapDomains = const [],
     bool proxiedDoh = false,
+    bool suppressDirect = false,
+    List<XrayDnsRoute>? orderedRoutes,
+    String directTag = bootstrapDnsTag,
+    String liftedTag = liftedDnsTag,
   }) {
     final servers = <Map<String, dynamic>>[];
 
@@ -607,95 +613,100 @@ class XrayCoreSettings {
         ? xrayDnsServers(dnsServers).servers
         : const <Map<String, dynamic>>[];
 
-    if (bootstrapDomains.isNotEmpty) {
-      for (final server in _bootstrapResolvers(custom)) {
+    // sortClients собирает все совпавшие NS, поэтому закрываем каждую группу finalQuery на последнем сервере
+    void group(List<String> domains, List<Map<String, dynamic>> resolvers) {
+      if (domains.isEmpty) return;
+      for (var i = 0; i < resolvers.length; i++) {
         servers.add({
-          ...server,
-          'domains': bootstrapDomains,
-          'skipFallback': true,
-        });
-      }
-      servers.add({
-        'address': 'localhost',
-        'domains': bootstrapDomains,
-        'skipFallback': true,
-        'finalQuery': true,
-      });
-    }
-
-    // раньше общего списка: xray опрашивает сверху вниз, и запись выше перехватила бы домен
-    for (final policy in parseDnsPolicy(dnsPolicy).entries.entries) {
-      final domains = [xrayDomainRule(policy.key)];
-      for (final address in policy.value) {
-        final entry = xrayDnsEntry(address);
-        if (entry == null) continue;
-        servers.add({
-          'address': entry.address,
-          if (entry.port != null) 'port': entry.port,
+          ...resolvers[i],
           'domains': domains,
           'skipFallback': true,
+          if (i == resolvers.length - 1) 'finalQuery': true,
         });
+      }
+    }
+
+    if (bootstrapDomains.isNotEmpty) {
+      group(bootstrapDomains, [
+        ..._bootstrapResolvers(custom, directTag),
+        {'address': 'localhost'},
+      ]);
+    }
+
+    for (final policy in parseDnsPolicy(dnsPolicy).entries.entries) {
+      group(
+        [xrayDomainRule(policy.key)],
+        [
+          for (final address in policy.value)
+            if (xrayDnsEntry(address) case final entry?)
+              {
+                'address': entry.address,
+                if (entry.port != null) 'port': entry.port,
+                if (address.toLowerCase().startsWith('udp+local://'))
+                  'tag': directTag,
+              },
+        ],
+      );
+    }
+
+    final routes =
+        orderedRoutes ??
+        [
+          if (liftedDomains.isNotEmpty) (direct: false, domains: liftedDomains),
+          if (directDomains.isNotEmpty) (direct: true, domains: directDomains),
+        ];
+    final canSplit = dnsSplitDirectDomains && custom.length != 1;
+    final split =
+        canSplit && routes.any((r) => r.direct && r.domains.isNotEmpty);
+    const defaults = ['1.1.1.1', '8.8.8.8'];
+    const private = ['geosite:private'];
+    if (canSplit && !suppressDirect) {
+      for (final route in routes) {
+        if (!route.direct) {
+          // +local, localhost и FakeDNS идут мимо dispatcher, без сетевых резервов оставляем общий DNS
+          final routed = <Map<String, dynamic>>[
+            if (custom.isNotEmpty)
+              for (final server in custom.skip(split ? 1 : 0).where(_routedDns))
+                {...server, 'tag': liftedTag}
+            else
+              for (final ip in defaults)
+                {'address': 'https://$ip/dns-query', 'tag': liftedTag},
+          ];
+          if (routed.isEmpty) break;
+          group(route.domains, routed);
+          continue;
+        }
+        if (custom.isNotEmpty) {
+          // у голого UDP нет +local, поэтому привязываем его к прямому выходу тегом
+          final first = custom.first;
+          final local = _forceLocalScheme(first['address'] as String);
+          group(route.domains, [
+            {
+              ...first,
+              'address': ?local,
+              if (local != null && !local.contains('://')) 'tag': directTag,
+            },
+          ]);
+          continue;
+        }
+        // в геосписках бывают внутренние домены, без своих DNS оставляем системный резолвер
+        group(route.domains, [
+          {'address': 'localhost'},
+        ]);
       }
     }
 
     if (custom.isNotEmpty) {
-      // length > 1: с одним сервером сплит оставил бы всё, кроме Direct, без резолвера
-      if (dnsSplitDirectDomains &&
-          directDomains.isNotEmpty &&
-          custom.length > 1) {
-        if (liftedDomains.isNotEmpty) {
-          for (final server in custom.skip(1)) {
-            servers.add({
-              ...server,
-              'domains': liftedDomains,
-              'skipFallback': true,
-            });
-          }
-        }
-        servers.add({
-          ...custom.first,
-          'domains': directDomains,
-          'skipFallback': true,
-        });
-        servers.addAll(custom.skip(1));
-      } else {
-        servers.addAll(custom);
-      }
-      // второй клиент тем же адресом: DoH по POST на оборванном соединении ядро не повторяет,
-      // и единственный резолвер падает на EOF. дубль только здесь, после развилки про сплит
+      // при отводе первого DNS под прямые домены в общий пул идут только остальные
+      servers.addAll(split ? custom.skip(1) : custom);
       if (custom.length == 1) servers.add(custom.single);
     } else {
-      if (dnsSplitDirectDomains && directDomains.isNotEmpty) {
-        if (liftedDomains.isNotEmpty) {
-          for (final ip in const ['1.1.1.1', '8.8.8.8']) {
-            servers.add({
-              'address': '$dohScheme://$ip/dns-query',
-              'domains': liftedDomains,
-              'skipFallback': true,
-            });
-          }
-        }
-        servers.add({
-          // системный резолвер: корпоративных и LAN-зон из Direct публичный DoH не знает
-          'address': 'localhost',
-          'domains': directDomains,
-          'skipFallback': true,
-        });
+      for (final ip in defaults) {
+        servers.add({'address': '$dohScheme://$ip/dns-query'});
       }
-      servers.add({'address': '$dohScheme://1.1.1.1/dns-query'});
-      servers.add({'address': '$dohScheme://8.8.8.8/dns-query'});
-      // без skipFallback ядро в serialQuery доходит до localhost на каждом NXDOMAIN и NODATA
-      // и на Windows шлёт запрос мимо TUN через собственное разрешение в WFP
-      servers.add({
-        'address': 'localhost',
-        'domains': const ['geosite:private'],
-        'skipFallback': true,
-        'finalQuery': true,
-      });
-    }
-
-    if (servers.isEmpty) {
-      servers.add({'address': 'https+local://1.1.1.1/dns-query'});
+      group(private, [
+        {'address': 'localhost'},
+      ]);
     }
 
     final hosts = buildHostsMap();
@@ -710,9 +721,18 @@ class XrayCoreSettings {
   }
 
   static const bootstrapDnsTag = 'keq-dns-bootstrap';
+  static const liftedDnsTag = 'keq-dns-lifted';
+
+  static bool _routedDns(Map<String, dynamic> server) {
+    final address = (server['address'] as String).toLowerCase();
+    return address != 'localhost' &&
+        address != 'fakedns' &&
+        !address.contains('+local://');
+  }
 
   static List<Map<String, dynamic>> _bootstrapResolvers(
     List<Map<String, dynamic>> custom,
+    String directTag,
   ) {
     if (custom.isEmpty) {
       return [
@@ -730,7 +750,7 @@ class XrayCoreSettings {
       out.add({
         ...server,
         'address': local,
-        if (needsDirectRoute) 'tag': bootstrapDnsTag,
+        if (needsDirectRoute) 'tag': directTag,
       });
       if (out.length == 2) break;
     }

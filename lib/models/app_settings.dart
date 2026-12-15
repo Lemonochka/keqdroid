@@ -15,6 +15,7 @@ class AppSettings {
   final String finalOutbound;
   final bool ignoreProviderRules;
   final bool ignoreProviderDns;
+  final bool bypassStalledDirect;
   final bool autoConnectLastServer;
   final String pingType;
   final String pingTestTarget;
@@ -114,6 +115,7 @@ class AppSettings {
     this.finalOutbound = finalOutboundProxy,
     this.ignoreProviderRules = false,
     this.ignoreProviderDns = false,
+    this.bypassStalledDirect = true,
     this.autoConnectLastServer = false,
     this.pingType = 'url',
     this.pingTestTarget = PingTestConfig.targetGstatic,
@@ -188,6 +190,7 @@ class AppSettings {
     'finalOutbound': finalOutbound,
     'ignoreProviderRules': ignoreProviderRules,
     'ignoreProviderDns': ignoreProviderDns,
+    'bypassStalledDirect': bypassStalledDirect,
     'autoConnectLastServer': autoConnectLastServer,
     'pingType': pingType,
     'pingTestTarget': pingTestTarget,
@@ -277,6 +280,7 @@ class AppSettings {
       finalOutbound: normalizeFinalOutbound(json['finalOutbound'] as String?),
       ignoreProviderRules: json['ignoreProviderRules'] as bool? ?? false,
       ignoreProviderDns: json['ignoreProviderDns'] as bool? ?? false,
+      bypassStalledDirect: json['bypassStalledDirect'] as bool? ?? true,
       autoConnectLastServer: json['autoConnectLastServer'] as bool? ?? false,
       pingType: _normalizePingType(json['pingType'] as String?),
       pingTestTarget: PingTestConfig.normalizeTarget(
@@ -462,6 +466,7 @@ class AppSettings {
     String? finalOutbound,
     bool? ignoreProviderRules,
     bool? ignoreProviderDns,
+    bool? bypassStalledDirect,
     bool? autoConnectLastServer,
     String? pingType,
     String? pingTestTarget,
@@ -528,6 +533,7 @@ class AppSettings {
     finalOutbound: finalOutbound ?? this.finalOutbound,
     ignoreProviderRules: ignoreProviderRules ?? this.ignoreProviderRules,
     ignoreProviderDns: ignoreProviderDns ?? this.ignoreProviderDns,
+    bypassStalledDirect: bypassStalledDirect ?? this.bypassStalledDirect,
     autoConnectLastServer: autoConnectLastServer ?? this.autoConnectLastServer,
     pingType: pingType ?? this.pingType,
     pingTestTarget: pingTestTarget ?? this.pingTestTarget,
@@ -630,6 +636,7 @@ class AppSettings {
           finalOutbound == other.finalOutbound &&
           ignoreProviderRules == other.ignoreProviderRules &&
           ignoreProviderDns == other.ignoreProviderDns &&
+          bypassStalledDirect == other.bypassStalledDirect &&
           autoConnectLastServer == other.autoConnectLastServer &&
           pingType == other.pingType &&
           pingTestTarget == other.pingTestTarget &&
@@ -707,6 +714,7 @@ class AppSettings {
     finalOutbound,
     ignoreProviderRules,
     ignoreProviderDns,
+    bypassStalledDirect,
     autoConnectLastServer,
     pingType,
     pingTestTarget,

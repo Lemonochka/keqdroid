@@ -470,7 +470,7 @@ abstract class AppLocalizations {
   /// No description provided for @routingCheatSheetBody.
   ///
   /// In en, this message translates to:
-  /// **'A route reads “who → what → where”. In Custom sites each line is a domain, an IP, a geo tag or a link to a list, and where they go is the route’s own choice: direct, via VPN or blocked.\n\n## Domains\nvk.com — the domain itself and all its subdomains\nru — anything ending in .ru (a bare word, no dot)\n.example.com and *.example.com — the same as example.com\nfull:example.com — exactly this host, no subdomains\nregexp:… — a regex, if you really need to get fancy\n\n## IP addresses\n1.2.3.4 or 2001:db8::1 — a single address\n10.0.0.0/8 — a whole range (CIDR)\n\n## GeoIP: by country\ngeoip:ru — every Russian IP. Plus ready-made lists: geoip:private (local network), geoip:telegram, geoip:refilter.\nAndroid ships with a trimmed database (ru, ir, cn, private, telegram, refilter). To use other countries such as geoip:de or geoip:us, download the full database in “About” → “Download the full database”. On a computer the full database is already built in.\n\n## GeoSite: ready-made lists\ngeosite:google, geosite:netflix, geosite:telegram, geosite:category-ads-all…\nThese aren\'t countries but service categories someone already put together for you.\nHardly any countries here (just geolocation-cn and geolocation-!cn), so by-country is geoip\'s job.\n\n## Order\nTop to bottom, as on the screen: blocking, specific apps, all apps. Among all apps, a new Direct route lands above Via VPN. You can change the order: press and hold a route, then drag it up or down. Your server always goes direct before anything else, or you would get a loop. Whatever matches no route follows the Everything else row.'**
+  /// **'A route reads “who → what → where”. In Custom sites each line is a domain, an IP, a geo tag or a link to a list, and where they go is the route’s own choice: direct, via VPN or blocked.\n\n## Domains\nvk.com — the domain itself and all its subdomains\nru — anything ending in .ru (a bare word, no dot)\n.example.com and *.example.com — the same as example.com\nfull:example.com — exactly this host, no subdomains\nregexp:… — a regex, if you really need to get fancy\n\n## IP addresses\n1.2.3.4 or 2001:db8::1 — a single address\n10.0.0.0/8 — a whole range (CIDR)\n\n## GeoIP: by country\ngeoip:ru — every Russian IP. Plus ready-made lists: geoip:private (local network), geoip:telegram, geoip:discord, geoip:steam, geoip:aws, geoip:refilter.\n\n## GeoSite: ready-made lists\ngeosite:google, geosite:netflix, geosite:telegram, geosite:category-ads-all…\nThese aren\'t countries but service categories someone already put together for you.\nHardly any countries here (just geolocation-cn and geolocation-!cn), so by-country is geoip\'s job.\n\n## Order\nTop to bottom, as on the screen: blocking, specific apps, all apps. Among all apps, a new Direct route lands above Via VPN. You can change the order: press and hold a route, then drag it up or down. Your server always goes direct before anything else, or you would get a loop. Whatever matches no route follows the Everything else row.'**
   String get routingCheatSheetBody;
 
   /// No description provided for @settingsRoutingItemCount.
@@ -2644,6 +2644,30 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Select location to save backup'**
   String get settingsSelectLocation;
+
+  /// No description provided for @routerExport.
+  ///
+  /// In en, this message translates to:
+  /// **'For router'**
+  String get routerExport;
+
+  /// No description provided for @routerExportHint.
+  ///
+  /// In en, this message translates to:
+  /// **'Save selected subscriptions, servers and routes to a .keqwrt file. Open LuCI over HTTPS to import it. Choose a password of at least 12 characters.'**
+  String get routerExportHint;
+
+  /// No description provided for @routerRepeatPassword.
+  ///
+  /// In en, this message translates to:
+  /// **'Repeat password'**
+  String get routerRepeatPassword;
+
+  /// No description provided for @routerMismatch.
+  ///
+  /// In en, this message translates to:
+  /// **'Passwords do not match'**
+  String get routerMismatch;
 
   /// No description provided for @settingsExportFile.
   ///
@@ -6376,6 +6400,54 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Lock order'**
   String get subscriptionLockOrder;
+
+  /// No description provided for @routingBypassStalledTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Bypass stalled sites'**
+  String get routingBypassStalledTitle;
+
+  /// No description provided for @routingBypassStalledSubtitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Send a direct site through the VPN if the ISP stalls the connection'**
+  String get routingBypassStalledSubtitle;
+
+  /// No description provided for @settingsRoutingPresetTorrentTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Torrents'**
+  String get settingsRoutingPresetTorrentTitle;
+
+  /// No description provided for @settingsRoutingPresetBanksGovTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Banks & government services'**
+  String get settingsRoutingPresetBanksGovTitle;
+
+  /// No description provided for @settingsRoutingPresetAiTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'AI services'**
+  String get settingsRoutingPresetAiTitle;
+
+  /// No description provided for @settingsRoutingPresetMessengersTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Messengers'**
+  String get settingsRoutingPresetMessengersTitle;
+
+  /// No description provided for @settingsRoutingPresetStreamingTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Video & music'**
+  String get settingsRoutingPresetStreamingTitle;
+
+  /// No description provided for @settingsRoutingPresetGamesTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Games'**
+  String get settingsRoutingPresetGamesTitle;
 }
 
 class _AppLocalizationsDelegate extends LocalizationsDelegate<AppLocalizations> {

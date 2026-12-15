@@ -1368,6 +1368,7 @@ class VpnStateNotifier extends AsyncNotifier<VpnState> {
             )
           : null,
       resolveTargets: resolveTargets,
+      releaseKey: BackupKeys.release,
     ), debugName: 'generateSessionConfig', userInteractive: !idleSnapshot);
     if (expectedIntent != null && _intent != expectedIntent) return null;
     final listedSettings = generated.listedSettings;
@@ -1631,6 +1632,7 @@ typedef _SessionGenInput = ({
   bool nativeTunIpv6,
   DesktopTunOptions? desktopTun,
   bool resolveTargets,
+  List<int>? releaseKey,
 });
 
 ({AppSettings listedSettings, String? mihomoConfig, String xrayConfig})
@@ -1660,6 +1662,7 @@ _generateSessionConfigsSync(_SessionGenInput input) {
       appRoutes: input.appRoutes,
       ownerGuard: input.ownerGuard,
       geoIndex: input.clashGeoIndex,
+      releaseKey: input.releaseKey,
     );
     return (
       listedSettings: input.settings,
@@ -1681,6 +1684,7 @@ _generateSessionConfigsSync(_SessionGenInput input) {
     appRoutes: input.appRoutes,
     ownerGuard: input.ownerGuard,
     resolveTargets: input.resolveTargets,
+    releaseKey: input.releaseKey,
   );
   return (
     listedSettings: listedSettings,

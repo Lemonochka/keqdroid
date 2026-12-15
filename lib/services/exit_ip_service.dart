@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:flutter/foundation.dart' show visibleForTesting;
 
@@ -33,14 +34,22 @@ abstract final class ExitIpService {
     final url = traceUrl ?? Uri.parse(kExitIpProbeUrl);
     final client = HttpClient()..connectionTimeout = timeout;
     configureHttpClientForLocalVpnProxy(client, () => proxyPort);
-    try {
-      final request = await client.getUrl(url).timeout(timeout);
-      final response = await request.close().timeout(timeout);
-      if (response.statusCode != HttpStatus.ok) {
-        await response.drain<void>().timeout(timeout);
-        return null;
+    Future<ExitIp?> probe() async {
+      final request = await client.getUrl(url);
+      final response = await request.close();
+      if (response.statusCode != HttpStatus.ok) return null;
+      const maxTraceBytes = 64 * 1024;
+      final body = BytesBuilder(copy: false);
+      await for (final chunk in response) {
+        if (chunk.length > maxTraceBytes - body.length) return null;
+        body.add(chunk);
       }
-      return parseTrace(await utf8.decodeStream(response).timeout(timeout));
+      return parseTrace(utf8.decode(body.takeBytes()));
+    }
+
+    try {
+      // общий дедлайн на соединение, заголовки и всё тело ответа
+      return await probe().timeout(timeout);
     } catch (e) {
       AppLogger.instance.debug('Exit IP lookup failed', error: e);
       return null;

@@ -424,6 +424,8 @@ void main() {
           Subscription(id: 'sub-1', name: 'VPN', url: 'https://a.example'),
         ],
       );
+      await tester.ensureVisible(find.text('От провайдера'));
+      await tester.pumpAndSettle();
       await tester.tap(find.text('От провайдера'));
       await tester.pumpAndSettle();
       expect(find.text('b.example'), findsOneWidget);
@@ -677,6 +679,8 @@ void main() {
       await openNew(tester);
       await tester.tap(find.text('Что'));
       await tester.pumpAndSettle();
+      await tester.ensureVisible(find.text('Заблокировано в РФ (Re-filter)'));
+      await tester.pumpAndSettle();
       await tester.tap(find.text('Заблокировано в РФ (Re-filter)'));
       await tester.pumpAndSettle();
       expect(
@@ -710,6 +714,8 @@ void main() {
         );
         await openNew(tester);
         await tester.tap(find.text('Что'));
+        await tester.pumpAndSettle();
+        await tester.ensureVisible(find.text('Белые списки мобильной связи'));
         await tester.pumpAndSettle();
         await tester.tap(find.text('Белые списки мобильной связи'));
         await tester.pumpAndSettle();
@@ -1389,7 +1395,7 @@ void main() {
       expect(texts, contains('Основной'));
       expect(texts, contains('Все подписки и свои серверы'));
       expect(
-        find.byType(Switch),
+        inCard('main', find.byType(Switch)),
         findsNothing,
         reason: '«Основной» не выключается',
       );
@@ -1479,7 +1485,7 @@ void main() {
       await tester.pumpAndSettle();
       final main = find.byKey(const ValueKey('routing-profile-main'));
       final before = tester.getSize(main).height;
-      await tester.tap(find.byType(Switch));
+      await tester.tap(inCard('games', find.byType(Switch)));
       await tester.pumpAndSettle();
       expect(
         _texts(tester),
@@ -1492,7 +1498,7 @@ void main() {
       tester,
     ) async {
       await _pump(tester, profiles: const [games], subs: subs);
-      await tester.tap(find.byType(Switch));
+      await tester.tap(inCard('games', find.byType(Switch)));
       await tester.pumpAndSettle();
       expect((await _storage.getRoutingProfiles()).single.enabled, isFalse);
       expect(_texts(tester), contains('Выключен: работает «Основной»'));
@@ -1631,8 +1637,7 @@ void main() {
       );
       await tester.tap(find.text('Игры'));
       await tester.pumpAndSettle();
-      await tester.tap(find.text('steampowered.com'));
-      await tester.pumpAndSettle();
+      await tapInCard(tester, 'games', 'steampowered.com');
       await tester.tap(find.byTooltip('Удалить'));
       await tester.pumpAndSettle();
       await tester.tap(find.widgetWithText(FilledButton, 'Удалить'));
@@ -1675,6 +1680,8 @@ void main() {
       await tapInCard(tester, 'p', 'Новый маршрут');
       await tester.tap(find.text('Что'));
       await tester.pumpAndSettle();
+      await tester.ensureVisible(find.text('Заблокировано в РФ (Re-filter)'));
+      await tester.pumpAndSettle();
       await tester.tap(find.text('Заблокировано в РФ (Re-filter)'));
       await tester.pumpAndSettle();
 
@@ -1703,6 +1710,8 @@ void main() {
       await tester.pumpAndSettle();
       await tapInCard(tester, 'p', 'Новый маршрут');
       await tester.tap(find.text('Что'));
+      await tester.pumpAndSettle();
+      await tester.ensureVisible(find.text('Белые списки мобильной связи'));
       await tester.pumpAndSettle();
       await tester.tap(find.text('Белые списки мобильной связи'));
       await tester.pumpAndSettle();

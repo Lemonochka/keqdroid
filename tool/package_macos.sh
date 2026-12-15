@@ -56,8 +56,25 @@ fi
 SIGN_IDENTITY="${MACOS_SIGN_IDENTITY:--}"
 OUT_DIR="$REPO_ROOT/release/$VERSION"
 
+have_prebuilt_cores() {
+  for a in "${ARCHS[@]}"; do
+    for b in xray mihomo keqdroid-tun; do
+      [ -f "$REPO_ROOT/assets/bin/macos/$a/$b" ] || return 1
+    done
+  done
+  return 0
+}
+
+have_geodata_hook() {
+  [ -f "$REPO_ROOT/secrets/prepare_geodata.sh" ] && [ -f "$REPO_ROOT/secrets/backup_key.json" ]
+}
+
 if [ "$SKIP_CORES" -eq 0 ]; then
-  MACOS_SIGN_IDENTITY="$SIGN_IDENTITY" bash "$REPO_ROOT/tool/build_macos_cores.sh" "$TARGET"
+  if have_geodata_hook || ! have_prebuilt_cores; then
+    MACOS_SIGN_IDENTITY="$SIGN_IDENTITY" bash "$REPO_ROOT/tool/build_macos_cores.sh" "$TARGET"
+  else
+    echo "Using prebuilt macOS cores in $REPO_ROOT/assets/bin/macos ..."
+  fi
 fi
 
 if [ "$SKIP_FLUTTER" -eq 0 ]; then
@@ -273,12 +290,7 @@ for arch in "${ARCHS[@]}"; do
   fi
   codesign --force --sign "$SIGN_IDENTITY" "$BIN_DST/keqdroid-tun"
 
-  for geo in geoip.dat geosite.dat; do
-    if [ -f "$REPO_ROOT/assets/bin/macos/$geo" ]; then
-      cp -f "$REPO_ROOT/assets/bin/macos/$geo" "$BIN_DST/$geo"
-      chmod 0644 "$BIN_DST/$geo"
-    fi
-  done
+  rm -f "$BIN_DST/geoip.dat" "$BIN_DST/geosite.dat"
 
   # Sign outer app bundle without --deep so codesign seals Resources/bin without altering core bytes.
   # После переподписи file_picker снова проверяет entitlements внешнего бандла

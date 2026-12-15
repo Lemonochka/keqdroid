@@ -10,6 +10,17 @@
           "domain:direct.example"
         ],
         "skipFallback": true,
+        "finalQuery": true,
+        "timeoutMs": 2500,
+        "serveStale": true
+      },
+      {
+        "address": "localhost",
+        "domains": [
+          "geosite:private"
+        ],
+        "skipFallback": true,
+        "finalQuery": true,
         "timeoutMs": 2500,
         "serveStale": true
       },
@@ -98,16 +109,6 @@
       },
       {
         "address": "https://8.8.8.8/dns-query",
-        "timeoutMs": 2500,
-        "serveStale": true
-      },
-      {
-        "address": "localhost",
-        "domains": [
-          "geosite:private"
-        ],
-        "skipFallback": true,
-        "finalQuery": true,
         "timeoutMs": 2500,
         "serveStale": true
       }

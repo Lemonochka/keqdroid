@@ -12,10 +12,12 @@ import '../models/xray_core_settings.dart';
 import '../platform/vpn_native_bridge.dart';
 import '../services/macos_tun_service.dart';
 import '../services/xray_route_decisions.dart';
+import '../utils/core_geodata_token.dart';
 import '../utils/clean_core_environment.dart';
 import '../utils/desktop_tun.dart';
 import '../utils/macos_app_bundle.dart';
 import '../utils/mihomo_api_session.dart';
+import 'geodata_ipc_helper.dart';
 import 'connection_mode.dart';
 import 'desktop_core_session.dart';
 import 'desktop_traffic_stats.dart';
@@ -49,6 +51,7 @@ class MacosTunnelBackend
 
   Process? _xrayProcess;
   Process? _mihomoProcess;
+  final GeodataIpcHelper _geodataHelper = GeodataIpcHelper();
   Directory? _sessionDir;
   ConnectionMode? _activeMode;
   int? _xrayMetricsPort;
@@ -304,9 +307,20 @@ class MacosTunnelBackend
 
     await ensureLocalPortsFree(request);
 
+    var effectiveConfig = config;
+    if (_viaService && isTun) {
+      effectiveConfig = await _geodataHelper.startAndAttach(
+        xrayBin: await MacosCorePaths.xrayExecutable(),
+        mihomoConfig: config,
+        tempDir: _sessionDir!.path,
+      );
+    } else {
+      await MacosCorePaths.xrayExecutable();
+    }
+
     final rawMihomoConfig = isTun
-        ? injectMihomoPhysicalDns(config, await _detectPhysicalDns())
-        : config;
+        ? injectMihomoPhysicalDns(effectiveConfig, await _detectPhysicalDns())
+        : effectiveConfig;
 
     final mihomoLog = await prepareMihomoDesktopSessionAsync(
       rawMihomoConfig,
@@ -921,6 +935,13 @@ class MacosTunnelBackend
       return (needsGeoip: false, needsGeosite: false);
     }
     if (decoded is! Map) return (needsGeoip: false, needsGeosite: false);
+    if (backend == VpnBackend.xray && CoreGeodataToken.xrayMapHasGeodata(decoded)) {
+      return (needsGeoip: false, needsGeosite: false);
+    }
+    if (backend == VpnBackend.mihomo &&
+        CoreGeodataToken.mihomoMapHasGeodata(decoded)) {
+      return (needsGeoip: false, needsGeosite: false);
+    }
 
     var needsGeoip = false;
     var needsGeosite = false;
@@ -1377,9 +1398,12 @@ class MacosTunnelBackend
     } on VpnStartException {
       return false;
     }
-    final rawConfig = isTun
-        ? injectMihomoPhysicalDns(config, await _detectPhysicalDns())
+    final effectiveConfig = _viaService && isTun
+        ? _geodataHelper.attachToReloadConfig(config)
         : config;
+    final rawConfig = isTun
+        ? injectMihomoPhysicalDns(effectiveConfig, await _detectPhysicalDns())
+        : effectiveConfig;
     final mihomoLog = await prepareMihomoDesktopSessionAsync(
       rawConfig,
       assertSafeForElevated: _viaService && isTun,
@@ -1415,6 +1439,7 @@ class MacosTunnelBackend
 
     await stopCoreProcess(_xrayProcess, graceful: true);
     await stopCoreProcess(_mihomoProcess, graceful: false);
+    await _geodataHelper.stop();
     _xrayProcess = null;
     _mihomoProcess = null;
     _xrayMetricsPort = null;

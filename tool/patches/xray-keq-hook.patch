@@ -1,0 +1,3649 @@
+Open extension codec socket for built-in geodata providers in xray-core.
+
+Adds common/serial/ext with a pure standard-library Codec contract. When
+ext.Default is nil, every code path runs as stock xray-core. When a codec
+binds itself at init time, xray delegates CLI subcommands before flag
+compatibility rewriting, passes raw JSON config bytes before Config.Build so
+fileless geodata tokens open ahead of rule validation, serves geosite and
+geoip matchers in memory while preserving rule indices and negated union
+semantics, forwards DNS CNAME/IP observations, supports instant TCP RST|ACK
+and TLS fatal access_denied blocking with stream chunk inspection in the
+dispatcher, and reports direct TCP dial failures and passive direct TCP observation in
+freedom.
+
+Built by tool/build_xray_cores.ps1. Checked against xray-core v26.11.9.
+diff --git a/app/dispatcher/default.go b/app/dispatcher/default.go
+index ecfe41d..d20634b 100644
+--- a/app/dispatcher/default.go
++++ b/app/dispatcher/default.go
+@@ -2,8 +2,11 @@ package dispatcher
+ 
+ import (
+ 	"context"
++	"io"
++	"net/netip"
+ 	"strings"
+ 	"sync"
++	"sync/atomic"
+ 	"time"
+ 
+ 	"github.com/xtls/xray-core/common"
+@@ -12,6 +15,7 @@ import (
+ 	"github.com/xtls/xray-core/common/log"
+ 	"github.com/xtls/xray-core/common/net"
+ 	"github.com/xtls/xray-core/common/protocol"
++	"github.com/xtls/xray-core/common/serial/ext"
+ 	"github.com/xtls/xray-core/common/session"
+ 	"github.com/xtls/xray-core/core"
+ 	"github.com/xtls/xray-core/features/dns"
+@@ -21,6 +25,7 @@ import (
+ 	routing_session "github.com/xtls/xray-core/features/routing/session"
+ 	"github.com/xtls/xray-core/features/stats"
+ 	"github.com/xtls/xray-core/transport"
++	"github.com/xtls/xray-core/transport/internet/stat"
+ 	"github.com/xtls/xray-core/transport/pipe"
+ )
+ 
+@@ -91,6 +96,216 @@ func (r *cachedReader) Interrupt() {
+ 	}
+ }
+ 
++func (r *cachedReader) CachedLen() int {
++	if r == nil {
++		return 0
++	}
++	r.Lock()
++	defer r.Unlock()
++	return int(r.cache.Len())
++}
++
++func (r *cachedReader) PeekBytes(maxBytes int) []byte {
++	if r == nil || maxBytes <= 0 {
++		return nil
++	}
++	r.Lock()
++	defer r.Unlock()
++	n := int(r.cache.Len())
++	if n == 0 {
++		return nil
++	}
++	if n > maxBytes {
++		n = maxBytes
++	}
++	out := make([]byte, n)
++	r.cache.Copy(out)
++	return out
++}
++
++type streamGuard struct {
++	stream    ext.Cursor
++	ctx       context.Context
++	origLink  transport.Link
++	closeOnce sync.Once
++	blocked   atomic.Bool
++}
++
++func (g *streamGuard) closeStream() {
++	g.closeOnce.Do(func() {
++		g.stream.Done()
++	})
++}
++
++func (g *streamGuard) triggerBlock() {
++	if g.blocked.CompareAndSwap(false, true) {
++		g.closeStream()
++		resetAndCloseInbound(g.ctx, &g.origLink)
++	}
++}
++
++type inspectReader struct {
++	reader   buf.TimeoutReader
++	guard    *streamGuard
++	skipLeft int
++}
++
++func (r *inspectReader) filter(mb buf.MultiBuffer, err error) (buf.MultiBuffer, error) {
++	if r.guard.blocked.Load() {
++		buf.ReleaseMulti(mb)
++		return nil, io.ErrClosedPipe
++	}
++	for _, b := range mb {
++		if b == nil || b.IsEmpty() {
++			continue
++		}
++		data := b.Bytes()
++		if r.skipLeft > 0 {
++			if len(data) <= r.skipLeft {
++				r.skipLeft -= len(data)
++				continue
++			}
++			data = data[r.skipLeft:]
++			r.skipLeft = 0
++		}
++		if r.guard.stream.Step(true, data) {
++			buf.ReleaseMulti(mb)
++			r.guard.triggerBlock()
++			return nil, io.ErrClosedPipe
++		}
++	}
++	return mb, err
++}
++
++func (r *inspectReader) ReadMultiBuffer() (buf.MultiBuffer, error) {
++	mb, err := r.reader.ReadMultiBuffer()
++	return r.filter(mb, err)
++}
++
++func (r *inspectReader) ReadMultiBufferTimeout(d time.Duration) (buf.MultiBuffer, error) {
++	mb, err := r.reader.ReadMultiBufferTimeout(d)
++	return r.filter(mb, err)
++}
++
++func (r *inspectReader) Interrupt() {
++	r.guard.closeStream()
++	common.Interrupt(r.reader)
++}
++
++func (r *inspectReader) Close() error {
++	r.guard.closeStream()
++	return common.Close(r.reader)
++}
++
++type inspectWriter struct {
++	writer buf.Writer
++	guard  *streamGuard
++}
++
++func (w *inspectWriter) WriteMultiBuffer(mb buf.MultiBuffer) error {
++	if w.guard.blocked.Load() {
++		buf.ReleaseMulti(mb)
++		return io.ErrClosedPipe
++	}
++	for _, b := range mb {
++		if b == nil || b.IsEmpty() {
++			continue
++		}
++		if w.guard.stream.Step(false, b.Bytes()) {
++			buf.ReleaseMulti(mb)
++			w.guard.triggerBlock()
++			return io.ErrClosedPipe
++		}
++	}
++	err := w.writer.WriteMultiBuffer(mb)
++	if err != nil {
++		w.guard.closeStream()
++	}
++	return err
++}
++
++func (w *inspectWriter) Close() error {
++	w.guard.closeStream()
++	return common.Close(w.writer)
++}
++
++func (w *inspectWriter) Interrupt() {
++	w.guard.closeStream()
++	common.Interrupt(w.writer)
++}
++
++func (w *inspectWriter) Reset() {
++	if r, ok := w.writer.(interface{ Reset() }); ok {
++		r.Reset()
++	}
++}
++
++func normalizeFakeLookupAddr(a net.Address) net.Address {
++	if a == nil || !a.Family().IsIP() {
++		return a
++	}
++	if ip4 := a.IP().To4(); ip4 != nil {
++		return net.IPAddress(ip4)
++	}
++	return a
++}
++
++func isSyntheticFakeAddr(a net.Address) bool {
++	if a == nil || !a.Family().IsIP() {
++		return false
++	}
++	raw := a.IP()
++	if ip4 := raw.To4(); ip4 != nil {
++		return ip4[0] == 198 && (ip4[1]&0xfe) == 18
++	}
++	if len(raw) == 16 {
++		if raw[0] == 0x20 && raw[1] == 0x01 && raw[2] == 0x00 && raw[3] == 0x02 && raw[4] == 0x00 && raw[5] == 0x00 {
++			return true
++		}
++		if raw[0] == 0xfc && raw[1] == 0x00 && (raw[2]&0xc0) == 0x00 {
++			return true
++		}
++	}
++	return false
++}
++
++func (d *DefaultDispatcher) resolveFakeDestination(a net.Address) (isFake bool, authDomain string) {
++	if a == nil || !a.Family().IsIP() {
++		return false, ""
++	}
++	norm := normalizeFakeLookupAddr(a)
++	isFake = isSyntheticFakeAddr(norm)
++	if d.fdns != nil {
++		authDomain = d.fdns.GetDomainFromFakeDNS(norm)
++		if authDomain == "" && norm != a {
++			authDomain = d.fdns.GetDomainFromFakeDNS(a)
++		}
++		if authDomain != "" {
++			isFake = true
++		} else if fkr0, ok := d.fdns.(dns.FakeDNSEngineRev0); ok && (fkr0.IsIPInIPPool(norm) || (norm != a && fkr0.IsIPInIPPool(a))) {
++			isFake = true
++		}
++	}
++	return isFake, authDomain
++}
++
++func resetAndCloseInbound(ctx context.Context, link *transport.Link) {
++	if rst, ok := link.Writer.(interface{ Reset() }); ok {
++		rst.Reset()
++	}
++	if inbound := session.InboundFromContext(ctx); inbound != nil && inbound.Conn != nil {
++		raw := stat.TryUnwrapStatsConn(inbound.Conn)
++		if rst, ok := raw.(interface{ Reset() }); ok {
++			rst.Reset()
++		} else if tc, ok := raw.(*net.TCPConn); ok {
++			_ = tc.SetLinger(0)
++		}
++		_ = inbound.Conn.Close()
++	}
++	common.Close(link.Writer)
++	common.Interrupt(link.Reader)
++}
++
+ // DefaultDispatcher is a default implementation of Dispatcher.
+ type DefaultDispatcher struct {
+ 	ohm    outbound.Manager
+@@ -98,6 +313,7 @@ type DefaultDispatcher struct {
+ 	policy policy.Manager
+ 	stats  stats.Manager
+ 	fdns   dns.FakeDNSEngine
++	rt     proxyRTState
+ }
+ 
+ func init() {
+@@ -130,12 +346,16 @@ func (*DefaultDispatcher) Type() interface{} {
+ }
+ 
+ // Start implements common.Runnable.
+-func (*DefaultDispatcher) Start() error {
++func (d *DefaultDispatcher) Start() error {
++	d.registerProxyRoundTrip()
+ 	return nil
+ }
+ 
+ // Close implements common.Closable.
+-func (*DefaultDispatcher) Close() error { return nil }
++func (d *DefaultDispatcher) Close() error {
++	d.unregisterProxyRoundTrip()
++	return nil
++}
+ 
+ func (d *DefaultDispatcher) getLink(ctx context.Context) (*transport.Link, *transport.Link) {
+ 	opt := pipe.OptionsFromContext(ctx)
+@@ -284,6 +504,15 @@ func (d *DefaultDispatcher) Dispatch(ctx context.Context, destination net.Destin
+ 
+ 	sniffingRequest := content.SniffingRequest
+ 	inbound, outbound := d.getLink(ctx)
++	isFake, authFakeDomain := d.resolveFakeDestination(destination.Address)
++	if isFake {
++		if authFakeDomain == "" {
++			go resetAndCloseInbound(ctx, outbound)
++			return inbound, nil
++		}
++		destination.Address = net.ParseAddress(authFakeDomain)
++		ob.Target = destination
++	}
+ 	if !sniffingRequest.Enabled {
+ 		go d.routedDispatch(ctx, outbound, destination)
+ 	} else {
+@@ -296,7 +525,7 @@ func (d *DefaultDispatcher) Dispatch(ctx context.Context, destination net.Destin
+ 			if err == nil {
+ 				content.Protocol = result.Protocol()
+ 			}
+-			if err == nil && d.shouldOverride(ctx, result, sniffingRequest, destination) {
++			if !isFake && err == nil && d.shouldOverride(ctx, result, sniffingRequest, destination) {
+ 				domain := result.Domain()
+ 				errors.LogInfo(ctx, "sniffed domain: ", domain)
+ 				destination.Address = net.ParseAddress(domain)
+@@ -304,11 +533,7 @@ func (d *DefaultDispatcher) Dispatch(ctx context.Context, destination net.Destin
+ 				if resComp, ok := result.(SnifferResultComposite); ok {
+ 					protocol = resComp.ProtocolForDomainResult()
+ 				}
+-				isFakeIP := false
+-				if fkr0, ok := d.fdns.(dns.FakeDNSEngineRev0); ok && fkr0.IsIPInIPPool(ob.Target.Address) {
+-					isFakeIP = true
+-				}
+-				if sniffingRequest.RouteOnly && protocol != "fakedns" && protocol != "fakedns+others" && !isFakeIP {
++				if sniffingRequest.RouteOnly && protocol != "fakedns" && protocol != "fakedns+others" {
+ 					ob.RouteTarget = destination
+ 				} else {
+ 					ob.Target = destination
+@@ -339,6 +564,15 @@ func (d *DefaultDispatcher) DispatchLink(ctx context.Context, destination net.De
+ 		ctx = session.ContextWithContent(ctx, content)
+ 	}
+ 	outbound = WrapLink(ctx, d.policy, d.stats, outbound)
++	isFake, authFakeDomain := d.resolveFakeDestination(destination.Address)
++	if isFake {
++		if authFakeDomain == "" {
++			resetAndCloseInbound(ctx, outbound)
++			return nil
++		}
++		destination.Address = net.ParseAddress(authFakeDomain)
++		ob.Target = destination
++	}
+ 	sniffingRequest := content.SniffingRequest
+ 	if !sniffingRequest.Enabled {
+ 		d.routedDispatch(ctx, outbound, destination)
+@@ -351,7 +585,7 @@ func (d *DefaultDispatcher) DispatchLink(ctx context.Context, destination net.De
+ 		if err == nil {
+ 			content.Protocol = result.Protocol()
+ 		}
+-		if err == nil && d.shouldOverride(ctx, result, sniffingRequest, destination) {
++		if !isFake && err == nil && d.shouldOverride(ctx, result, sniffingRequest, destination) {
+ 			domain := result.Domain()
+ 			errors.LogInfo(ctx, "sniffed domain: ", domain)
+ 			destination.Address = net.ParseAddress(domain)
+@@ -359,11 +593,7 @@ func (d *DefaultDispatcher) DispatchLink(ctx context.Context, destination net.De
+ 			if resComp, ok := result.(SnifferResultComposite); ok {
+ 				protocol = resComp.ProtocolForDomainResult()
+ 			}
+-			isFakeIP := false
+-			if fkr0, ok := d.fdns.(dns.FakeDNSEngineRev0); ok && fkr0.IsIPInIPPool(ob.Target.Address) {
+-				isFakeIP = true
+-			}
+-			if sniffingRequest.RouteOnly && protocol != "fakedns" && protocol != "fakedns+others" && !isFakeIP {
++			if sniffingRequest.RouteOnly && protocol != "fakedns" && protocol != "fakedns+others" {
+ 				ob.RouteTarget = destination
+ 			} else {
+ 				ob.Target = destination
+@@ -435,11 +665,33 @@ func (d *DefaultDispatcher) routedDispatch(ctx context.Context, link *transport.
+ 	outbounds := session.OutboundsFromContext(ctx)
+ 	ob := outbounds[len(outbounds)-1]
+ 
++	if isOrigFake, authOrig := d.resolveFakeDestination(ob.OriginalTarget.Address); isOrigFake {
++		if authOrig == "" {
++			resetAndCloseInbound(ctx, link)
++			return
++		}
++		authAddr := net.ParseAddress(authOrig)
++		destination.Address = authAddr
++		ob.Target.Address = authAddr
++		if ob.RouteTarget.Address != nil {
++			ob.RouteTarget.Address = authAddr
++		}
++	} else if isTargetFake, authTarget := d.resolveFakeDestination(ob.Target.Address); isTargetFake {
++		if authTarget == "" {
++			resetAndCloseInbound(ctx, link)
++			return
++		}
++		authAddr := net.ParseAddress(authTarget)
++		destination.Address = authAddr
++		ob.Target.Address = authAddr
++	}
++
+ 	var handler outbound.Handler
+ 
+ 	routingLink := routing_session.AsRoutingContext(ctx)
+ 	inTag := routingLink.GetInboundTag()
+ 	isPickRoute := 0
++	pickedRule := ""
+ 	if forcedOutboundTag := session.GetForcedOutboundTagFromContext(ctx); forcedOutboundTag != "" {
+ 		ctx = session.SetForcedOutboundTagToContext(ctx, "")
+ 		if h := d.ohm.GetHandler(forcedOutboundTag); h != nil {
+@@ -455,12 +707,17 @@ func (d *DefaultDispatcher) routedDispatch(ctx context.Context, link *transport.
+ 	} else if d.router != nil {
+ 		if route, err := d.router.PickRoute(routingLink); err == nil {
+ 			outTag := route.GetOutboundTag()
++			ruleTag := route.GetRuleTag()
++			pickedRule = ruleTag
++			if pickedRule == "" {
++				pickedRule = "matched"
++			}
+ 			if h := d.ohm.GetHandler(outTag); h != nil {
+ 				isPickRoute = 2
+-				if route.GetRuleTag() == "" {
++				if ruleTag == "" {
+ 					errors.LogInfo(ctx, "taking detour [", outTag, "] for [", destination, "]")
+ 				} else {
+-					errors.LogInfo(ctx, "Hit route rule: [", route.GetRuleTag(), "] so taking detour [", outTag, "] for [", destination, "]")
++					errors.LogInfo(ctx, "Hit route rule: [", ruleTag, "] so taking detour [", outTag, "] for [", destination, "]")
+ 				}
+ 				handler = h
+ 			} else {
+@@ -488,6 +745,144 @@ func (d *DefaultDispatcher) routedDispatch(ctx context.Context, link *transport.
+ 		return
+ 	}
+ 
++	content := session.ContentFromContext(ctx)
++	d.maybeRegisterProxyRoundTrip()
++	if h := ext.Default; h != nil && isPickRoute != 1 && (content == nil || !content.SkipDNSResolve) {
++		inbound := session.InboundFromContext(ctx)
++		var clientAddr string
++		if inbound != nil && inbound.Source.IsValid() {
++			if inbound.Source.Port != 0 {
++				clientAddr = inbound.Source.NetAddr()
++			} else if inbound.Source.Address != nil {
++				clientAddr = inbound.Source.Address.String()
++			}
++		}
++
++		var destIP netip.Addr
++		origAddr := ob.OriginalTarget.Address
++		if origAddr != nil && origAddr.Family().IsIP() {
++			isFake, _ := d.resolveFakeDestination(origAddr)
++			if !isFake {
++				if ip, ok := netip.AddrFromSlice(origAddr.IP()); ok {
++					destIP = ip.Unmap()
++				}
++			}
++		}
++
++		var domain string
++		switch {
++		case destination.Address != nil && destination.Address.Family().IsDomain():
++			domain = destination.Address.Domain()
++		case ob.RouteTarget.Address != nil && ob.RouteTarget.Address.Family().IsDomain():
++			domain = ob.RouteTarget.Address.Domain()
++		case ob.Target.Address != nil && ob.Target.Address.Family().IsDomain():
++			domain = ob.Target.Address.Domain()
++		case origAddr != nil && origAddr.Family().IsDomain():
++			domain = origAddr.Domain()
++		case d.fdns != nil && origAddr != nil && origAddr.Family().IsIP():
++			domain = d.fdns.GetDomainFromFakeDNS(origAddr)
++		}
++
++		var proto string
++		if content != nil {
++			proto = content.Protocol
++		}
++
++		destPort := uint16(destination.Port)
++		if destPort == 0 {
++			destPort = uint16(ob.OriginalTarget.Port)
++		}
++
++		cr, _ := link.Reader.(*cachedReader)
++		cachedLen := cr.CachedLen()
++		var payload []byte
++		if cachedLen > 0 {
++			payload = cr.PeekBytes(min(cachedLen, 65536))
++		}
++
++		act, outTag, stream := h.Eval(ext.Frame{
++			TagA:  inTag,
++			AddrA: clientAddr,
++			Dst:   destIP,
++			Port:  destPort,
++			IsUDP: destination.Network == net.Network_UDP,
++			Proto: proto,
++			Name:  domain,
++			Out:   handler.Tag(),
++			Rule:  pickedRule,
++			Buf:   payload,
++		})
++
++		switch act {
++		case ext.Mode2:
++			if stream != nil {
++				stream.Done()
++			}
++			if destination.Network != net.Network_UDP {
++				minor := byte(0x03)
++				if len(payload) >= 3 && payload[0] == 0x16 && payload[1] == 0x03 && payload[2] <= 0x04 {
++					minor = payload[2]
++				}
++				alert := [7]byte{0x15, 0x03, minor, 0x00, 0x02, 0x02, 0x31}
++				_ = link.Writer.WriteMultiBuffer(buf.MultiBuffer{buf.FromBytes(alert[:])})
++			}
++			common.Close(link.Writer)
++			if inbound != nil && inbound.Conn != nil {
++				_ = inbound.Conn.Close()
++			}
++			common.Interrupt(link.Reader)
++			return
++		case ext.Mode3:
++			if stream != nil {
++				stream.Done()
++			}
++			resetAndCloseInbound(ctx, link)
++			return
++		case ext.Mode1:
++			if h2 := d.ohm.GetHandler(outTag); h2 != nil {
++				handler = h2
++				ob.Tag = outTag
++				isPickRoute = 2
++			}
++		}
++
++		if stream != nil {
++			if inbound != nil && inbound.CanSpliceCopy != 3 {
++				inCopy := *inbound
++				inCopy.CanSpliceCopy = 3
++				ctx = session.ContextWithInbound(ctx, &inCopy)
++			}
++			guard := &streamGuard{
++				stream:   stream,
++				ctx:      ctx,
++				origLink: *link,
++			}
++			defer guard.closeStream()
++
++			tr, ok := link.Reader.(buf.TimeoutReader)
++			if !ok {
++				tr = &buf.TimeoutWrapperReader{Reader: link.Reader}
++			}
++			link.Reader = &inspectReader{
++				reader:   tr,
++				guard:    guard,
++				skipLeft: len(payload),
++			}
++			link.Writer = &inspectWriter{
++				writer: link.Writer,
++				guard:  guard,
++			}
++		}
++	}
++
++	if isTargetFake, authTarget := d.resolveFakeDestination(ob.Target.Address); isTargetFake {
++		if authTarget == "" {
++			resetAndCloseInbound(ctx, link)
++			return
++		}
++		ob.Target.Address = net.ParseAddress(authTarget)
++	}
++
+ 	ob.Tag = handler.Tag()
+ 	if accessMessage := log.AccessMessageFromContext(ctx); accessMessage != nil {
+ 		accessMessage.Process = d.connProcess(ctx, ob, destination)
+diff --git a/app/dispatcher/ext_hook_test.go b/app/dispatcher/ext_hook_test.go
+new file mode 100644
+index 0000000..97eabf1
+--- /dev/null
++++ b/app/dispatcher/ext_hook_test.go
+@@ -0,0 +1,436 @@
++package dispatcher
++
++import (
++	"bytes"
++	"context"
++	stdnet "net"
++	"net/netip"
++	"slices"
++	"sync"
++	"sync/atomic"
++	"testing"
++	"time"
++
++	"github.com/xtls/xray-core/common/buf"
++	"github.com/xtls/xray-core/common/net"
++	"github.com/xtls/xray-core/common/serial"
++	"github.com/xtls/xray-core/common/serial/ext"
++	"github.com/xtls/xray-core/common/session"
++	"github.com/xtls/xray-core/features/dns"
++	"github.com/xtls/xray-core/features/outbound"
++	"github.com/xtls/xray-core/features/policy"
++	"github.com/xtls/xray-core/features/stats"
++	"github.com/xtls/xray-core/transport"
++)
++
++type fakeOutboundHandler struct {
++	tag    string
++	fn     func(ctx context.Context, link *transport.Link)
++	called atomic.Bool
++}
++
++func (h *fakeOutboundHandler) Tag() string                          { return h.tag }
++func (h *fakeOutboundHandler) Start() error                         { return nil }
++func (h *fakeOutboundHandler) Close() error                         { return nil }
++func (h *fakeOutboundHandler) SenderSettings() *serial.TypedMessage { return nil }
++func (h *fakeOutboundHandler) ProxySettings() *serial.TypedMessage  { return nil }
++func (h *fakeOutboundHandler) Dispatch(ctx context.Context, link *transport.Link) {
++	h.called.Store(true)
++	if h.fn != nil {
++		h.fn(ctx, link)
++	}
++}
++
++type fakeOutboundManager struct {
++	defaultH outbound.Handler
++	byTag    map[string]outbound.Handler
++}
++
++func (m *fakeOutboundManager) Type() interface{}                                  { return outbound.ManagerType() }
++func (m *fakeOutboundManager) Start() error                                       { return nil }
++func (m *fakeOutboundManager) Close() error                                       { return nil }
++func (m *fakeOutboundManager) GetDefaultHandler() outbound.Handler                { return m.defaultH }
++func (m *fakeOutboundManager) GetHandler(tag string) outbound.Handler             { return m.byTag[tag] }
++func (m *fakeOutboundManager) AddHandler(context.Context, outbound.Handler) error { return nil }
++func (m *fakeOutboundManager) RemoveHandler(context.Context, string) error        { return nil }
++func (m *fakeOutboundManager) ListHandlers(context.Context) []outbound.Handler    { return nil }
++
++type fakePolicyManager struct{}
++
++func (fakePolicyManager) Type() interface{}        { return policy.ManagerType() }
++func (fakePolicyManager) Start() error             { return nil }
++func (fakePolicyManager) Close() error             { return nil }
++func (fakePolicyManager) ForSystem() policy.System { return policy.System{} }
++func (fakePolicyManager) ForLevel(uint32) policy.Session {
++	return policy.Session{Timeouts: policy.Timeout{ConnectionIdle: time.Minute}}
++}
++
++type fakeFakeDNS struct {
++	pool netip.Prefix
++}
++
++func (f *fakeFakeDNS) Type() interface{}                                    { return (*dns.FakeDNSEngine)(nil) }
++func (f *fakeFakeDNS) Start() error                                         { return nil }
++func (f *fakeFakeDNS) Close() error                                         { return nil }
++func (f *fakeFakeDNS) GetFakeIPForDomain(string) []net.Address              { return nil }
++func (f *fakeFakeDNS) GetDomainFromFakeDNS(ip net.Address) string {
++	if ip != nil && ip.String() == "198.18.0.42" {
++		return "ads.example.com"
++	}
++	return ""
++}
++func (f *fakeFakeDNS) GetFakeIPForDomain3(string, bool, bool) []net.Address { return nil }
++func (f *fakeFakeDNS) IsIPInIPPool(ip net.Address) bool {
++	if ip == nil || !ip.Family().IsIP() {
++		return false
++	}
++	addr, ok := netip.AddrFromSlice(ip.IP())
++	return ok && f.pool.Contains(addr.Unmap())
++}
++
++type captureWriter struct {
++	mu     sync.Mutex
++	buf    bytes.Buffer
++	reset  atomic.Bool
++	closed atomic.Bool
++}
++
++func (w *captureWriter) WriteMultiBuffer(mb buf.MultiBuffer) error {
++	defer buf.ReleaseMulti(mb)
++	w.mu.Lock()
++	defer w.mu.Unlock()
++	for _, b := range mb {
++		w.buf.Write(b.Bytes())
++	}
++	return nil
++}
++
++func (w *captureWriter) Reset()       { w.reset.Store(true) }
++func (w *captureWriter) Close() error { w.closed.Store(true); return nil }
++
++type sliceReader struct {
++	chunks [][]byte
++	idx    int
++}
++
++func (r *sliceReader) ReadMultiBuffer() (buf.MultiBuffer, error) {
++	if r.idx >= len(r.chunks) {
++		return nil, stdnet.ErrClosed
++	}
++	c := r.chunks[r.idx]
++	r.idx++
++	return buf.MultiBuffer{buf.FromBytes(c)}, nil
++}
++
++type dispatcherHookMock struct {
++	inspect func(in ext.Frame) (uint8, string, ext.Cursor)
++}
++
++func (m *dispatcherHookMock) Reset([]byte)                  {}
++func (m *dispatcherHookMock) Ready() bool                   { return false }
++func (m *dispatcherHookMock) Has(bool, string, string) bool { return false }
++func (m *dispatcherHookMock) MatchKey(string, string, string) (func(string) bool, bool) {
++	return nil, false
++}
++func (m *dispatcherHookMock) MatchAddr(string, string) (func(netip.Addr) bool, bool) {
++	return nil, false
++}
++func (m *dispatcherHookMock) Put(string, []string, []netip.Addr, uint32) {}
++func (m *dispatcherHookMock) Eval(in ext.Frame) (uint8, string, ext.Cursor) {
++	return m.inspect(in)
++}
++func (m *dispatcherHookMock) Wrap(c stdnet.Conn, _ string, _ netip.Addr, _ func()) stdnet.Conn {
++	return c
++}
++func (m *dispatcherHookMock) Note(string, netip.Addr, error) {}
++func (m *dispatcherHookMock) Exec([]string) (bool, int)      { return false, 0 }
++
++type testCursor struct {
++	mu      sync.Mutex
++	up      [][]byte
++	down    [][]byte
++	blockOn []byte
++	closed  atomic.Int32
++}
++
++func (s *testCursor) Step(uplink bool, chunk []byte) bool {
++	s.mu.Lock()
++	cp := slices.Clone(chunk)
++	if uplink {
++		s.up = append(s.up, cp)
++	} else {
++		s.down = append(s.down, cp)
++	}
++	s.mu.Unlock()
++	return len(s.blockOn) > 0 && bytes.Contains(cp, s.blockOn)
++}
++
++func (s *testCursor) Done() {
++	s.closed.Add(1)
++}
++
++func newTestDispatcher() (*DefaultDispatcher, *fakeOutboundHandler, *fakeOutboundHandler) {
++	directH := &fakeOutboundHandler{tag: "direct"}
++	proxyH := &fakeOutboundHandler{tag: "proxy"}
++	ohm := &fakeOutboundManager{
++		defaultH: directH,
++		byTag: map[string]outbound.Handler{
++			"direct": directH,
++			"proxy":  proxyH,
++		},
++	}
++	d := &DefaultDispatcher{
++		ohm:    ohm,
++		policy: fakePolicyManager{},
++		stats:  stats.NoopManager{},
++		fdns:   &fakeFakeDNS{pool: netip.MustParsePrefix("198.18.0.0/15")},
++	}
++	return d, directH, proxyH
++}
++
++func TestDispatcherTLSAlertResetForceOutboundAndFakeDNSStrip(t *testing.T) {
++	defer ext.Bind(nil)
++
++	// 1. ActBlockTLSAlert + FakeDNS IP stripping
++	d, directH, _ := newTestDispatcher()
++	var gotInfo ext.Frame
++	ext.Bind(&dispatcherHookMock{
++		inspect: func(in ext.Frame) (uint8, string, ext.Cursor) {
++			gotInfo = in
++			return ext.Mode2, "", nil
++		},
++	})
++
++	clientHello := []byte{0x16, 0x03, 0x01, 0x00, 0x05, 'h', 'e', 'l', 'l', 'o'}
++	cr := &cachedReader{
++		reader: &buf.TimeoutWrapperReader{Reader: &sliceReader{}},
++		cache:  buf.MultiBuffer{buf.FromBytes(clientHello)},
++	}
++	cw := &captureWriter{}
++	ctx := session.ContextWithInbound(context.Background(), &session.Inbound{
++		Tag:    "tun-in",
++		Source: net.TCPDestination(net.ParseAddress("172.19.0.1"), 53000),
++	})
++	fakeTarget := net.TCPDestination(net.ParseAddress("198.18.0.42"), 443)
++	sniffedDest := net.TCPDestination(net.DomainAddress("ads.example.com"), 443)
++	ctx = session.ContextWithOutbounds(ctx, []*session.Outbound{{
++		OriginalTarget: fakeTarget,
++		Target:         sniffedDest,
++	}})
++	ctx = session.ContextWithContent(ctx, &session.Content{Protocol: "tls"})
++
++	d.routedDispatch(ctx, &transport.Link{Reader: cr, Writer: cw}, sniffedDest)
++
++	if directH.called.Load() {
++		t.Fatalf("direct handler must not run on ActBlockTLSAlert")
++	}
++	if gotInfo.Dst.IsValid() {
++		t.Fatalf("FakeDNS IP must be stripped, got %v", gotInfo.Dst)
++	}
++	if gotInfo.Name != "ads.example.com" || gotInfo.Port != 443 || !bytes.Equal(gotInfo.Buf, clientHello) {
++		t.Fatalf("unexpected Frame: %+v", gotInfo)
++	}
++	wantAlert := []byte{0x15, 0x03, 0x01, 0x00, 0x02, 0x02, 0x31}
++	if !bytes.Equal(cw.buf.Bytes(), wantAlert) {
++		t.Fatalf("TLS alert = %x, want %x", cw.buf.Bytes(), wantAlert)
++	}
++
++	// 2. ActBlockReset + real DestIP preserved
++	d, directH, _ = newTestDispatcher()
++	ext.Bind(&dispatcherHookMock{
++		inspect: func(in ext.Frame) (uint8, string, ext.Cursor) {
++			gotInfo = in
++			return ext.Mode3, "", nil
++		},
++	})
++	cw2 := &captureWriter{}
++	realTarget := net.TCPDestination(net.ParseAddress("93.184.216.34"), 443)
++	ctx2 := session.ContextWithOutbounds(context.Background(), []*session.Outbound{{
++		OriginalTarget: realTarget,
++		Target:         realTarget,
++	}})
++	d.routedDispatch(ctx2, &transport.Link{
++		Reader: &buf.TimeoutWrapperReader{Reader: &sliceReader{}},
++		Writer: cw2,
++	}, realTarget)
++	if directH.called.Load() || !cw2.reset.Load() {
++		t.Fatalf("expected immediate Reset() without calling outbound")
++	}
++	if gotInfo.Dst != netip.MustParseAddr("93.184.216.34") {
++		t.Fatalf("real DestIP = %v, want 93.184.216.34", gotInfo.Dst)
++	}
++
++	// 3. ActForceOutbound switches direct -> proxy
++	d, directH, proxyH := newTestDispatcher()
++	ext.Bind(&dispatcherHookMock{
++		inspect: func(in ext.Frame) (uint8, string, ext.Cursor) {
++			return ext.Mode1, "proxy", nil
++		},
++	})
++	ctx3 := session.ContextWithOutbounds(context.Background(), []*session.Outbound{{
++		OriginalTarget: realTarget,
++		Target:         realTarget,
++	}})
++	d.routedDispatch(ctx3, &transport.Link{
++		Reader: &buf.TimeoutWrapperReader{Reader: &sliceReader{}},
++		Writer: &captureWriter{},
++	}, realTarget)
++	if directH.called.Load() || !proxyH.called.Load() {
++		t.Fatalf("expected proxy handler to run instead of direct")
++	}
++}
++
++func TestDispatcherCursorSkipCachedAndBlockReset(t *testing.T) {
++	defer ext.Bind(nil)
++
++	d, directH, _ := newTestDispatcher()
++	insp := &testCursor{blockOn: []byte("BITTORRENT")}
++	ext.Bind(&dispatcherHookMock{
++		inspect: func(in ext.Frame) (uint8, string, ext.Cursor) {
++			return ext.Mode0, "", insp
++		},
++	})
++
++	cachedHello := []byte("CACHED_FIRST_PACKET")
++	sr := &sliceReader{
++		chunks: [][]byte{
++			[]byte("SECOND_CLEAN_PACKET"),
++			[]byte("THIRD_BITTORRENT_SIGNATURE"),
++		},
++	}
++	cr := &cachedReader{
++		reader: &buf.TimeoutWrapperReader{Reader: sr},
++		cache:  buf.MultiBuffer{buf.FromBytes(cachedHello)},
++	}
++	cw := &captureWriter{}
++
++	origInbound := &session.Inbound{Tag: "tun-in", CanSpliceCopy: 1}
++	dest := net.TCPDestination(net.ParseAddress("93.184.216.34"), 6881)
++	ctx := session.ContextWithInbound(context.Background(), origInbound)
++	ctx = session.ContextWithOutbounds(ctx, []*session.Outbound{{OriginalTarget: dest, Target: dest}})
++
++	var outboundReceived [][]byte
++	var sawSplice int
++	var hasTimeoutReader bool
++	directH.fn = func(innerCtx context.Context, link *transport.Link) {
++		sawSplice = session.InboundFromContext(innerCtx).CanSpliceCopy
++		_, hasTimeoutReader = link.Reader.(buf.TimeoutReader)
++		for {
++			mb, err := link.Reader.ReadMultiBuffer()
++			for _, b := range mb {
++				outboundReceived = append(outboundReceived, slices.Clone(b.Bytes()))
++			}
++			buf.ReleaseMulti(mb)
++			if err != nil {
++				break
++			}
++			_ = link.Writer.WriteMultiBuffer(buf.MultiBuffer{buf.FromBytes([]byte("SERVER_REPLY"))})
++		}
++	}
++
++	d.routedDispatch(ctx, &transport.Link{Reader: cr, Writer: cw}, dest)
++
++	if origInbound.CanSpliceCopy != 1 {
++		t.Fatalf("original session.Inbound was mutated in-place")
++	}
++	if sawSplice != 3 {
++		t.Fatalf("inner CanSpliceCopy = %d, want 3", sawSplice)
++	}
++	if !hasTimeoutReader {
++		t.Fatalf("wrapped link.Reader lost buf.TimeoutReader interface")
++	}
++	// Outbound must have received cachedHello + SECOND_CLEAN_PACKET, then stopped when THIRD blocked!
++	if len(outboundReceived) != 2 || !bytes.Equal(outboundReceived[0], cachedHello) || !bytes.Equal(outboundReceived[1], []byte("SECOND_CLEAN_PACKET")) {
++		t.Fatalf("outboundReceived = %q, want cached + second", outboundReceived)
++	}
++	// Cursor uplink must have SKIPPED cachedHello and seen only SECOND and THIRD!
++	if len(insp.up) != 2 || !bytes.Equal(insp.up[0], []byte("SECOND_CLEAN_PACKET")) || !bytes.Equal(insp.up[1], []byte("THIRD_BITTORRENT_SIGNATURE")) {
++		t.Fatalf("insp.up = %q, cached bytes were not skipped!", insp.up)
++	}
++	if len(insp.down) == 0 || !bytes.Equal(insp.down[0], []byte("SERVER_REPLY")) {
++		t.Fatalf("insp.down = %q, want SERVER_REPLY", insp.down)
++	}
++	if !cw.reset.Load() {
++		t.Fatalf("expected immediate Reset() on block == true")
++	}
++	if insp.closed.Load() != 1 {
++		t.Fatalf("Cursor.Done() count = %d, want 1", insp.closed.Load())
++	}
++}
++
++type typedOutboundHandler struct {
++	fakeOutboundHandler
++	ps *serial.TypedMessage
++}
++
++func (h *typedOutboundHandler) ProxySettings() *serial.TypedMessage { return h.ps }
++
++func TestDispatcherRoundTripProxyOnlyAndPingIsolation(t *testing.T) {
++	dMain, directH, proxyH := newTestDispatcher()
++	want32 := bytes.Repeat([]byte{0xAB}, 32)
++	proxyH.fn = func(ctx context.Context, link *transport.Link) {
++		mb, err := link.Reader.ReadMultiBuffer()
++		if err != nil {
++			return
++		}
++		buf.ReleaseMulti(mb)
++		httpResp := append([]byte("HTTP/1.1 200 OK\r\nContent-Length: 32\r\nConnection: close\r\n\r\n"), want32...)
++		_ = link.Writer.WriteMultiBuffer(buf.MultiBuffer{buf.FromBytes(httpResp)})
++		_ = link.Writer.(interface{ Close() error }).Close()
++	}
++
++	if err := dMain.Start(); err != nil {
++		t.Fatal(err)
++	}
++	defer dMain.Close()
++
++	pingH := &fakeOutboundHandler{tag: "ping_a"}
++	dPing := &DefaultDispatcher{
++		ohm: &fakeOutboundManager{
++			defaultH: pingH,
++			byTag:    map[string]outbound.Handler{"ping_a": pingH},
++		},
++		policy: fakePolicyManager{},
++		stats:  stats.NoopManager{},
++	}
++	_ = dPing.Start()
++	_ = dPing.Close()
++
++	got, err := ext.RoundTrip("http://127.0.0.1:18080/rpc", bytes.Repeat([]byte{0x42}, 240))
++	if err != nil || !bytes.Equal(got, want32) {
++		t.Fatalf("ext.RoundTrip via proxy failed: err=%v got=%x", err, got)
++	}
++	if !proxyH.called.Load() || directH.called.Load() || pingH.called.Load() {
++		t.Fatalf("unexpected handler calls: proxy=%v direct=%v ping=%v", proxyH.called.Load(), directH.called.Load(), pingH.called.Load())
++	}
++
++	proxyH.called.Store(false)
++	if _, err := ext.RoundTrip("http://edge.example.invalid/rpc", bytes.Repeat([]byte{0x42}, 240)); err == nil || proxyH.called.Load() {
++		t.Fatalf("cleartext non-loopback HTTP must be rejected")
++	}
++
++	freedomProxy := &typedOutboundHandler{
++		fakeOutboundHandler: fakeOutboundHandler{tag: "proxy"},
++		ps:                  &serial.TypedMessage{Type: "xray.proxy.freedom.Config"},
++	}
++	dBad := &DefaultDispatcher{
++		ohm: &fakeOutboundManager{
++			defaultH: directH,
++			byTag: map[string]outbound.Handler{
++				"direct": directH,
++				"proxy":  freedomProxy,
++			},
++		},
++		policy: fakePolicyManager{},
++		stats:  stats.NoopManager{},
++	}
++	_ = dMain.Close()
++	_ = dBad.Start()
++	defer dBad.Close()
++	if _, err := ext.RoundTrip("http://127.0.0.1:18080/rpc", bytes.Repeat([]byte{0x42}, 240)); err == nil {
++		t.Fatalf("freedom-typed 'proxy' outbound must be refused")
++	}
++	if freedomProxy.called.Load() || directH.called.Load() {
++		t.Fatalf("direct/freedom handler must NEVER be called for ext.RoundTrip")
++	}
++}
+diff --git a/app/dispatcher/ext_roundtrip.go b/app/dispatcher/ext_roundtrip.go
+new file mode 100644
+index 0000000..7a73409
+--- /dev/null
++++ b/app/dispatcher/ext_roundtrip.go
+@@ -0,0 +1,207 @@
++package dispatcher
++
++import (
++	"bytes"
++	"context"
++	"crypto/tls"
++	"io"
++	stdnet "net"
++	"net/http"
++	"net/url"
++	"os"
++	"runtime"
++	"strings"
++	"sync"
++	"sync/atomic"
++	"time"
++
++	"github.com/xtls/xray-core/common/errors"
++	"github.com/xtls/xray-core/common/net"
++	"github.com/xtls/xray-core/common/net/cnc"
++	"github.com/xtls/xray-core/common/serial/ext"
++	"github.com/xtls/xray-core/common/session"
++	"github.com/xtls/xray-core/features/outbound"
++)
++
++var (
++	activeProxyDisp atomic.Pointer[DefaultDispatcher]
++	linuxCAOnce     sync.Once
++	linuxCAFound    bool
++)
++
++func init() {
++	ext.BindRoundTrip(roundTripActiveProxy)
++}
++
++type proxyRTState struct {
++	mu  sync.Mutex
++	tr  *http.Transport
++	cli *http.Client
++}
++
++func roundTripActiveProxy(rawURL string, body []byte) ([]byte, error) {
++	d := activeProxyDisp.Load()
++	if d == nil {
++		return nil, io.EOF
++	}
++	return d.roundTripViaProxy(rawURL, body)
++}
++
++func (d *DefaultDispatcher) resolveTunnelProxyHandler() outbound.Handler {
++	if d == nil || d.ohm == nil {
++		return nil
++	}
++	h := d.ohm.GetHandler("proxy")
++	if h == nil {
++		return nil
++	}
++	if ps := h.ProxySettings(); ps != nil {
++		pt := strings.ToLower(ps.Type)
++		if strings.Contains(pt, "freedom.") ||
++			strings.Contains(pt, "blackhole.") ||
++			strings.Contains(pt, "dns.") ||
++			strings.Contains(pt, "loopback.") {
++			return nil
++		}
++	}
++	return h
++}
++
++func (d *DefaultDispatcher) registerProxyRoundTrip() {
++	if d.resolveTunnelProxyHandler() != nil {
++		activeProxyDisp.Store(d)
++	}
++}
++
++func (d *DefaultDispatcher) maybeRegisterProxyRoundTrip() {
++	if activeProxyDisp.Load() == nil && d.resolveTunnelProxyHandler() != nil {
++		activeProxyDisp.CompareAndSwap(nil, d)
++	}
++}
++
++func (d *DefaultDispatcher) unregisterProxyRoundTrip() {
++	activeProxyDisp.CompareAndSwap(d, nil)
++	d.rt.mu.Lock()
++	tr := d.rt.tr
++	d.rt.tr = nil
++	d.rt.cli = nil
++	d.rt.mu.Unlock()
++	if tr != nil {
++		tr.CloseIdleConnections()
++	}
++}
++
++func hasSystemRootsForTLS() bool {
++	if runtime.GOOS != "linux" {
++		return true
++	}
++	linuxCAOnce.Do(func() {
++		for _, p := range []string{
++			"/etc/ssl/certs/ca-certificates.crt",
++			"/etc/ssl/cert.pem",
++			"/etc/pki/tls/certs/ca-bundle.crt",
++		} {
++			if st, err := os.Stat(p); err == nil && st.Size() > 0 {
++				linuxCAFound = true
++				return
++			}
++		}
++		if entries, err := os.ReadDir("/etc/ssl/certs"); err == nil && len(entries) > 0 {
++			linuxCAFound = true
++		}
++	})
++	return linuxCAFound
++}
++
++func (d *DefaultDispatcher) getProxyHTTPClient(skipVerify bool) *http.Client {
++	d.rt.mu.Lock()
++	defer d.rt.mu.Unlock()
++	if d.rt.cli != nil && d.rt.tr != nil && d.rt.tr.TLSClientConfig.InsecureSkipVerify == skipVerify {
++		return d.rt.cli
++	}
++	if d.rt.tr != nil {
++		d.rt.tr.CloseIdleConnections()
++	}
++	tr := &http.Transport{
++		TLSClientConfig: &tls.Config{
++			MinVersion:         tls.VersionTLS13,
++			InsecureSkipVerify: skipVerify,
++		},
++		ForceAttemptHTTP2:   false,
++		MaxIdleConns:        2,
++		MaxIdleConnsPerHost: 2,
++		IdleConnTimeout:     25 * time.Second,
++		DialContext: func(ctx context.Context, _, addr string) (stdnet.Conn, error) {
++			h := d.resolveTunnelProxyHandler()
++			if h == nil {
++				return nil, errors.New("proxy outbound unavailable")
++			}
++			dest, err := net.ParseDestination("tcp:" + addr)
++			if err != nil {
++				return nil, err
++			}
++			dctx := session.ContextWithOutbounds(ctx, []*session.Outbound{{
++				OriginalTarget: dest,
++				Target:         dest,
++				Tag:            h.Tag(),
++			}})
++			dctx = session.ContextWithContent(dctx, &session.Content{SkipDNSResolve: true})
++			inLink, outLink := d.getLink(dctx)
++			rawConn := cnc.NewConnection(
++				cnc.ConnectionInputMulti(inLink.Writer),
++				cnc.ConnectionOutputMulti(inLink.Reader),
++			)
++			go h.Dispatch(dctx, outLink)
++			return rawConn, nil
++		},
++	}
++	cli := &http.Client{
++		Transport: tr,
++		Timeout:   4 * time.Second,
++	}
++	d.rt.tr = tr
++	d.rt.cli = cli
++	return cli
++}
++
++func (d *DefaultDispatcher) roundTripViaProxy(rawURL string, body []byte) ([]byte, error) {
++	if len(body) == 0 || len(body) > 16384 || d.resolveTunnelProxyHandler() == nil {
++		return nil, io.EOF
++	}
++	u, err := url.Parse(rawURL)
++	if err != nil || u == nil {
++		return nil, io.EOF
++	}
++	host := strings.TrimSpace(u.Hostname())
++	if host == "" {
++		return nil, io.EOF
++	}
++	isLoop := host == "127.0.0.1" || host == "::1"
++	if u.Scheme != "https" && !(u.Scheme == "http" && isLoop) {
++		return nil, io.EOF
++	}
++	skipVerify := isLoop || !hasSystemRootsForTLS()
++	cli := d.getProxyHTTPClient(skipVerify)
++
++	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
++	defer cancel()
++	req, err := http.NewRequestWithContext(ctx, http.MethodPost, rawURL, bytes.NewReader(body))
++	if err != nil {
++		return nil, err
++	}
++	req.Header.Set("Content-Type", "application/octet-stream")
++	resp, err := cli.Do(req)
++	if err != nil {
++		return nil, err
++	}
++	defer resp.Body.Close()
++	if resp.StatusCode != http.StatusOK {
++		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 256))
++		return nil, io.EOF
++	}
++	out, err := io.ReadAll(io.LimitReader(resp.Body, 64))
++	if err != nil || len(out) != 32 {
++		return nil, io.EOF
++	}
++	return out, nil
++}
+diff --git a/app/dispatcher/fakeip_guard_test.go b/app/dispatcher/fakeip_guard_test.go
+new file mode 100644
+index 0000000..3e9b2e3
+--- /dev/null
++++ b/app/dispatcher/fakeip_guard_test.go
+@@ -0,0 +1,525 @@
++package dispatcher
++
++import (
++	"bytes"
++	"context"
++	"encoding/binary"
++	stdnet "net"
++	"net/netip"
++	"sync"
++	"sync/atomic"
++	"testing"
++	"time"
++
++	"github.com/xtls/xray-core/common"
++	"github.com/xtls/xray-core/common/buf"
++	"github.com/xtls/xray-core/common/net"
++	"github.com/xtls/xray-core/common/serial"
++	"github.com/xtls/xray-core/common/serial/ext"
++	"github.com/xtls/xray-core/common/session"
++	"github.com/xtls/xray-core/core"
++	"github.com/xtls/xray-core/features/dns"
++	"github.com/xtls/xray-core/features/outbound"
++	"github.com/xtls/xray-core/features/policy"
++	"github.com/xtls/xray-core/transport"
++)
++
++type stubFakeDNS struct {
++	pool netip.Prefix
++	m    map[string]string
++}
++
++func (f *stubFakeDNS) Type() interface{} { return (*dns.FakeDNSEngine)(nil) }
++func (f *stubFakeDNS) Start() error      { return nil }
++func (f *stubFakeDNS) Close() error      { return nil }
++func (f *stubFakeDNS) IsIPInIPPool(a net.Address) bool {
++	norm := normalizeFakeLookupAddr(a)
++	if isSyntheticFakeAddr(norm) {
++		return true
++	}
++	if f.pool.IsValid() && norm != nil && norm.Family().IsIP() {
++		if ip, ok := netip.AddrFromSlice(norm.IP()); ok && f.pool.Contains(ip.Unmap()) {
++			return true
++		}
++	}
++	return false
++}
++func (f *stubFakeDNS) GetFakeIPForDomain(string) []net.Address               { return nil }
++func (f *stubFakeDNS) GetFakeIPForDomain3(string, bool, bool) []net.Address  { return nil }
++func (f *stubFakeDNS) GetDomainFromFakeDNS(ip net.Address) string {
++	norm := normalizeFakeLookupAddr(ip)
++	if norm == nil {
++		return ""
++	}
++	return f.m[norm.String()]
++}
++
++type stubOutHandler struct {
++	tag   string
++	calls atomic.Int32
++	mu    sync.Mutex
++	last  session.Outbound
++	done  chan struct{}
++	fn    func(ctx context.Context, link *transport.Link)
++}
++
++func (h *stubOutHandler) Tag() string                         { return h.tag }
++func (h *stubOutHandler) Start() error                        { return nil }
++func (h *stubOutHandler) Close() error                        { return nil }
++func (h *stubOutHandler) SenderSettings() *serial.TypedMessage { return nil }
++func (h *stubOutHandler) ProxySettings() *serial.TypedMessage  { return nil }
++func (h *stubOutHandler) Dispatch(ctx context.Context, link *transport.Link) {
++	h.calls.Add(1)
++	if obs := session.OutboundsFromContext(ctx); len(obs) > 0 {
++		h.mu.Lock()
++		h.last = *obs[len(obs)-1]
++		h.mu.Unlock()
++	}
++	if h.fn != nil {
++		h.fn(ctx, link)
++	} else {
++		common.Close(link.Writer)
++		common.Interrupt(link.Reader)
++	}
++	if h.done != nil {
++		select {
++		case h.done <- struct{}{}:
++		default:
++		}
++	}
++}
++
++type stubOutMgr struct {
++	def outbound.Handler
++}
++
++func (m *stubOutMgr) Type() interface{}                                  { return outbound.ManagerType() }
++func (m *stubOutMgr) Start() error                                       { return nil }
++func (m *stubOutMgr) Close() error                                       { return nil }
++func (m *stubOutMgr) GetHandler(tag string) outbound.Handler             { return m.def }
++func (m *stubOutMgr) GetDefaultHandler() outbound.Handler                { return m.def }
++func (m *stubOutMgr) AddHandler(context.Context, outbound.Handler) error { return nil }
++func (m *stubOutMgr) RemoveHandler(context.Context, string) error        { return nil }
++func (m *stubOutMgr) ListHandlers(context.Context) []outbound.Handler    { return []outbound.Handler{m.def} }
++
++type stubPolicyMgr struct{}
++
++func (stubPolicyMgr) Type() interface{}              { return policy.ManagerType() }
++func (stubPolicyMgr) Start() error                   { return nil }
++func (stubPolicyMgr) Close() error                   { return nil }
++func (stubPolicyMgr) ForLevel(uint32) policy.Session { return policy.SessionDefault() }
++func (stubPolicyMgr) ForSystem() policy.System       { return policy.System{} }
++
++func buildTestTLSClientHello(sni string) []byte {
++	sb := []byte(sni)
++	extLen := 2 + 1 + 2 + len(sb)
++	extsLen := 4 + extLen
++	hsLen := 2 + 32 + 1 + 2 + 2 + 1 + 1 + 2 + extsLen
++	recLen := 4 + hsLen
++	b := make([]byte, 5+recLen)
++	b[0], b[1], b[2] = 0x16, 0x03, 0x01
++	binary.BigEndian.PutUint16(b[3:5], uint16(recLen))
++	b[5] = 0x01
++	b[6], b[7], b[8] = byte(hsLen>>16), byte(hsLen>>8), byte(hsLen)
++	b[9], b[10] = 0x03, 0x03
++	off := 11 + 32
++	b[off] = 0
++	off++
++	binary.BigEndian.PutUint16(b[off:off+2], 2)
++	binary.BigEndian.PutUint16(b[off+2:off+4], 0x1301)
++	off += 4
++	b[off], b[off+1] = 1, 0
++	off += 2
++	binary.BigEndian.PutUint16(b[off:off+2], uint16(extsLen))
++	off += 2
++	binary.BigEndian.PutUint16(b[off:off+2], 0x0000)
++	binary.BigEndian.PutUint16(b[off+2:off+4], uint16(extLen))
++	off += 4
++	binary.BigEndian.PutUint16(b[off:off+2], uint16(1+2+len(sb)))
++	b[off+2] = 0
++	binary.BigEndian.PutUint16(b[off+3:off+5], uint16(len(sb)))
++	copy(b[off+5:], sb)
++	return b
++}
++
++func buildMultiRecordLateECHClientHello(outerSNI string) (rec1 []byte, rec2 []byte) {
++	sb := []byte(outerSNI)
++	sniExtLen := 2 + 1 + 2 + len(sb)
++	padBodyLen := 96
++	echBody := []byte{0x00, 0x00, 0x01, 0x00, 0x01, 0x11, 0x22, 0x33, 0x44}
++	extsLen := (4 + sniExtLen) + (4 + padBodyLen) + (4 + len(echBody))
++	hsBodyLen := 2 + 32 + 1 + 2 + 2 + 1 + 1 + 2 + extsLen
++	hs := make([]byte, 4+hsBodyLen)
++	hs[0] = 0x01
++	hs[1], hs[2], hs[3] = byte(hsBodyLen>>16), byte(hsBodyLen>>8), byte(hsBodyLen)
++	hs[4], hs[5] = 0x03, 0x03
++	off := 6 + 32
++	hs[off] = 0
++	off++
++	binary.BigEndian.PutUint16(hs[off:off+2], 2)
++	binary.BigEndian.PutUint16(hs[off+2:off+4], 0x1301)
++	off += 4
++	hs[off], hs[off+1] = 1, 0
++	off += 2
++	binary.BigEndian.PutUint16(hs[off:off+2], uint16(extsLen))
++	off += 2
++	binary.BigEndian.PutUint16(hs[off:off+2], 0x0000)
++	binary.BigEndian.PutUint16(hs[off+2:off+4], uint16(sniExtLen))
++	off += 4
++	binary.BigEndian.PutUint16(hs[off:off+2], uint16(1+2+len(sb)))
++	hs[off+2] = 0
++	binary.BigEndian.PutUint16(hs[off+3:off+5], uint16(len(sb)))
++	copy(hs[off+5:], sb)
++	off += sniExtLen
++	splitAt := off + 16
++	binary.BigEndian.PutUint16(hs[off:off+2], 0x0015)
++	binary.BigEndian.PutUint16(hs[off+2:off+4], uint16(padBodyLen))
++	off += 4 + padBodyLen
++	binary.BigEndian.PutUint16(hs[off:off+2], 0xfe0d)
++	binary.BigEndian.PutUint16(hs[off+2:off+4], uint16(len(echBody)))
++	off += 4
++	copy(hs[off:], echBody)
++
++	part1, part2 := hs[:splitAt], hs[splitAt:]
++	rec1 = make([]byte, 5+len(part1))
++	rec1[0], rec1[1], rec1[2] = 0x16, 0x03, 0x01
++	binary.BigEndian.PutUint16(rec1[3:5], uint16(len(part1)))
++	copy(rec1[5:], part1)
++
++	rec2 = make([]byte, 5+len(part2))
++	rec2[0], rec2[1], rec2[2] = 0x16, 0x03, 0x03
++	binary.BigEndian.PutUint16(rec2[3:5], uint16(len(part2)))
++	copy(rec2[5:], part2)
++	return rec1, rec2
++}
++
++func TestFakeIPUnmappedFailClosedVsAuthoritativePoolWithECH(t *testing.T) {
++	h := &stubOutHandler{tag: "proxy", done: make(chan struct{}, 4)}
++	d := &DefaultDispatcher{
++		ohm:    &stubOutMgr{def: h},
++		policy: stubPolicyMgr{},
++		fdns: &stubFakeDNS{
++			pool: netip.MustParsePrefix("100.120.0.0/16"),
++			m: map[string]string{
++				"198.18.0.50":  "auth-inner.example",
++				"100.120.0.50": "custom-pool-inner.example",
++			},
++		},
++	}
++
++	inst := new(core.Instance)
++	mkCtx := func() context.Context {
++		base := context.WithValue(context.Background(), core.XrayKey(1), inst)
++		return session.ContextWithContent(base, &session.Content{
++			SniffingRequest: session.SniffingRequest{
++				Enabled:                        true,
++				OverrideDestinationForProtocol: []string{"http", "tls", "quic", "fakedns"},
++				RouteOnly:                      false,
++			},
++		})
++	}
++
++	for _, rawIP := range []string{
++		"198.18.0.42",
++		"198.18.0.1",
++		"198.19.1.2",
++		"::ffff:198.18.0.42",
++		"::ffff:198.18.0.1",
++		"2001:2::42",
++		"fc00::42",
++		"100.120.0.99",
++		"::ffff:100.120.0.99",
++	} {
++		dest := net.TCPDestination(net.ParseAddress(rawIP), 443)
++		inLink, err := d.Dispatch(mkCtx(), dest)
++		if err != nil {
++			t.Fatal(err)
++		}
++		_ = inLink.Writer.WriteMultiBuffer(buf.MultiBuffer{buf.FromBytes(buildTestTLSClientHello("cloudflare-ech.com"))})
++		common.Close(inLink.Writer)
++	}
++	time.Sleep(50 * time.Millisecond)
++	if got := h.calls.Load(); got != 0 {
++		t.Fatalf("unmapped FakeIPs must fail closed with 0 outbound dispatches, got %d", got)
++	}
++
++	authDest := net.TCPDestination(net.ParseAddress("198.18.0.50"), 443)
++	inLink, err := d.Dispatch(mkCtx(), authDest)
++	if err != nil {
++		t.Fatal(err)
++	}
++	_ = inLink.Writer.WriteMultiBuffer(buf.MultiBuffer{buf.FromBytes(buildTestTLSClientHello("cloudflare-ech.com"))})
++	select {
++	case <-h.done:
++	case <-time.After(2 * time.Second):
++		t.Fatal("timed out waiting for authoritative FakeIP dispatch")
++	}
++	if got := h.calls.Load(); got != 1 {
++		t.Fatalf("expected 1 dispatch for authoritative FakeIP, got %d", got)
++	}
++	h.mu.Lock()
++	gotTarget := h.last.Target
++	gotRoute := h.last.RouteTarget
++	h.mu.Unlock()
++	if !gotTarget.Address.Family().IsDomain() || gotTarget.Address.Domain() != "auth-inner.example" {
++		t.Fatalf("Target.Address = %v, want domain auth-inner.example", gotTarget.Address)
++	}
++	if gotRoute.Address != nil && gotRoute.Address.String() != "auth-inner.example" {
++		t.Fatalf("RouteTarget.Address hijacked by ECH outer SNI: %v", gotRoute.Address)
++	}
++
++	v4in6 := net.IPAddress([]byte{0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xff, 0xff, 100, 120, 0, 50})
++	inLink2, err := d.Dispatch(mkCtx(), net.TCPDestination(v4in6, 443))
++	if err != nil {
++		t.Fatal(err)
++	}
++	_ = inLink2.Writer.WriteMultiBuffer(buf.MultiBuffer{buf.FromBytes(buildTestTLSClientHello("cloudflare-ech.com"))})
++	select {
++	case <-h.done:
++	case <-time.After(2 * time.Second):
++		t.Fatal("timed out waiting for ::ffff: custom-pool FakeIP dispatch")
++	}
++	h.mu.Lock()
++	gotTarget2 := h.last.Target
++	h.mu.Unlock()
++	if !gotTarget2.Address.Family().IsDomain() || gotTarget2.Address.Domain() != "custom-pool-inner.example" {
++		t.Fatalf("custom-pool Target.Address = %v, want domain custom-pool-inner.example", gotTarget2.Address)
++	}
++}
++
++type testInspectCursor struct {
++	mu      sync.Mutex
++	upBytes []byte
++	dnBytes []byte
++	done    atomic.Int32
++	blockBT bool
++}
++
++func (c *testInspectCursor) Step(up bool, chunk []byte) bool {
++	c.mu.Lock()
++	defer c.mu.Unlock()
++	if up {
++		c.upBytes = append(c.upBytes, chunk...)
++		if c.blockBT && len(c.upBytes) >= 68 && bytes.HasPrefix(c.upBytes, []byte("\x13BitTorrent protocol")) {
++			return true
++		}
++	} else {
++		c.dnBytes = append(c.dnBytes, chunk...)
++	}
++	return false
++}
++func (c *testInspectCursor) Done() { c.done.Add(1) }
++
++type testInspectCodec struct {
++	mu         sync.Mutex
++	lastFrame  ext.Frame
++	makeCursor func(in ext.Frame) ext.Cursor
++}
++
++func (c *testInspectCodec) Reset([]byte)                  {}
++func (c *testInspectCodec) Ready() bool                   { return true }
++func (c *testInspectCodec) Has(bool, string, string) bool { return false }
++func (c *testInspectCodec) MatchKey(string, string, string) (func(string) bool, bool) {
++	return nil, false
++}
++func (c *testInspectCodec) MatchAddr(string, string) (func(netip.Addr) bool, bool) {
++	return nil, false
++}
++func (c *testInspectCodec) Put(string, []string, []netip.Addr, uint32)      {}
++func (c *testInspectCodec) Note(string, netip.Addr, error)                  {}
++func (c *testInspectCodec) Wrap(conn stdnet.Conn, _ string, _ netip.Addr, _ func()) stdnet.Conn {
++	return conn
++}
++func (c *testInspectCodec) Exec([]string) (bool, int) { return false, 0 }
++func (c *testInspectCodec) Eval(in ext.Frame) (uint8, string, ext.Cursor) {
++	cp := in
++	cp.Buf = append([]byte(nil), in.Buf...)
++	c.mu.Lock()
++	c.lastFrame = cp
++	c.mu.Unlock()
++	if c.makeCursor != nil {
++		return ext.Mode0, "", c.makeCursor(cp)
++	}
++	return ext.Mode0, "", nil
++}
++
++func readAllMultiBuffer(r buf.Reader) ([]byte, error) {
++	var out []byte
++	for {
++		mb, err := r.ReadMultiBuffer()
++		for _, b := range mb {
++			if b != nil && !b.IsEmpty() {
++				out = append(out, b.Bytes()...)
++			}
++		}
++		buf.ReleaseMulti(mb)
++		if err != nil {
++			return out, err
++		}
++	}
++}
++
++func TestRound6WireEdgeCasesUnderRace(t *testing.T) {
++	defer ext.Bind(nil)
++
++	inst := new(core.Instance)
++	mkCtx := func(sniff bool) context.Context {
++		base := context.WithValue(context.Background(), core.XrayKey(1), inst)
++		return session.ContextWithContent(base, &session.Content{
++			SniffingRequest: session.SniffingRequest{
++				Enabled:                        sniff,
++				OverrideDestinationForProtocol: []string{"http", "tls", "quic", "fakedns"},
++				RouteOnly:                      false,
++			},
++		})
++	}
++
++	var curA *testInspectCursor
++	codec := &testInspectCodec{
++		makeCursor: func(_ ext.Frame) ext.Cursor {
++			curA = &testInspectCursor{}
++			return curA
++		},
++	}
++	ext.Bind(codec)
++
++	sshHandler := &stubOutHandler{
++		tag:  "proxy",
++		done: make(chan struct{}, 2),
++		fn: func(_ context.Context, link *transport.Link) {
++			_ = link.Writer.WriteMultiBuffer(buf.MultiBuffer{buf.FromBytes([]byte("SSH-2.0-OpenSSH_9.9\r\n"))})
++			reqBytes, _ := readAllMultiBuffer(link.Reader)
++			if string(reqBytes) == "HALF_CLOSE_CLIENT_EOF" {
++				_ = link.Writer.WriteMultiBuffer(buf.MultiBuffer{buf.FromBytes([]byte("PART1_"))})
++				_ = link.Writer.WriteMultiBuffer(buf.MultiBuffer{buf.FromBytes([]byte("PART2_OK"))})
++			}
++			common.Close(link.Writer)
++		},
++	}
++	d := &DefaultDispatcher{
++		ohm:    &stubOutMgr{def: sshHandler},
++		policy: stubPolicyMgr{},
++	}
++
++	inLink, err := d.Dispatch(mkCtx(true), net.TCPDestination(net.ParseAddress("198.51.100.25"), 22))
++	if err != nil {
++		t.Fatal(err)
++	}
++	mbBanner, err := inLink.Reader.(buf.TimeoutReader).ReadMultiBufferTimeout(2 * time.Second)
++	if err != nil {
++		t.Fatalf("server-first SSH banner failed: %v", err)
++	}
++	var gotBanner []byte
++	for _, b := range mbBanner {
++		gotBanner = append(gotBanner, b.Bytes()...)
++	}
++	buf.ReleaseMulti(mbBanner)
++	if string(gotBanner) != "SSH-2.0-OpenSSH_9.9\r\n" {
++		t.Fatalf("got banner %q", string(gotBanner))
++	}
++	_ = inLink.Writer.WriteMultiBuffer(buf.MultiBuffer{buf.FromBytes([]byte("HALF_CLOSE_"))})
++	_ = inLink.Writer.WriteMultiBuffer(buf.MultiBuffer{buf.FromBytes([]byte("CLIENT_EOF"))})
++	common.Close(inLink.Writer)
++	restDown, _ := readAllMultiBuffer(inLink.Reader)
++	if string(restDown) != "PART1_PART2_OK" {
++		t.Fatalf("TCP half-close downlink = %q, want PART1_PART2_OK", string(restDown))
++	}
++	<-sshHandler.done
++
++	var curBT *testInspectCursor
++	codec.makeCursor = func(in ext.Frame) ext.Cursor {
++		curBT = &testInspectCursor{blockBT: true}
++		if len(in.Buf) > 0 {
++			curBT.Step(true, in.Buf)
++		}
++		return curBT
++	}
++	var serverSawAfterBlock atomic.Int32
++	btHandler := &stubOutHandler{
++		tag:  "proxy",
++		done: make(chan struct{}, 2),
++		fn: func(_ context.Context, link *transport.Link) {
++			for {
++				mb, rErr := link.Reader.ReadMultiBuffer()
++				for _, b := range mb {
++					if b != nil {
++						serverSawAfterBlock.Add(int32(b.Len()))
++					}
++				}
++				buf.ReleaseMulti(mb)
++				if rErr != nil {
++					break
++				}
++			}
++			common.Close(link.Writer)
++		},
++	}
++	dBT := &DefaultDispatcher{ohm: &stubOutMgr{def: btHandler}, policy: stubPolicyMgr{}}
++	btLink, err := dBT.Dispatch(mkCtx(false), net.TCPDestination(net.ParseAddress("198.51.100.30"), 6881))
++	if err != nil {
++		t.Fatal(err)
++	}
++	btFull := append([]byte("\x13BitTorrent protocol"), bytes.Repeat([]byte{0x5A}, 48)...)
++	_ = btLink.Writer.WriteMultiBuffer(buf.MultiBuffer{buf.FromBytes(btFull[:7])})
++	time.Sleep(10 * time.Millisecond)
++	_ = btLink.Writer.WriteMultiBuffer(buf.MultiBuffer{buf.FromBytes(btFull[7:20])})
++	time.Sleep(10 * time.Millisecond)
++	_ = btLink.Writer.WriteMultiBuffer(buf.MultiBuffer{buf.FromBytes(btFull[20:68])})
++	<-btHandler.done
++	if serverSawAfterBlock.Load() >= 68 {
++		t.Fatalf("68th byte of split BitTorrent handshake must trigger block before forwarding, server got %d bytes", serverSawAfterBlock.Load())
++	}
++	if curBT == nil || curBT.done.Load() == 0 {
++		t.Fatal("inspect cursor Done() was not called exactly once on stream termination")
++	}
++
++	codec.makeCursor = nil
++	recHandler := &stubOutHandler{tag: "proxy", done: make(chan struct{}, 4)}
++	dRec := &DefaultDispatcher{
++		ohm:    &stubOutMgr{def: recHandler},
++		policy: stubPolicyMgr{},
++		fdns: &stubFakeDNS{
++			pool: netip.MustParsePrefix("100.120.0.0/16"),
++			m:    map[string]string{"100.120.0.77": "inner-ech-protected.example"},
++		},
++	}
++	rec1, rec2 := buildMultiRecordLateECHClientHello("public-ech-front.example")
++	echLink, err := dRec.Dispatch(mkCtx(true), net.TCPDestination(net.ParseAddress("100.120.0.77"), 443))
++	if err != nil {
++		t.Fatal(err)
++	}
++	_ = echLink.Writer.WriteMultiBuffer(buf.MultiBuffer{buf.FromBytes(rec1)})
++	time.Sleep(15 * time.Millisecond)
++	_ = echLink.Writer.WriteMultiBuffer(buf.MultiBuffer{buf.FromBytes(rec2)})
++	select {
++	case <-recHandler.done:
++	case <-time.After(2 * time.Second):
++		t.Fatal("timed out on multi-record late-ECH ClientHello")
++	}
++	recHandler.mu.Lock()
++	gotECHTarget := recHandler.last.Target
++	recHandler.mu.Unlock()
++	if !gotECHTarget.Address.Family().IsDomain() || gotECHTarget.Address.Domain() != "inner-ech-protected.example" {
++		t.Fatalf("multi-record ECH hijacked authoritative FakeIP target: %v", gotECHTarget.Address)
++	}
++
++	quicOverflow := make([]byte, 40000)
++	quicOverflow[0] = 0xc3
++	binary.BigEndian.PutUint32(quicOverflow[1:5], 0x00000001)
++	quicOverflow[5] = 8
++	quicOverflow[14] = 0
++	quicOverflow[15] = 0
++	quicOverflow[16] = 0xc0
++	quicOverflow[23] = 0xff
++	qLink, err := dRec.Dispatch(mkCtx(true), net.UDPDestination(net.ParseAddress("198.51.100.80"), 443))
++	if err != nil {
++		t.Fatal(err)
++	}
++	_ = qLink.Writer.WriteMultiBuffer(buf.MultiBuffer{buf.FromBytes(quicOverflow[:2048]), buf.FromBytes(quicOverflow[2048:4096])})
++	common.Close(qLink.Writer)
++	select {
++	case <-recHandler.done:
++	case <-time.After(2 * time.Second):
++		t.Fatal("timed out on QUIC Initial overflow datagram")
++	}
++}
+diff --git a/app/dispatcher/stats.go b/app/dispatcher/stats.go
+index 8fac019..da2ff4b 100644
+--- a/app/dispatcher/stats.go
++++ b/app/dispatcher/stats.go
+@@ -23,3 +23,9 @@ func (w *SizeStatWriter) Close() error {
+ func (w *SizeStatWriter) Interrupt() {
+ 	common.Interrupt(w.Writer)
+ }
++
++func (w *SizeStatWriter) Reset() {
++	if r, ok := w.Writer.(interface{ Reset() }); ok {
++		r.Reset()
++	}
++}
+diff --git a/app/dns/cache_controller.go b/app/dns/cache_controller.go
+index 6e2fd6c..ca9cc59 100644
+--- a/app/dns/cache_controller.go
++++ b/app/dns/cache_controller.go
+@@ -3,12 +3,16 @@ package dns
+ import (
+ 	"context"
+ 	go_errors "errors"
++	"math"
++	"net/netip"
+ 	"runtime"
++	"strings"
+ 	"sync"
+ 	"time"
+ 
+ 	"github.com/xtls/xray-core/common"
+ 	"github.com/xtls/xray-core/common/errors"
++	"github.com/xtls/xray-core/common/serial/ext"
+ 	"github.com/xtls/xray-core/common/signal/pubsub"
+ 	"github.com/xtls/xray-core/common/task"
+ 	dns_feature "github.com/xtls/xray-core/features/dns"
+@@ -124,14 +128,18 @@ func (c *CacheController) writeAndShrink(expiredKeys []string) {
+ 		if rec == nil {
+ 			continue
+ 		}
+-		if rec.A != nil && rec.A.Expire.Before(now) {
+-			rec.A = nil
++		// Readers keep snapshots beyond RUnlock; never mutate a published record.
++		a, aaaa := rec.A, rec.AAAA
++		if a != nil && a.Expire.Before(now) {
++			a = nil
+ 		}
+-		if rec.AAAA != nil && rec.AAAA.Expire.Before(now) {
+-			rec.AAAA = nil
++		if aaaa != nil && aaaa.Expire.Before(now) {
++			aaaa = nil
+ 		}
+-		if rec.A == nil && rec.AAAA == nil {
++		if a == nil && aaaa == nil {
+ 			delete(c.ips, domain)
++		} else if a != rec.A || aaaa != rec.AAAA {
++			c.ips[domain] = &record{A: a, AAAA: aaaa}
+ 		}
+ 	}
+ 
+@@ -244,6 +252,12 @@ func (c *CacheController) flush(batch []migrationEntry) {
+ 
+ func (c *CacheController) updateRecord(req *dnsRequest, rep *IPRecord) {
+ 	rtt := time.Since(req.start)
++	if rep.RCode == dnsmessage.RCodeServerFailure {
++		// Transient handover failures are not negative answers (RFC 9520).
++		short := *rep
++		short.Expire = time.Now().Add(time.Second)
++		rep = &short
++	}
+ 
+ 	switch req.reqType {
+ 	case dnsmessage.TypeA:
+@@ -252,6 +266,26 @@ func (c *CacheController) updateRecord(req *dnsRequest, rep *IPRecord) {
+ 		c.pub.Publish(req.domain+"6", rep)
+ 	}
+ 
++	if h := ext.Default; h != nil && rep.RCode == dnsmessage.RCodeSuccess && (len(rep.IP) > 0 || len(rep.CNAME) > 0) {
++		dom := strings.TrimSuffix(req.domain, ".")
++		if dom != "" {
++			var ips []netip.Addr
++			if len(rep.IP) > 0 {
++				ips = make([]netip.Addr, 0, len(rep.IP))
++				for _, rawIP := range rep.IP {
++					if addr, ok := netip.AddrFromSlice(rawIP); ok {
++						ips = append(ips, addr.Unmap())
++					}
++				}
++			}
++			ttl := uint32(1)
++			if until := time.Until(rep.Expire).Seconds(); until > 1 {
++				ttl = uint32(math.Ceil(until))
++			}
++			h.Put(dom, rep.CNAME, ips, ttl)
++		}
++	}
++
+ 	if c.disableCache {
+ 		errors.LogInfo(context.Background(), c.name, " got answer: ", req.domain, " ", req.reqType, " -> ", rep.IP, ", rtt: ", rtt)
+ 		return
+@@ -267,6 +301,26 @@ func (c *CacheController) updateRecord(req *dnsRequest, rep *IPRecord) {
+ 		dirtyRec = c.dirtyips[req.domain]
+ 	}
+ 
++	// A delayed failure must not replace a fresh success for the same family.
++	if rep.RCode == dnsmessage.RCodeServerFailure {
++		for _, old := range []*record{oldRec, dirtyRec} {
++			if old == nil {
++				continue
++			}
++			current := old.A
++			if req.reqType == dnsmessage.TypeAAAA {
++				current = old.AAAA
++			}
++			if current != nil {
++				if current.RCode == dnsmessage.RCodeSuccess && current.Expire.After(time.Now()) {
++					c.Unlock()
++					return
++				}
++				break
++			}
++		}
++	}
++
+ 	var pubRecord *IPRecord
+ 	var pubSuffix string
+ 
+@@ -316,6 +370,22 @@ func (c *CacheController) findRecords(domain string) *record {
+ 	if rec == nil && c.dirtyips != nil {
+ 		rec = c.dirtyips[domain]
+ 	}
++	// Do not serve expired failures as stale; keep the other family intact.
++	if rec != nil {
++		expired := func(r *IPRecord) bool {
++			return r != nil && r.RCode == dnsmessage.RCodeServerFailure && !r.Expire.After(time.Now())
++		}
++		if expired(rec.A) || expired(rec.AAAA) {
++			snapshot := *rec
++			if expired(snapshot.A) {
++				snapshot.A = nil
++			}
++			if expired(snapshot.AAAA) {
++				snapshot.AAAA = nil
++			}
++			return &snapshot
++		}
++	}
+ 	return rec
+ }
+ 
+diff --git a/app/dns/dnscommon.go b/app/dns/dnscommon.go
+index 10597d5..b097e81 100644
+--- a/app/dns/dnscommon.go
++++ b/app/dns/dnscommon.go
+@@ -39,6 +39,7 @@ type IPRecord struct {
+ 	Expire    time.Time
+ 	RCode     dnsmessage.RCode
+ 	RawHeader *dnsmessage.Header
++	CNAME     []string
+ }
+ 
+ func (r *IPRecord) getIPs() ([]net.IP, int32, error) {
+@@ -244,6 +245,16 @@ L:
+ 			if len(newIP) == net.IPv6len {
+ 				ipRecord.IP = append(ipRecord.IP, newIP)
+ 			}
++		case dnsmessage.TypeCNAME:
++			ans, err := parser.CNAMEResource()
++			if err != nil {
++				errors.LogInfoInner(context.Background(), err, "failed to parse CNAME record for domain: ", ah.Name)
++				break L
++			}
++			cname := strings.TrimSuffix(ans.CNAME.String(), ".")
++			if cname != "" {
++				ipRecord.CNAME = append(ipRecord.CNAME, cname)
++			}
+ 		default:
+ 			if err := parser.SkipAnswer(); err != nil {
+ 				errors.LogInfoInner(context.Background(), err, "failed to skip answer")
+diff --git a/app/dns/dnscommon_test.go b/app/dns/dnscommon_test.go
+index 64e9876..7f449a0 100644
+--- a/app/dns/dnscommon_test.go
++++ b/app/dns/dnscommon_test.go
+@@ -54,7 +54,7 @@ func Test_parseResponse(t *testing.T) {
+ 	}{
+ 		{
+ 			"empty",
+-			&IPRecord{0, []net.IP(nil), time.Time{}, dnsmessage.RCodeSuccess, nil},
++			&IPRecord{0, []net.IP(nil), time.Time{}, dnsmessage.RCodeSuccess, nil, nil},
+ 			false,
+ 		},
+ 		{
+@@ -70,12 +70,20 @@ func Test_parseResponse(t *testing.T) {
+ 				time.Time{},
+ 				dnsmessage.RCodeSuccess,
+ 				nil,
++				[]string{"m.test.google.com", "fake.google.com"},
+ 			},
+ 			false,
+ 		},
+ 		{
+ 			"aaaa record",
+-			&IPRecord{2, []net.IP{net.ParseIP("2001:4860:4860::8888"), net.ParseIP("2001:4860:4860::8844")}, time.Time{}, dnsmessage.RCodeSuccess, nil},
++			&IPRecord{
++				2,
++				[]net.IP{net.ParseIP("2001:4860:4860::8888"), net.ParseIP("2001:4860:4860::8844")},
++				time.Time{},
++				dnsmessage.RCodeSuccess,
++				nil,
++				[]string{"m.test.google.com", "fake.google.com", "m.test.google.com", "test.google.com"},
++			},
+ 			false,
+ 		},
+ 	}
+diff --git a/app/dns/ext_hook_test.go b/app/dns/ext_hook_test.go
+new file mode 100644
+index 0000000..f15a1ad
+--- /dev/null
++++ b/app/dns/ext_hook_test.go
+@@ -0,0 +1,174 @@
++package dns
++
++import (
++	stdnet "net"
++	"net/netip"
++	"slices"
++	"testing"
++	"time"
++
++	"github.com/xtls/xray-core/common/serial/ext"
++	"golang.org/x/net/dns/dnsmessage"
++)
++
++type dnsHookSpy struct {
++	domain string
++	cnames []string
++	ips    []netip.Addr
++	ttl    uint32
++}
++
++func (s *dnsHookSpy) Reset([]byte)                  {}
++func (s *dnsHookSpy) Ready() bool                   { return false }
++func (s *dnsHookSpy) Has(bool, string, string) bool { return false }
++func (s *dnsHookSpy) MatchKey(string, string, string) (func(string) bool, bool) {
++	return nil, false
++}
++func (s *dnsHookSpy) MatchAddr(string, string) (func(netip.Addr) bool, bool) { return nil, false }
++func (s *dnsHookSpy) Put(domain string, cnames []string, ips []netip.Addr, ttl uint32) {
++	s.domain = domain
++	s.cnames = slices.Clone(cnames)
++	s.ips = slices.Clone(ips)
++	s.ttl = ttl
++}
++func (s *dnsHookSpy) Eval(ext.Frame) (uint8, string, ext.Cursor) {
++	return ext.Mode0, "", nil
++}
++func (s *dnsHookSpy) Wrap(c stdnet.Conn, _ string, _ netip.Addr, _ func()) stdnet.Conn {
++	return c
++}
++func (s *dnsHookSpy) Note(string, netip.Addr, error) {}
++func (s *dnsHookSpy) Exec([]string) (bool, int)      { return false, 0 }
++
++func TestParseResponseCNAMEAndPut(t *testing.T) {
++	var b dnsmessage.Builder
++	buf := make([]byte, 0, 512)
++	b = dnsmessage.NewBuilder(buf, dnsmessage.Header{ID: 42, Response: true})
++	if err := b.StartQuestions(); err != nil {
++		t.Fatal(err)
++	}
++	qName := dnsmessage.MustNewName("app.example.com.")
++	if err := b.Question(dnsmessage.Question{Name: qName, Type: dnsmessage.TypeA, Class: dnsmessage.ClassINET}); err != nil {
++		t.Fatal(err)
++	}
++	if err := b.StartAnswers(); err != nil {
++		t.Fatal(err)
++	}
++	cName := dnsmessage.MustNewName("edge.cdn.ru.")
++	if err := b.CNAMEResource(
++		dnsmessage.ResourceHeader{Name: qName, Type: dnsmessage.TypeCNAME, Class: dnsmessage.ClassINET, TTL: 120},
++		dnsmessage.CNAMEResource{CNAME: cName},
++	); err != nil {
++		t.Fatal(err)
++	}
++	if err := b.AResource(
++		dnsmessage.ResourceHeader{Name: cName, Type: dnsmessage.TypeA, Class: dnsmessage.ClassINET, TTL: 90},
++		dnsmessage.AResource{A: [4]byte{77, 88, 55, 66}},
++	); err != nil {
++		t.Fatal(err)
++	}
++	wire, err := b.Finish()
++	if err != nil {
++		t.Fatal(err)
++	}
++
++	rec, err := parseResponse(wire)
++	if err != nil {
++		t.Fatalf("parseResponse: %v", err)
++	}
++	if !slices.Equal(rec.CNAME, []string{"edge.cdn.ru"}) {
++		t.Fatalf("rec.CNAME = %v, want [edge.cdn.ru]", rec.CNAME)
++	}
++
++	spy := &dnsHookSpy{}
++	ext.Bind(spy)
++	t.Cleanup(func() { ext.Bind(nil) })
++
++	cc := NewCacheController("test", false, false, 0)
++	cc.updateRecord(&dnsRequest{
++		reqType: dnsmessage.TypeA,
++		domain:  "app.example.com.",
++		start:   time.Now(),
++	}, rec)
++
++	if spy.domain != "app.example.com" {
++		t.Fatalf("spy.domain = %q, want app.example.com", spy.domain)
++	}
++	if !slices.Equal(spy.cnames, []string{"edge.cdn.ru"}) {
++		t.Fatalf("spy.cnames = %v, want [edge.cdn.ru]", spy.cnames)
++	}
++	wantIP := netip.MustParseAddr("77.88.55.66")
++	if len(spy.ips) != 1 || spy.ips[0] != wantIP || !spy.ips[0].Is4() {
++		t.Fatalf("spy.ips = %v, want [77.88.55.66]", spy.ips)
++	}
++	if spy.ttl < 85 || spy.ttl > 95 {
++		t.Fatalf("spy.ttl = %d, want ~90", spy.ttl)
++	}
++}
++
++func TestCacheSnapshotSurvivesCleanup(t *testing.T) {
++	const domain = "snapshot.invalid."
++	c := NewCacheController("test", false, false, 0)
++	expired := &IPRecord{Expire: time.Now().Add(-time.Hour)}
++	live := &IPRecord{Expire: time.Now().Add(time.Hour)}
++	c.ips[domain] = &record{A: expired, AAAA: live}
++	held := c.findRecords(domain)
++	done := make(chan struct{})
++	go func() {
++		c.writeAndShrink([]string{domain})
++		close(done)
++	}()
++	a := held.A
++	<-done
++	if a != expired || held.A != expired || held.AAAA != live {
++		t.Fatal("cleanup modified a published cache snapshot")
++	}
++	if next := c.findRecords(domain); next == nil || next.A != nil || next.AAAA != live {
++		t.Fatalf("bad next snapshot: %#v", next)
++	}
++}
++
++func TestSERVFAILRecovery(t *testing.T) {
++	const domain = "handover.invalid."
++	spy := &dnsHookSpy{}
++	previous := ext.Default
++	ext.Bind(spy)
++	t.Cleanup(func() { ext.Bind(previous) })
++	c := NewCacheController("test", false, true, 0)
++	wire, err := (&dnsmessage.Message{Header: dnsmessage.Header{
++		Response: true, RCode: dnsmessage.RCodeServerFailure,
++	}}).Pack()
++	if err != nil {
++		t.Fatal(err)
++	}
++	rep, err := parseResponse(wire)
++	if err != nil {
++		t.Fatal(err)
++	}
++	rep.CNAME = []string{"alias.invalid"}
++	req := &dnsRequest{reqType: dnsmessage.TypeAAAA, domain: domain, start: time.Now()}
++	c.updateRecord(req, rep)
++	if got := c.findRecords(domain); got == nil || got.AAAA == nil || got.AAAA.RCode != dnsmessage.RCodeServerFailure {
++		t.Fatal("missing short-lived SERVFAIL")
++	} else if ttl := time.Until(got.AAAA.Expire); ttl <= 0 || ttl > time.Second {
++		t.Errorf("SERVFAIL ttl = %s", ttl)
++	}
++	if spy.domain != "" {
++		t.Error("learned CNAME from SERVFAIL")
++	}
++	expired := *rep
++	expired.Expire = time.Now().Add(-time.Minute)
++	live := &IPRecord{Expire: time.Now().Add(time.Hour)}
++	c.ips[domain] = &record{A: live, AAAA: &expired}
++	if got := c.findRecords(domain); got == nil || got.A != live || got.AAAA != nil {
++		t.Error("expired SERVFAIL visible to serveStale, or A lost")
++	}
++	c.ips[domain] = &record{A: &expired, AAAA: live}
++	if got := c.findRecords(domain); got == nil || got.AAAA != live || got.A != nil {
++		t.Error("expired SERVFAIL visible to serveStale, or AAAA lost")
++	}
++	c.updateRecord(req, rep)
++	if got := c.findRecords(domain); got == nil || got.AAAA != live {
++		t.Error("late SERVFAIL overwrote a fresh successful answer")
++	}
++}
+diff --git a/common/geodata/domain_registry.go b/common/geodata/domain_registry.go
+index 1bcc333..6d109bb 100644
+--- a/common/geodata/domain_registry.go
++++ b/common/geodata/domain_registry.go
+@@ -6,6 +6,7 @@ import (
+ 	"sync/atomic"
+ 
+ 	"github.com/xtls/xray-core/common/errors"
++	"github.com/xtls/xray-core/common/serial/ext"
+ 	"github.com/xtls/xray-core/common/utils"
+ 	"github.com/xtls/xray-core/common/uuid"
+ )
+@@ -20,7 +21,7 @@ func (r *DomainRegistry) BuildDomainMatcher(rules []*DomainRule) (DomainMatcher,
+ 	r.mu.Lock()
+ 	defer r.mu.Unlock()
+ 
+-	m, err := r.factory.BuildMatcher(rules)
++	m, err := buildDomainMatcher(r.factory, rules)
+ 	if err != nil {
+ 		return nil, err
+ 	}
+@@ -48,7 +49,7 @@ func (r *DomainRegistry) Reload() error {
+ 	}
+ 	reloaded := make([]reloadEntry, len(matchers))
+ 	for i, d := range matchers {
+-		m, err := factory.BuildMatcher(d.rules)
++		m, err := buildDomainMatcher(factory, d.rules)
+ 		if err != nil {
+ 			errors.LogErrorInner(context.Background(), err, "failed to reload GeoSite data for domain matcher ", i)
+ 			return err
+@@ -100,3 +101,81 @@ func NewDynamicDomainMatcher(rules []*DomainRule, matcher DomainMatcher) *Dynami
+ 	d.Reload(matcher)
+ 	return d
+ }
++
++type hookSiteEntry struct {
++	idx   uint32
++	match func(string) bool
++}
++
++type hookDomainMatcher struct {
++	base    DomainMatcher
++	baseIdx []uint32
++	hooks   []hookSiteEntry
++}
++
++func (m *hookDomainMatcher) Match(input string) []uint32 {
++	var out []uint32
++	if m.base != nil {
++		sub := m.base.Match(input)
++		if len(sub) > 0 {
++			out = make([]uint32, len(sub), len(sub)+len(m.hooks))
++			for i, idx := range sub {
++				out[i] = m.baseIdx[idx]
++			}
++		}
++	}
++	for _, h := range m.hooks {
++		if h.match(input) {
++			out = append(out, h.idx)
++		}
++	}
++	return out
++}
++
++func (m *hookDomainMatcher) MatchAny(input string) bool {
++	if m.base != nil && m.base.MatchAny(input) {
++		return true
++	}
++	for _, h := range m.hooks {
++		if h.match(input) {
++			return true
++		}
++	}
++	return false
++}
++
++func buildDomainMatcher(factory DomainMatcherFactory, rules []*DomainRule) (DomainMatcher, error) {
++	h := ext.Default
++	if h == nil || !h.Ready() || len(rules) == 0 {
++		return factory.BuildMatcher(rules)
++	}
++	var hooks []hookSiteEntry
++	var restRules []*DomainRule
++	var restIdx []uint32
++	for i, r := range rules {
++		if gs, ok := r.Value.(*DomainRule_Geosite); ok {
++			if fn, ok := h.MatchKey(gs.Geosite.File, gs.Geosite.Code, gs.Geosite.Attrs); ok && fn != nil {
++				hooks = append(hooks, hookSiteEntry{idx: uint32(i), match: fn})
++				continue
++			}
++		}
++		restRules = append(restRules, r)
++		restIdx = append(restIdx, uint32(i))
++	}
++	if len(hooks) == 0 {
++		return factory.BuildMatcher(rules)
++	}
++	var base DomainMatcher
++	if len(restRules) > 0 {
++		var err error
++		base, err = factory.BuildMatcher(restRules)
++		if err != nil {
++			return nil, err
++		}
++	}
++	return &hookDomainMatcher{
++		base:    base,
++		baseIdx: restIdx,
++		hooks:   hooks,
++	}, nil
++}
+diff --git a/common/geodata/ext_hook_test.go b/common/geodata/ext_hook_test.go
+new file mode 100644
+index 0000000..2bd4f9a
+--- /dev/null
++++ b/common/geodata/ext_hook_test.go
+@@ -0,0 +1,157 @@
++package geodata_test
++
++import (
++	stdnet "net"
++	"net/netip"
++	"slices"
++	"strings"
++	"testing"
++
++	"github.com/xtls/xray-core/common/geodata"
++	xnet "github.com/xtls/xray-core/common/net"
++	"github.com/xtls/xray-core/common/serial/ext"
++)
++
++type geoMockProvider struct {
++	sites map[string]func(string) bool
++	ips   map[string]func(netip.Addr) bool
++}
++
++func (m *geoMockProvider) Reset([]byte) {}
++func (m *geoMockProvider) Ready() bool  { return true }
++func (m *geoMockProvider) Has(isIP bool, file, code string) bool {
++	if isIP {
++		_, ok := m.ips[code]
++		return ok
++	}
++	_, ok := m.sites[code]
++	return ok
++}
++func (m *geoMockProvider) MatchKey(file, code, attrs string) (func(string) bool, bool) {
++	key := code
++	if attrs != "" {
++		key = code + "@" + attrs
++	}
++	fn, ok := m.sites[key]
++	return fn, ok
++}
++func (m *geoMockProvider) MatchAddr(file, code string) (func(netip.Addr) bool, bool) {
++	fn, ok := m.ips[code]
++	return fn, ok
++}
++func (m *geoMockProvider) Put(string, []string, []netip.Addr, uint32) {}
++func (m *geoMockProvider) Eval(ext.Frame) (uint8, string, ext.Cursor) {
++	return ext.Mode0, "", nil
++}
++func (m *geoMockProvider) Wrap(c stdnet.Conn, _ string, _ netip.Addr, _ func()) stdnet.Conn {
++	return c
++}
++func (m *geoMockProvider) Note(string, netip.Addr, error) {}
++func (m *geoMockProvider) Exec([]string) (bool, int)      { return false, 0 }
++
++func TestFilelessGeoSiteExactIndicesAndGeoIPNegUnion(t *testing.T) {
++	t.Setenv("XRAY_LOCATION_ASSET", t.TempDir())
++	ruPrefix := netip.MustParsePrefix("77.88.0.0/16")
++	privPrefix := netip.MustParsePrefix("10.0.0.0/8")
++
++	mock := &geoMockProvider{
++		sites: map[string]func(string) bool{
++			"CATEGORY-RU": func(s string) bool {
++				return strings.HasSuffix(s, ".ru") || s == "ru"
++			},
++			"GOOGLE": func(s string) bool {
++				return s == "google.com" || strings.HasSuffix(s, ".google.com")
++			},
++			"GOOGLE@ads": func(s string) bool {
++				return s == "ads.google.com"
++			},
++		},
++		ips: map[string]func(netip.Addr) bool{
++			"RU":      ruPrefix.Contains,
++			"PRIVATE": privPrefix.Contains,
++		},
++	}
++	ext.Bind(mock)
++	t.Cleanup(func() { ext.Bind(nil) })
++
++	// 1. Unknown token without .dat on disk must fail at rule parse time.
++	if _, err := geodata.ParseDomainRules([]string{"geosite:unknown-token"}, geodata.Domain_Substr); err == nil {
++		t.Fatalf("expected error for unknown geosite token")
++	}
++	if _, err := geodata.ParseIPRules([]string{"geoip:unknown-token"}); err == nil {
++		t.Fatalf("expected error for unknown geoip token")
++	}
++
++	// 2. Mixed custom + geosite rules MUST preserve exact uint32 indices for DNS sortClients and StaticHosts.
++	domRules, err := geodata.ParseDomainRules([]string{
++		"full:ads.google.com", // idx 0 (custom)
++		"geosite:category-ru", // idx 1 (hook)
++		"domain:ya.ru",        // idx 2 (custom)
++		"geosite:google@ads",  // idx 3 (hook with attr)
++	}, geodata.Domain_Domain)
++	if err != nil {
++		t.Fatalf("ParseDomainRules failed without .dat on disk: %v", err)
++	}
++	dm, err := geodata.DomainReg.BuildDomainMatcher(domRules)
++	if err != nil {
++		t.Fatalf("BuildDomainMatcher failed: %v", err)
++	}
++
++	gotAds := dm.Match("ads.google.com")
++	slices.Sort(gotAds)
++	if !slices.Equal(gotAds, []uint32{0, 3}) {
++		t.Fatalf("ads.google.com indices = %v, want [0 3]", gotAds)
++	}
++
++	gotYa := dm.Match("mail.ya.ru")
++	slices.Sort(gotYa)
++	if !slices.Equal(gotYa, []uint32{1, 2}) {
++		t.Fatalf("mail.ya.ru indices = %v, want [1 2]", gotYa)
++	}
++
++	gotRu := dm.Match("sber.ru")
++	if !slices.Equal(gotRu, []uint32{1}) {
++		t.Fatalf("sber.ru indices = %v, want [1]", gotRu)
++	}
++	if dm.MatchAny("example.org") {
++		t.Fatalf("example.org should not match")
++	}
++
++	// 3. negGeoip union inversion: [!geoip:ru, !geoip:private] must mean !(ip in (ru U private)).
++	negRules, err := geodata.ParseIPRules([]string{"!geoip:ru", "!geoip:private"})
++	if err != nil {
++		t.Fatalf("ParseIPRules negGeoip failed: %v", err)
++	}
++	negMatcher, err := geodata.IPReg.BuildIPMatcher(negRules)
++	if err != nil {
++		t.Fatalf("BuildIPMatcher negGeoip failed: %v", err)
++	}
++	ipRU := xnet.ParseIP("77.88.55.80")
++	ipPriv := xnet.ParseIP("10.1.2.3")
++	ipUS := xnet.ParseIP("8.8.8.8")
++
++	if negMatcher.Match(ipRU) {
++		t.Fatalf("77.88.55.80 is in RU, must NOT match !(RU U PRIVATE)")
++	}
++	if negMatcher.Match(ipPriv) {
++		t.Fatalf("10.1.2.3 is in PRIVATE, must NOT match !(RU U PRIVATE)")
++	}
++	if !negMatcher.Match(ipUS) {
++		t.Fatalf("8.8.8.8 is outside RU and PRIVATE, MUST match !(RU U PRIVATE)")
++	}
++
++	// 4. FilterIPs for app/dns/nameserver.go + positive mixed custom CIDR + hook geoip.
++	posRules, err := geodata.ParseIPRules([]string{"1.1.1.0/24", "geoip:ru"})
++	if err != nil {
++		t.Fatalf("ParseIPRules pos failed: %v", err)
++	}
++	posMatcher, err := geodata.IPReg.BuildIPMatcher(posRules)
++	if err != nil {
++		t.Fatalf("BuildIPMatcher pos failed: %v", err)
++	}
++	ipCF := xnet.ParseIP("1.1.1.1")
++	matched, unmatched := posMatcher.FilterIPs([]xnet.IP{ipRU, ipUS, ipCF, nil})
++	if len(matched) != 2 || len(unmatched) != 1 || !unmatched[0].Equal(ipUS) {
++		t.Fatalf("FilterIPs unexpected: matched=%v unmatched=%v", matched, unmatched)
++	}
++}
+diff --git a/common/geodata/geodat_loader.go b/common/geodata/geodat_loader.go
+index 7c41f19..a5f1b9d 100644
+--- a/common/geodata/geodat_loader.go
++++ b/common/geodata/geodat_loader.go
+@@ -11,11 +11,36 @@ import (
+ 
+ 	"github.com/xtls/xray-core/common/errors"
+ 	"github.com/xtls/xray-core/common/platform/filesystem"
++	"github.com/xtls/xray-core/common/serial/ext"
+ 
+ 	"google.golang.org/protobuf/encoding/protowire"
+ 	"google.golang.org/protobuf/proto"
+ )
+ 
++func checkGeoFile(isIP bool, file, code string) error {
++	if h := ext.Default; h != nil && h.Ready() {
++		if strings.EqualFold(file, DefaultGeoIPDat) || strings.EqualFold(file, DefaultGeoSiteDat) {
++			if h.Has(isIP, file, code) {
++				return nil
++			}
++			return checkFile(file, code)
++		}
++		r, size, err := filesystem.OpenAsset(file)
++		if err != nil {
++			if h.Has(isIP, file, code) {
++				return nil
++			}
++			return errors.New("failed to open ", file).Base(err)
++		}
++		defer r.Close()
++		if _, err := find(r, []byte(code), false, size); err != nil {
++			return errors.New("failed to check code ", code, " from ", file).Base(err)
++		}
++		return nil
++	}
++	return checkFile(file, code)
++}
++
+ func checkFile(file, code string) error {
+ 	r, size, err := filesystem.OpenAsset(file)
+ 	if err != nil {
+diff --git a/common/geodata/ip_matcher.go b/common/geodata/ip_matcher.go
+index 703b649..5349178 100644
+--- a/common/geodata/ip_matcher.go
++++ b/common/geodata/ip_matcher.go
+@@ -11,6 +11,7 @@ import (
+ 
+ 	"github.com/xtls/xray-core/common/errors"
+ 	"github.com/xtls/xray-core/common/net"
++	"github.com/xtls/xray-core/common/serial/ext"
+ 	"github.com/xtls/xray-core/common/utils"
+ 
+ 	"go4.org/netipx"
+@@ -975,6 +976,7 @@ func buildOptimizedIPMatcher(f *IPSetFactory, rules []*IPRule) (IPMatcher, error
+ 	}
+ 
+ 	subs := make([]*HeuristicIPMatcher, 0, 4)
++	var hookSubs []IPMatcher
+ 
+ 	if len(posCustom) > 0 {
+ 		ipset, err := f.CreateFromCIDRs(posCustom)
+@@ -992,20 +994,86 @@ func buildOptimizedIPMatcher(f *IPSetFactory, rules []*IPRule) (IPMatcher, error
+ 		subs = append(subs, &HeuristicIPMatcher{ipset: ipset, reverse: true})
+ 	}
+ 
++	h := ext.Default
++	geoActive := h != nil && h.Ready()
++
+ 	if len(posGeoip) > 0 {
+-		ipset, err := f.GetOrCreateFromGeoIPRules(posGeoip)
+-		if err != nil {
+-			return nil, err
++		if geoActive {
++			var fns []func(netip.Addr) bool
++			var disk []*GeoIPRule
++			for _, r := range posGeoip {
++				if fn, ok := h.MatchAddr(r.File, r.Code); ok && fn != nil {
++					fns = append(fns, fn)
++				} else {
++					disk = append(disk, r)
++				}
++			}
++			if len(disk) > 0 {
++				ipset, err := f.GetOrCreateFromGeoIPRules(disk)
++				if err != nil {
++					return nil, err
++				}
++				subs = append(subs, &HeuristicIPMatcher{ipset: ipset, reverse: false})
++			}
++			if len(fns) > 0 {
++				hookSubs = append(hookSubs, &hookIPMatcher{fns: fns, reverse: false})
++			}
++		} else {
++			ipset, err := f.GetOrCreateFromGeoIPRules(posGeoip)
++			if err != nil {
++				return nil, err
++			}
++			subs = append(subs, &HeuristicIPMatcher{ipset: ipset, reverse: false})
+ 		}
+-		subs = append(subs, &HeuristicIPMatcher{ipset: ipset, reverse: false})
+ 	}
+ 
+ 	if len(negGeoip) > 0 {
+-		ipset, err := f.GetOrCreateFromGeoIPRules(negGeoip)
+-		if err != nil {
+-			return nil, err
++		if geoActive {
++			var fns []func(netip.Addr) bool
++			var disk []*GeoIPRule
++			for _, r := range negGeoip {
++				if fn, ok := h.MatchAddr(r.File, r.Code); ok && fn != nil {
++					fns = append(fns, fn)
++				} else {
++					disk = append(disk, r)
++				}
++			}
++			if len(fns) == 0 {
++				ipset, err := f.GetOrCreateFromGeoIPRules(negGeoip)
++				if err != nil {
++					return nil, err
++				}
++				subs = append(subs, &HeuristicIPMatcher{ipset: ipset, reverse: true})
++			} else {
++				if len(disk) > 0 {
++					ipset, err := f.GetOrCreateFromGeoIPRules(disk)
++					if err != nil {
++						return nil, err
++					}
++					hm := &HeuristicIPMatcher{ipset: ipset}
++					fns = append(fns, hm.matchAddr)
++				}
++				hookSubs = append(hookSubs, &hookIPMatcher{fns: fns, reverse: true})
++			}
++		} else {
++			ipset, err := f.GetOrCreateFromGeoIPRules(negGeoip)
++			if err != nil {
++				return nil, err
++			}
++			subs = append(subs, &HeuristicIPMatcher{ipset: ipset, reverse: true})
+ 		}
+-		subs = append(subs, &HeuristicIPMatcher{ipset: ipset, reverse: true})
++	}
++
++	if len(hookSubs) > 0 {
++		all := make([]IPMatcher, 0, len(subs)+len(hookSubs))
++		for _, s := range subs {
++			all = append(all, s)
++		}
++		all = append(all, hookSubs...)
++		if len(all) == 1 {
++			return all[0], nil
++		}
++		return &GeneralMultiIPMatcher{matchers: all}, nil
+ 	}
+ 
+ 	switch len(subs) {
+@@ -1018,6 +1086,83 @@ func buildOptimizedIPMatcher(f *IPSetFactory, rules []*IPRule) (IPMatcher, error
+ 	}
+ }
+ 
++type hookIPMatcher struct {
++	fns     []func(netip.Addr) bool
++	reverse bool
++}
++
++func (m *hookIPMatcher) matchAddr(addr netip.Addr) bool {
++	addr = addr.Unmap()
++	if !addr.IsValid() {
++		return false
++	}
++	inSet := false
++	for _, fn := range m.fns {
++		if fn(addr) {
++			inSet = true
++			break
++		}
++	}
++	return inSet != m.reverse
++}
++
++func (m *hookIPMatcher) Match(ip net.IP) bool {
++	ipx, ok := netipx.FromStdIP(ip)
++	if !ok {
++		return false
++	}
++	return m.matchAddr(ipx)
++}
++
++func (m *hookIPMatcher) AnyMatch(ips []net.IP) bool {
++	for _, ip := range ips {
++		if m.Match(ip) {
++			return true
++		}
++	}
++	return false
++}
++
++func (m *hookIPMatcher) Matches(ips []net.IP) bool {
++	if len(ips) == 0 {
++		return false
++	}
++	for _, ip := range ips {
++		if !m.Match(ip) {
++			return false
++		}
++	}
++	return true
++}
++
++func (m *hookIPMatcher) FilterIPs(ips []net.IP) (matched []net.IP, unmatched []net.IP) {
++	if len(ips) == 0 {
++		return []net.IP{}, []net.IP{}
++	}
++	matched = make([]net.IP, 0, len(ips))
++	unmatched = make([]net.IP, 0, len(ips))
++	for _, ip := range ips {
++		ipx, ok := netipx.FromStdIP(ip)
++		if !ok {
++			continue
++		}
++		if m.matchAddr(ipx) {
++			matched = append(matched, ip)
++		} else {
++			unmatched = append(unmatched, ip)
++		}
++	}
++	return
++}
++
++func (m *hookIPMatcher) ToggleReverse() {
++	m.reverse = !m.reverse
++}
++
++func (m *hookIPMatcher) SetReverse(reverse bool) {
++	m.reverse = reverse
++}
++
+ func newIPSetFactory() *IPSetFactory {
+ 	return &IPSetFactory{shared: utils.NewWeakCacheMap[string, IPSet]()}
+ }
+diff --git a/common/geodata/rule_parser.go b/common/geodata/rule_parser.go
+index 16b80b7..7bfd55f 100644
+--- a/common/geodata/rule_parser.go
++++ b/common/geodata/rule_parser.go
+@@ -73,7 +73,7 @@ func parseGeoIPRule(rule string, reverse bool) (*IPRule_Geoip, error) {
+ 	}
+ 	code = strings.ToUpper(code)
+ 
+-	if err := checkFile(file, code); err != nil {
++	if err := checkGeoFile(true, file, code); err != nil {
+ 		return nil, err
+ 	}
+ 
+@@ -210,7 +210,7 @@ func parseGeoSiteRule(rule string) (*DomainRule_Geosite, error) {
+ 	}
+ 	code = strings.ToUpper(code)
+ 
+-	if err := checkFile(file, code); err != nil {
++	if err := checkGeoFile(false, file, code); err != nil {
+ 		return nil, err
+ 	}
+ 
+diff --git a/common/serial/ext/ext.go b/common/serial/ext/ext.go
+new file mode 100644
+index 0000000..8b8e1d5
+--- /dev/null
++++ b/common/serial/ext/ext.go
+@@ -0,0 +1,70 @@
++package ext
++
++import (
++	"io"
++	"net"
++	"net/netip"
++	"sync"
++)
++
++const (
++	Mode0 uint8 = iota
++	Mode1
++	Mode2
++	Mode3
++)
++
++type Frame struct {
++	TagA  string
++	AddrA string
++	Dst   netip.Addr
++	Port  uint16
++	IsUDP bool
++	Proto string
++	Name  string
++	Out   string
++	Rule  string
++	Buf   []byte
++}
++
++type Cursor interface {
++	Step(up bool, chunk []byte) (block bool)
++	Done()
++}
++
++type Codec interface {
++	Reset(rawConfig []byte)
++	Ready() bool
++	Has(isIP bool, file, code string) bool
++	MatchKey(file, code, attrs string) (func(string) bool, bool)
++	MatchAddr(file, code string) (func(netip.Addr) bool, bool)
++	Put(domain string, cnames []string, ips []netip.Addr, ttl uint32)
++	Eval(in Frame) (action uint8, outboundTag string, stream Cursor)
++	Wrap(conn net.Conn, host string, dstIP netip.Addr, onStall func()) net.Conn
++	Note(host string, dstIP netip.Addr, err error)
++	Exec(args []string) (handled bool, exitCode int)
++}
++
++var (
++	Default Codec
++	rtMu    sync.RWMutex
++	rtFn    func(string, []byte) ([]byte, error)
++)
++
++func Bind(c Codec) { Default = c }
++
++func BindRoundTrip(fn func(url string, body []byte) ([]byte, error)) {
++	rtMu.Lock()
++	rtFn = fn
++	rtMu.Unlock()
++}
++
++func RoundTrip(url string, body []byte) ([]byte, error) {
++	rtMu.RLock()
++	fn := rtFn
++	rtMu.RUnlock()
++	if fn == nil {
++		return nil, io.EOF
++	}
++	return fn(url, body)
++}
+diff --git a/common/serial/ext/ext_test.go b/common/serial/ext/ext_test.go
+new file mode 100644
+index 0000000..47f7d31
+--- /dev/null
++++ b/common/serial/ext/ext_test.go
+@@ -0,0 +1,38 @@
++package ext_test
++
++import (
++	"net"
++	"net/netip"
++	"testing"
++
++	"github.com/xtls/xray-core/common/serial/ext"
++)
++
++type stubCodec struct{}
++
++func (stubCodec) Reset([]byte)                  {}
++func (stubCodec) Ready() bool                   { return true }
++func (stubCodec) Has(bool, string, string) bool { return true }
++func (stubCodec) MatchKey(string, string, string) (func(string) bool, bool) {
++	return nil, false
++}
++func (stubCodec) MatchAddr(string, string) (func(netip.Addr) bool, bool) { return nil, false }
++func (stubCodec) Put(string, []string, []netip.Addr, uint32)             {}
++func (stubCodec) Eval(ext.Frame) (uint8, string, ext.Cursor) {
++	return ext.Mode0, "", nil
++}
++func (stubCodec) Wrap(c net.Conn, _ string, _ netip.Addr, _ func()) net.Conn { return c }
++func (stubCodec) Note(string, netip.Addr, error)                             {}
++func (stubCodec) Exec([]string) (bool, int)                                  { return false, 0 }
++
++func TestBindAndModes(t *testing.T) {
++	defer ext.Bind(nil)
++	if ext.Mode0 != 0 || ext.Mode1 != 1 || ext.Mode2 != 2 || ext.Mode3 != 3 {
++		t.Fatalf("unexpected mode constants")
++	}
++	c := stubCodec{}
++	ext.Bind(c)
++	if ext.Default == nil || !ext.Default.Ready() {
++		t.Fatalf("codec bind failed")
++	}
++}
+diff --git a/infra/conf/serial/ext_hook_test.go b/infra/conf/serial/ext_hook_test.go
+new file mode 100644
+index 0000000..75a6782
+--- /dev/null
++++ b/infra/conf/serial/ext_hook_test.go
+@@ -0,0 +1,83 @@
++package serial_test
++
++import (
++	"bytes"
++	"encoding/json"
++	"net"
++	"net/netip"
++	"strings"
++	"testing"
++
++	"github.com/xtls/xray-core/common/serial/ext"
++	"github.com/xtls/xray-core/infra/conf/serial"
++)
++
++type geodataBootProvider struct {
++	geoOpen bool
++}
++
++func (p *geodataBootProvider) Reset(raw []byte) {
++	if bytes.Contains(raw, []byte("keq-geo:open-ticket")) {
++		p.geoOpen = true
++	}
++}
++func (p *geodataBootProvider) Ready() bool { return p.geoOpen }
++func (p *geodataBootProvider) Has(isIP bool, file, code string) bool {
++	return p.geoOpen && code == "RU"
++}
++func (p *geodataBootProvider) MatchKey(file, code, attrs string) (func(string) bool, bool) {
++	if p.geoOpen && code == "RU" {
++		return func(s string) bool { return strings.HasSuffix(s, ".ru") }, true
++	}
++	return nil, false
++}
++func (p *geodataBootProvider) MatchAddr(file, code string) (func(netip.Addr) bool, bool) {
++	if p.geoOpen && code == "RU" {
++		pfx := netip.MustParsePrefix("77.88.0.0/16")
++		return pfx.Contains, true
++	}
++	return nil, false
++}
++func (p *geodataBootProvider) Put(string, []string, []netip.Addr, uint32) {}
++func (p *geodataBootProvider) Eval(ext.Frame) (uint8, string, ext.Cursor) {
++	return ext.Mode0, "", nil
++}
++func (p *geodataBootProvider) Wrap(c net.Conn, _ string, _ netip.Addr, _ func()) net.Conn {
++	return c
++}
++func (p *geodataBootProvider) Note(string, netip.Addr, error) {}
++func (p *geodataBootProvider) Exec([]string) (bool, int)      { return false, 0 }
++
++func TestResetRunsBeforeConfigBuild(t *testing.T) {
++	t.Setenv("XRAY_LOCATION_ASSET", t.TempDir())
++	prov := &geodataBootProvider{}
++	ext.Bind(prov)
++	t.Cleanup(func() { ext.Bind(nil) })
++
++	cfg := map[string]any{
++		"outbounds": []any{
++			map[string]any{"tag": "direct", "protocol": "freedom"},
++			map[string]any{"tag": "keq-geo:open-ticket", "protocol": "blackhole"},
++		},
++		"routing": map[string]any{
++			"rules": []any{
++				map[string]any{
++					"type":        "field",
++					"domain":      []string{"geosite:ru"},
++					"ip":          []string{"geoip:ru"},
++					"outboundTag": "direct",
++				},
++			},
++		},
++	}
++	raw, err := json.Marshal(cfg)
++	if err != nil {
++		t.Fatal(err)
++	}
++	if _, err := serial.LoadJSONConfig(bytes.NewReader(raw)); err != nil {
++		t.Fatalf("LoadJSONConfig failed when geodata opened in Reset: %v", err)
++	}
++	if !prov.geoOpen {
++		t.Fatalf("Reset did not open geodata")
++	}
++}
+diff --git a/infra/conf/serial/loader.go b/infra/conf/serial/loader.go
+index d7d0d46..e91a51b 100644
+--- a/infra/conf/serial/loader.go
++++ b/infra/conf/serial/loader.go
+@@ -8,6 +8,7 @@ import (
+ 	"github.com/ghodss/yaml"
+ 	"github.com/pelletier/go-toml"
+ 	"github.com/xtls/xray-core/common/errors"
++	"github.com/xtls/xray-core/common/serial/ext"
+ 	"github.com/xtls/xray-core/core"
+ 	"github.com/xtls/xray-core/infra/conf"
+ 	json_reader "github.com/xtls/xray-core/infra/conf/json"
+@@ -69,6 +70,10 @@ func DecodeJSONConfig(reader io.Reader) (*conf.Config, error) {
+ 		return nil, errors.New("failed to read config file").Base(err)
+ 	}
+ 
++	if h := ext.Default; h != nil {
++		h.Reset(jsonContent.Bytes())
++	}
++
+ 	return jsonConfig, nil
+ }
+ 
+@@ -86,6 +91,9 @@ func DecodeJSONConfigStrict(reader io.Reader) (*conf.Config, error) {
+ 	if err := json.Unmarshal(data, jsonConfig); err != nil {
+ 		return nil, errors.New("failed to parse remote JSON config").Base(err)
+ 	}
++	if h := ext.Default; h != nil {
++		h.Reset(data)
++	}
+ 	return jsonConfig, nil
+ }
+ 
+diff --git a/main/main.go b/main/main.go
+index e8824e6..cdaa67e 100644
+--- a/main/main.go
++++ b/main/main.go
+@@ -4,11 +4,17 @@ import (
+ 	"flag"
+ 	"os"
+ 
++	"github.com/xtls/xray-core/common/serial/ext"
+ 	"github.com/xtls/xray-core/main/commands/base"
+ 	_ "github.com/xtls/xray-core/main/distro/all"
+ )
+ 
+ func main() {
++	if h := ext.Default; h != nil {
++		if ok, code := h.Exec(os.Args[1:]); ok {
++			os.Exit(code)
++		}
++	}
+ 	os.Args = getArgsV4Compatible()
+ 
+ 	base.RootCommand.Long = "Xray is a platform for building proxies."
+diff --git a/proxy/freedom/ext_hook_test.go b/proxy/freedom/ext_hook_test.go
+new file mode 100644
+index 0000000..d0058c4
+--- /dev/null
++++ b/proxy/freedom/ext_hook_test.go
+@@ -0,0 +1,371 @@
++package freedom
++
++import (
++	"context"
++	"errors"
++	"io"
++	stdnet "net"
++	"net/netip"
++	"sync/atomic"
++	"testing"
++	"time"
++
++	"github.com/xtls/xray-core/common/buf"
++	"github.com/xtls/xray-core/common/net"
++	"github.com/xtls/xray-core/common/protocol"
++	"github.com/xtls/xray-core/common/serial/ext"
++	"github.com/xtls/xray-core/common/session"
++	"github.com/xtls/xray-core/common/utils"
++	"github.com/xtls/xray-core/features/dns"
++	"github.com/xtls/xray-core/features/policy"
++	"github.com/xtls/xray-core/transport"
++	"github.com/xtls/xray-core/transport/internet"
++	"github.com/xtls/xray-core/transport/internet/stat"
++)
++
++type freedomTestPolicy struct{}
++
++func (freedomTestPolicy) Type() interface{}        { return policy.ManagerType() }
++func (freedomTestPolicy) Start() error             { return nil }
++func (freedomTestPolicy) Close() error             { return nil }
++func (freedomTestPolicy) ForSystem() policy.System { return policy.System{} }
++func (freedomTestPolicy) ForLevel(uint32) policy.Session {
++	return policy.Session{Timeouts: policy.Timeout{
++		ConnectionIdle: 5 * time.Second,
++		DownlinkOnly:   time.Second,
++		UplinkOnly:     time.Second,
++	}}
++}
++
++type freedomTestDialer struct {
++	dial func(ctx context.Context, dest net.Destination) (stat.Connection, error)
++}
++
++func (d freedomTestDialer) Dial(ctx context.Context, dest net.Destination) (stat.Connection, error) {
++	return d.dial(ctx, dest)
++}
++func (d freedomTestDialer) Address() net.Address                                  { return net.AnyIP }
++func (d freedomTestDialer) DestIpAddress() net.IP                                 { return nil }
++func (d freedomTestDialer) SetOutboundGateway(context.Context, *session.Outbound) {}
++
++type resettableDiscardWriter struct {
++	reset atomic.Bool
++}
++
++func (w *resettableDiscardWriter) WriteMultiBuffer(mb buf.MultiBuffer) error {
++	buf.ReleaseMulti(mb)
++	return nil
++}
++func (w *resettableDiscardWriter) Reset() { w.reset.Store(true) }
++
++type blockingEOFReader struct {
++	ch chan struct{}
++}
++
++func (r *blockingEOFReader) ReadMultiBuffer() (buf.MultiBuffer, error) {
++	<-r.ch
++	return nil, io.EOF
++}
++func (r *blockingEOFReader) Interrupt() {
++	select {
++	case <-r.ch:
++	default:
++		close(r.ch)
++	}
++}
++
++type freedomHookSpy struct {
++	errHost string
++	errIP   netip.Addr
++	gotErr  error
++
++	wrapHost    string
++	wrapIP      netip.Addr
++	wrapOnStall func()
++	readBytes   atomic.Int64
++}
++
++func (s *freedomHookSpy) Reset([]byte)                  {}
++func (s *freedomHookSpy) Ready() bool                   { return false }
++func (s *freedomHookSpy) Has(bool, string, string) bool { return false }
++func (s *freedomHookSpy) MatchKey(string, string, string) (func(string) bool, bool) {
++	return nil, false
++}
++func (s *freedomHookSpy) MatchAddr(string, string) (func(netip.Addr) bool, bool) {
++	return nil, false
++}
++func (s *freedomHookSpy) Put(string, []string, []netip.Addr, uint32) {}
++func (s *freedomHookSpy) Eval(ext.Frame) (uint8, string, ext.Cursor) {
++	return ext.Mode0, "", nil
++}
++func (s *freedomHookSpy) Note(host string, dstIP netip.Addr, err error) {
++	s.errHost = host
++	s.errIP = dstIP
++	s.gotErr = err
++}
++func (s *freedomHookSpy) Wrap(conn stdnet.Conn, host string, dstIP netip.Addr, onStall func()) stdnet.Conn {
++	s.wrapHost = host
++	s.wrapIP = dstIP
++	s.wrapOnStall = onStall
++	return &passiveSpyConn{conn: conn, spy: s}
++}
++func (s *freedomHookSpy) Exec([]string) (bool, int) { return false, 0 }
++
++type passiveSpyConn struct {
++	conn stdnet.Conn
++	spy  *freedomHookSpy
++}
++
++func (c *passiveSpyConn) Read(p []byte) (int, error) {
++	n, err := c.conn.Read(p)
++	if n > 0 {
++		c.spy.readBytes.Add(int64(n))
++	}
++	return n, err
++}
++func (c *passiveSpyConn) Write(p []byte) (int, error)        { return c.conn.Write(p) }
++func (c *passiveSpyConn) Close() error                       { return c.conn.Close() }
++func (c *passiveSpyConn) LocalAddr() stdnet.Addr             { return c.conn.LocalAddr() }
++func (c *passiveSpyConn) RemoteAddr() stdnet.Addr            { return c.conn.RemoteAddr() }
++func (c *passiveSpyConn) SetDeadline(t time.Time) error      { return c.conn.SetDeadline(t) }
++func (c *passiveSpyConn) SetReadDeadline(t time.Time) error  { return c.conn.SetReadDeadline(t) }
++func (c *passiveSpyConn) SetWriteDeadline(t time.Time) error { return c.conn.SetWriteDeadline(t) }
++
++var _ internet.Dialer = freedomTestDialer{}
++
++func TestFreedomObserveDialErrRouteOnlyAndPassiveWrap(t *testing.T) {
++	defer ext.Bind(nil)
++
++	h := &Handler{}
++	if err := h.Init(&Config{}, freedomTestPolicy{}); err != nil {
++		t.Fatal(err)
++	}
++
++	spy := &freedomHookSpy{}
++	ext.Bind(spy)
++
++	ipDest := net.TCPDestination(net.ParseAddress("203.0.113.10"), 443)
++	routeDest := net.TCPDestination(net.DomainAddress("stalled.video.test"), 443)
++	dialErr := errors.New("connection refused")
++
++	ctxErr, cancelErr := context.WithCancel(context.Background())
++	ctxErr = session.ContextWithOutbounds(ctxErr, []*session.Outbound{{
++		OriginalTarget: ipDest,
++		Target:         ipDest,
++		RouteTarget:    routeDest,
++	}})
++	_ = h.Process(ctxErr, &transport.Link{
++		Reader: &blockingEOFReader{ch: make(chan struct{})},
++		Writer: &resettableDiscardWriter{},
++	}, freedomTestDialer{
++		dial: func(context.Context, net.Destination) (stat.Connection, error) {
++			cancelErr()
++			return nil, dialErr
++		},
++	})
++	if spy.errHost != "stalled.video.test" || spy.errIP != netip.MustParseAddr("203.0.113.10") || spy.gotErr == nil {
++		t.Fatalf("Note got host=%q ip=%v err=%v", spy.errHost, spy.errIP, spy.gotErr)
++	}
++
++	c1, c2 := stdnet.Pipe()
++	go func() {
++		_, _ = c2.Write([]byte("passive-tls-bytes"))
++		_ = c2.Close()
++	}()
++
++	rw := &resettableDiscardWriter{}
++	br := &blockingEOFReader{ch: make(chan struct{})}
++	close(br.ch)
++	ctxOk := session.ContextWithOutbounds(context.Background(), []*session.Outbound{{
++		OriginalTarget: ipDest,
++		Target:         ipDest,
++		RouteTarget:    routeDest,
++	}})
++	_ = h.Process(ctxOk, &transport.Link{Reader: br, Writer: rw}, freedomTestDialer{
++		dial: func(context.Context, net.Destination) (stat.Connection, error) {
++			return c1, nil
++		},
++	})
++	if spy.wrapHost != "stalled.video.test" || spy.wrapIP != netip.MustParseAddr("203.0.113.10") {
++		t.Fatalf("Wrap got host=%q ip=%v", spy.wrapHost, spy.wrapIP)
++	}
++	if spy.wrapOnStall != nil {
++		t.Fatal("freedom must pass nil onStall to passive Wrap observer")
++	}
++	if rw.reset.Load() {
++		t.Fatal("passive Wrap observer must not reset client link.Writer")
++	}
++	if spy.readBytes.Load() != int64(len("passive-tls-bytes")) {
++		t.Fatalf("expected passive wrapper Read to observe %d bytes without splice bypass, got %d", len("passive-tls-bytes"), spy.readBytes.Load())
++	}
++}
++
++type stubFreedomFakeDNS struct {
++	pool netip.Prefix
++	m    map[string]string
++}
++
++func (f *stubFreedomFakeDNS) Type() interface{}                                     { return (*dns.FakeDNSEngine)(nil) }
++func (f *stubFreedomFakeDNS) Start() error                                          { return nil }
++func (f *stubFreedomFakeDNS) Close() error                                          { return nil }
++func (f *stubFreedomFakeDNS) GetFakeIPForDomain(string) []net.Address               { return nil }
++func (f *stubFreedomFakeDNS) GetFakeIPForDomain3(string, bool, bool) []net.Address  { return nil }
++func (f *stubFreedomFakeDNS) IsIPInIPPool(a net.Address) bool {
++	norm := normalizeFreedomIPAddr(a)
++	if isFreedomSyntheticFakeAddr(norm) {
++		return true
++	}
++	if f.pool.IsValid() && norm != nil && norm.Family().IsIP() {
++		if ip, ok := netip.AddrFromSlice(norm.IP()); ok && f.pool.Contains(ip.Unmap()) {
++			return true
++		}
++	}
++	return false
++}
++func (f *stubFreedomFakeDNS) GetDomainFromFakeDNS(a net.Address) string {
++	norm := normalizeFreedomIPAddr(a)
++	if norm == nil {
++		return ""
++	}
++	return f.m[norm.String()]
++}
++
++type spyPacketConn struct {
++	stdnet.PacketConn
++	writes atomic.Int32
++	lastTo atomic.Pointer[stdnet.UDPAddr]
++}
++
++func (s *spyPacketConn) WriteTo(p []byte, addr stdnet.Addr) (int, error) {
++	s.writes.Add(1)
++	if ua, ok := addr.(*stdnet.UDPAddr); ok {
++		s.lastTo.Store(ua)
++	}
++	return len(p), nil
++}
++
++func TestFreedomCustomPoolFakeIPFailClosedAndPacketWriterNoSyntheticLeak(t *testing.T) {
++	defer ext.Bind(nil)
++	spy := &freedomHookSpy{}
++	ext.Bind(spy)
++
++	h := &Handler{
++		fdns: &stubFreedomFakeDNS{
++			pool: netip.MustParsePrefix("100.120.0.0/16"),
++			m: map[string]string{
++				"100.120.0.50": "mapped-udp.example",
++			},
++		},
++	}
++	if err := h.Init(&Config{}, freedomTestPolicy{}); err != nil {
++		t.Fatal(err)
++	}
++
++	var dials atomic.Int32
++	for _, raw := range []string{"100.120.0.99", "198.18.0.1", "fc00::42", "::ffff:100.120.0.99"} {
++		dest := net.TCPDestination(net.ParseAddress(raw), 443)
++		ctx := session.ContextWithOutbounds(context.Background(), []*session.Outbound{{
++			OriginalTarget: dest,
++			Target:         dest,
++		}})
++		err := h.Process(ctx, &transport.Link{
++			Reader: &blockingEOFReader{ch: make(chan struct{})},
++			Writer: &resettableDiscardWriter{},
++		}, freedomTestDialer{
++			dial: func(context.Context, net.Destination) (stat.Connection, error) {
++				dials.Add(1)
++				return nil, errors.New("unexpected dial")
++			},
++		})
++		if err == nil {
++			t.Fatalf("expected error for synthetic/custom-pool FakeIP %s", raw)
++		}
++	}
++	if dials.Load() != 0 {
++		t.Fatalf("expected 0 dials on synthetic/custom-pool FakeIPs, got %d", dials.Load())
++	}
++
++	origFake := net.TCPDestination(net.ParseAddress("100.120.0.50"), 443)
++	domTarget := net.TCPDestination(net.DomainAddress("mapped-udp.example"), 443)
++	ctxFail, cancelFail := context.WithCancel(context.Background())
++	ctxFail = session.ContextWithOutbounds(ctxFail, []*session.Outbound{{
++		OriginalTarget: origFake,
++		Target:         domTarget,
++	}})
++	_ = h.Process(ctxFail, &transport.Link{
++		Reader: &blockingEOFReader{ch: make(chan struct{})},
++		Writer: &resettableDiscardWriter{},
++	}, freedomTestDialer{
++		dial: func(context.Context, net.Destination) (stat.Connection, error) {
++			cancelFail()
++			return nil, errors.New("timeout")
++		},
++	})
++	if spy.errIP.IsValid() {
++		t.Fatalf("OriginalTarget FakeIP leaked into ext.Note: got %v, want invalid/empty netip.Addr", spy.errIP)
++	}
++
++	rawUDP, err := stdnet.ListenPacket("udp4", "127.0.0.1:0")
++	if err != nil {
++		t.Fatal(err)
++	}
++	defer rawUDP.Close()
++	spyPC := &spyPacketConn{PacketConn: rawUDP}
++	resolvedMap := utils.NewTypedSyncMap[string, net.Address]()
++	resolvedMap.Store("mapped-udp.example", net.ParseAddress("93.184.216.34"))
++	pw := &PacketWriter{
++		PacketConnWrapper: &net.PacketConnWrapper{PacketConn: spyPC},
++		Handler:           h,
++		ResolvedUDPAddr:   resolvedMap,
++	}
++
++	for _, badUDP := range []string{"198.18.0.1", "fc00::99", "100.120.0.99"} {
++		b := buf.FromBytes([]byte("bad"))
++		b.UDP = &net.Destination{Network: net.Network_UDP, Address: net.ParseAddress(badUDP), Port: 443}
++		if err := pw.WriteMultiBuffer(buf.MultiBuffer{b}); err != nil {
++			t.Fatal(err)
++		}
++	}
++	if spyPC.writes.Load() != 0 {
++		t.Fatalf("unmapped synthetic/pool FakeIPs must be dropped before WriteTo, got %d writes", spyPC.writes.Load())
++	}
++
++	goodB := buf.FromBytes([]byte("good"))
++	goodB.UDP = &net.Destination{Network: net.Network_UDP, Address: net.ParseAddress("100.120.0.50"), Port: 443}
++	if err := pw.WriteMultiBuffer(buf.MultiBuffer{goodB}); err != nil {
++		t.Fatal(err)
++	}
++	if spyPC.writes.Load() != 1 {
++		t.Fatalf("expected 1 WriteTo for mapped custom-pool FakeIP, got %d", spyPC.writes.Load())
++	}
++	if gotUA := spyPC.lastTo.Load(); gotUA == nil || gotUA.IP.String() != "93.184.216.34" || gotUA.Port != 443 {
++		t.Fatalf("expected final UDP WriteTo target 93.184.216.34:443, got %v", spyPC.lastTo.Load())
++	}
++}
++
++func TestFreedomRejectsSyntheticOverrideBeforeDial(t *testing.T) {
++	for _, raw := range []string{"198.18.0.1", "2001:2::7", "fc00::42", "100.120.0.99"} {
++		h := &Handler{fdns: &stubFreedomFakeDNS{pool: netip.MustParsePrefix("100.120.0.0/16")}}
++		config := &Config{DestinationOverride: &DestinationOverride{Server: &protocol.ServerEndpoint{
++			Address: net.NewIPOrDomain(net.ParseAddress(raw)),
++		}}}
++		if err := h.Init(config, freedomTestPolicy{}); err != nil {
++			t.Fatal(err)
++		}
++		for _, dest := range []net.Destination{
++			net.TCPDestination(net.DomainAddress("override.example"), 443),
++			net.UDPDestination(net.DomainAddress("override.example"), 443),
++		} {
++			ctx := session.ContextWithOutbounds(context.Background(), []*session.Outbound{{Target: dest}})
++			err := h.Process(ctx, &transport.Link{}, freedomTestDialer{
++				dial: func(context.Context, net.Destination) (stat.Connection, error) {
++					t.Fatalf("%v override %s reached dialer", dest.Network, raw)
++					return nil, errors.New("unexpected dial")
++				},
++			})
++			if err == nil {
++				t.Fatalf("%v override %s was accepted", dest.Network, raw)
++			}
++		}
++	}
++}
+diff --git a/proxy/freedom/freedom.go b/proxy/freedom/freedom.go
+index 6215647..e435b0d 100644
+--- a/proxy/freedom/freedom.go
++++ b/proxy/freedom/freedom.go
+@@ -4,6 +4,7 @@ import (
+ 	"context"
+ 	"crypto/rand"
+ 	"io"
++	"net/netip"
+ 	"strings"
+ 	"sync/atomic"
+ 	"time"
+@@ -19,11 +20,13 @@ import (
+ 	"github.com/xtls/xray-core/common/net"
+ 	"github.com/xtls/xray-core/common/platform"
+ 	"github.com/xtls/xray-core/common/retry"
++	"github.com/xtls/xray-core/common/serial/ext"
+ 	"github.com/xtls/xray-core/common/session"
+ 	"github.com/xtls/xray-core/common/signal"
+ 	"github.com/xtls/xray-core/common/task"
+ 	"github.com/xtls/xray-core/common/utils"
+ 	"github.com/xtls/xray-core/core"
++	"github.com/xtls/xray-core/features/dns"
+ 	"github.com/xtls/xray-core/features/policy"
+ 	"github.com/xtls/xray-core/features/stats"
+ 	"github.com/xtls/xray-core/proxy"
+@@ -59,6 +62,9 @@ func init() {
+ 			h.usesDialerProxy = len(streamSettings.SocketSettings.DialerProxy) > 0
+ 		}
+ 		if err := core.RequireFeatures(ctx, func(pm policy.Manager) error {
++			core.OptionalFeatures(ctx, func(fdns dns.FakeDNSEngine) {
++				h.fdns = fdns
++			})
+ 			return h.Init(config.(*Config), pm)
+ 		}); err != nil {
+ 			return nil, err
+@@ -98,6 +104,7 @@ type FinalRule struct {
+ // Handler handles Freedom connections.
+ type Handler struct {
+ 	policyManager   policy.Manager
++	fdns            dns.FakeDNSEngine
+ 	config          *Config
+ 	finalRules      []*FinalRule
+ 	resolveStrategy internet.DomainStrategy
+@@ -276,6 +283,78 @@ func isValidAddress(addr *net.IPOrDomain) bool {
+ 	return a != net.AnyIP && a != net.AnyIPv6
+ }
+ 
++func normalizeFreedomIPAddr(a net.Address) net.Address {
++	if a == nil || !a.Family().IsIP() {
++		return a
++	}
++	if ip4 := a.IP().To4(); ip4 != nil {
++		return net.IPAddress(ip4)
++	}
++	return a
++}
++
++func isFreedomSyntheticFakeAddr(a net.Address) bool {
++	if a == nil || !a.Family().IsIP() {
++		return false
++	}
++	raw := a.IP()
++	if ip4 := raw.To4(); ip4 != nil {
++		return ip4[0] == 198 && (ip4[1]&0xfe) == 18
++	}
++	if len(raw) == 16 {
++		if raw[0] == 0x20 && raw[1] == 0x01 && raw[2] == 0x00 && raw[3] == 0x02 && raw[4] == 0x00 && raw[5] == 0x00 {
++			return true
++		}
++		if raw[0] == 0xfc && raw[1] == 0x00 && (raw[2]&0xc0) == 0x00 {
++			return true
++		}
++	}
++	return false
++}
++
++func (h *Handler) isSyntheticOrPoolFakeAddr(a net.Address) bool {
++	if a == nil || !a.Family().IsIP() {
++		return false
++	}
++	norm := normalizeFreedomIPAddr(a)
++	if isFreedomSyntheticFakeAddr(norm) {
++		return true
++	}
++	if h != nil && h.fdns != nil {
++		if fkr0, ok := h.fdns.(dns.FakeDNSEngineRev0); ok && (fkr0.IsIPInIPPool(norm) || (norm != a && fkr0.IsIPInIPPool(a))) {
++			return true
++		}
++		if h.fdns.GetDomainFromFakeDNS(norm) != "" || (norm != a && h.fdns.GetDomainFromFakeDNS(a) != "") {
++			return true
++		}
++	}
++	return false
++}
++
++func remoteIPFromNetAddr(a net.Addr) (net.Address, netip.Addr, bool) {
++	switch ua := a.(type) {
++	case *net.TCPAddr:
++		if ua != nil && len(ua.IP) > 0 {
++			xAddr := net.IPAddress(ua.IP)
++			nip, ok := netip.AddrFromSlice(ua.IP)
++			if ok {
++				return xAddr, nip.Unmap(), true
++			}
++			return xAddr, netip.Addr{}, xAddr != nil
++		}
++	case *net.UDPAddr:
++		if ua != nil && len(ua.IP) > 0 {
++			xAddr := net.IPAddress(ua.IP)
++			nip, ok := netip.AddrFromSlice(ua.IP)
++			if ok {
++				return xAddr, nip.Unmap(), true
++			}
++			return xAddr, netip.Addr{}, xAddr != nil
++		}
++	}
++	return nil, netip.Addr{}, false
++}
++
+ // Process implements proxy.Outbound.
+ func (h *Handler) Process(ctx context.Context, link *transport.Link, dialer internet.Dialer) error {
+ 	outbounds := session.OutboundsFromContext(ctx)
+@@ -292,6 +371,9 @@ func (h *Handler) Process(ctx context.Context, link *transport.Link, dialer inte
+ 	}
+ 
+ 	destination := ob.Target
++	if h.isSyntheticOrPoolFakeAddr(destination.Address) {
++		return errors.New("refusing freedom outbound to synthetic fake ip: ", destination.Address)
++	}
+ 	origTargetAddr := ob.OriginalTarget.Address
+ 	if origTargetAddr == nil {
+ 		origTargetAddr = ob.Target.Address
+@@ -314,6 +396,33 @@ func (h *Handler) Process(ctx context.Context, link *transport.Link, dialer inte
+ 	input := link.Reader
+ 	output := link.Writer
+ 
++	if h.config.DestinationOverride != nil && h.isSyntheticOrPoolFakeAddr(destination.Address) {
++		return errors.New("refusing synthetic fake ip in freedom destination override: ", destination.Address)
++	}
++
++	var directHost string
++	switch {
++	case destination.Address != nil && destination.Address.Family().IsDomain():
++		directHost = destination.Address.Domain()
++	case ob.RouteTarget.Address != nil && ob.RouteTarget.Address.Family().IsDomain():
++		directHost = ob.RouteTarget.Address.Domain()
++	case ob.Target.Address != nil && ob.Target.Address.Family().IsDomain():
++		directHost = ob.Target.Address.Domain()
++	case ob.OriginalTarget.Address != nil && ob.OriginalTarget.Address.Family().IsDomain():
++		directHost = ob.OriginalTarget.Address.Domain()
++	}
++
++	var directDstIP netip.Addr
++	if destination.Address != nil && destination.Address.Family().IsIP() {
++		if ip, ok := netip.AddrFromSlice(destination.Address.IP()); ok {
++			directDstIP = ip.Unmap()
++		}
++	} else if origTargetAddr != nil && origTargetAddr.Family().IsIP() && !h.isSyntheticOrPoolFakeAddr(origTargetAddr) {
++		if ip, ok := netip.AddrFromSlice(origTargetAddr.IP()); ok {
++			directDstIP = ip.Unmap()
++		}
++	}
++
+ 	var conn stat.Connection
+ 	var blockedDest *net.Destination
+ 	var blockedRule *FinalRule
+@@ -367,11 +476,18 @@ func (h *Handler) Process(ctx context.Context, link *transport.Link, dialer inte
+ 		if err != nil {
+ 			return err
+ 		}
++		if rAddr, _, ok := remoteIPFromNetAddr(rawConn.RemoteAddr()); ok && h.isSyntheticOrPoolFakeAddr(rAddr) {
++			rawConn.Close()
++			return errors.New("refusing resolved freedom outbound to synthetic fake ip: ", rAddr)
++		}
+ 
+ 		conn = rawConn
+ 		return nil
+ 	})
+ 	if err != nil {
++		if kh := ext.Default; kh != nil && !h.usesDialerProxy {
++			kh.Note(directHost, directDstIP, err)
++		}
+ 		return errors.New("failed to open connection to ", destination).Base(err)
+ 	}
+ 	if blockedDest != nil {
+@@ -386,6 +502,28 @@ func (h *Handler) Process(ctx context.Context, link *transport.Link, dialer inte
+ 		}
+ 	}
+ 
++	if kh := ext.Default; kh != nil && destination.Network == net.Network_TCP && !h.usesDialerProxy {
++		if !directDstIP.IsValid() {
++			if _, nip, ok := remoteIPFromNetAddr(conn.RemoteAddr()); ok && nip.IsValid() {
++				directDstIP = nip
++			}
++		}
++		if statConn, ok := conn.(*stat.CounterConnection); ok {
++			wrapped := kh.Wrap(statConn.Connection, directHost, directDstIP, nil)
++			if wrapped != nil && wrapped != statConn.Connection {
++				conn = &stat.CounterConnection{
++					Connection:   wrapped,
++					ReadCounter:  statConn.ReadCounter,
++					WriteCounter: statConn.WriteCounter,
++				}
++			}
++		} else {
++			if wrapped := kh.Wrap(conn, directHost, directDstIP, nil); wrapped != nil {
++				conn = wrapped
++			}
++		}
++	}
++
+ 	if h.config.ProxyProtocol > 0 && h.config.ProxyProtocol <= 2 {
+ 		version := byte(h.config.ProxyProtocol)
+ 		srcAddr := inbound.Source.RawNetAddr()
+@@ -620,6 +758,12 @@ func (w *PacketWriter) WriteMultiBuffer(mb buf.MultiBuffer) error {
+ 			if w.UDPOverride.Port != 0 {
+ 				b.UDP.Port = w.UDPOverride.Port
+ 			}
++			if b.UDP.Address != nil && b.UDP.Address.Family().IsIP() && w.Handler != nil && w.Handler.fdns != nil {
++				norm := normalizeFreedomIPAddr(b.UDP.Address)
++				if dom := w.Handler.fdns.GetDomainFromFakeDNS(norm); dom != "" {
++					b.UDP.Address = net.ParseAddress(dom)
++				}
++			}
+ 			if b.UDP.Address.Family().IsDomain() {
+ 				if ip, ok := w.ResolvedUDPAddr.Load(b.UDP.Address.Domain()); ok {
+ 					b.UDP.Address = ip
+@@ -652,6 +796,10 @@ func (w *PacketWriter) WriteMultiBuffer(mb buf.MultiBuffer) error {
+ 					}
+ 				}
+ 			}
++			if w.Handler.isSyntheticOrPoolFakeAddr(b.UDP.Address) {
++				b.Release()
++				continue
++			}
+ 			if rule := w.matchFinalRule(net.Network_UDP, b.UDP.Address, b.UDP.Port, w.DefaultRule); rule != nil && rule.action == RuleAction_Block {
+ 				b.Release()
+ 				continue
+diff --git a/proxy/tun/ext_reset_test.go b/proxy/tun/ext_reset_test.go
+new file mode 100644
+index 0000000..a82c176
+--- /dev/null
++++ b/proxy/tun/ext_reset_test.go
+@@ -0,0 +1,28 @@
++package tun
++
++import (
++	"testing"
++
++	"github.com/xtls/xray-core/common/buf"
++	"github.com/xtls/xray-core/common/net"
++)
++
++func TestTCPWriterResetImmediateRSTACK(t *testing.T) {
++	conns := make(chan accepted, 1)
++	p, l := newPeer(t, "172.19.0.1:51000", "198.51.100.10:443")
++	newTestStack(t, l, accept(conns))
++
++	p.connect(nil)
++	a := take(t, conns)
++	w := &TCPWriter{Writer: buf.NewWriter(a.conn), conn: a.conn}
++
++	w.Reset()
++	seg := p.receive()
++	if seg.flags != tcpRst|tcpAck {
++		t.Fatalf("expected immediate RST|ACK after TCPWriter.Reset(), got flags=%#x", seg.flags)
++	}
++
++	// Subsequent Close from Handler.HandleConnection defer must be a no-op (no FIN|ACK).
++	_ = a.conn.Close()
++	_ = net.TCPDestination(net.LocalHostIP, 443)
++}
+diff --git a/proxy/tun/handler.go b/proxy/tun/handler.go
+index 1029b3c..02902e5 100644
+--- a/proxy/tun/handler.go
++++ b/proxy/tun/handler.go
+@@ -67,6 +67,17 @@ type TCPWriter struct {
+ 	Writer buf.Writer
+ 	// Counter counts what is written, if there is one
+ 	Counter stats.Counter
++	conn    net.Conn
++}
++
++func (w *TCPWriter) Reset() {
++	if r, ok := w.conn.(interface{ Reset() }); ok {
++		r.Reset()
++		return
++	}
++	if r, ok := w.Writer.(interface{ Reset() }); ok {
++		r.Reset()
++	}
+ }
+ 
+ func (w *TCPWriter) WriteMultiBuffer(mb buf.MultiBuffer) error {
+@@ -280,7 +291,7 @@ func (t *Handler) HandleConnection(conn net.Conn, destination net.Destination) {
+ 	reader := &buf.TimeoutWrapperReader{Reader: buf.NewReader(conn), Counter: t.uplinkCounter}
+ 	writer := buf.NewWriter(conn)
+ 	if destination.Network != net.Network_UDP {
+-		writer = &TCPWriter{Writer: writer, Counter: t.downlinkCounter}
++		writer = &TCPWriter{Writer: writer, Counter: t.downlinkCounter, conn: conn}
+ 	} else {
+ 		if t.downlinkCounter != nil {
+ 			writer = &tunUDPStatsWriter{writer: writer, counter: t.downlinkCounter}
+diff --git a/proxy/tun/tcp_lightweight.go b/proxy/tun/tcp_lightweight.go
+index efef58b..ee1bd91 100644
+--- a/proxy/tun/tcp_lightweight.go
++++ b/proxy/tun/tcp_lightweight.go
+@@ -1240,6 +1240,18 @@ func (c *tcpConn) Close() error {
+ 	return nil
+ }
+ 
++// Reset aborts the connection at once with RST|ACK instead of FIN + tcpLinger.
++func (c *tcpConn) Reset() {
++	c.mu.Lock()
++	defer c.mu.Unlock()
++	c.closed = true
++	c.rcvQueue, c.rcvLen = buf.ReleaseMulti(c.rcvQueue), 0
++	if c.err != nil {
++		return
++	}
++	c.reset()
++}
++
+ func (c *tcpConn) LocalAddr() net.Addr {
+ 	return c.dst.RawNetAddr()
+ }

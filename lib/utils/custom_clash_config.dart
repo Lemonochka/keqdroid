@@ -1036,6 +1036,20 @@ class CustomClashConfig {
 
   bool get hasProviderDns => _authorDnsEnabled;
 
+  // правила автора стоят раньше наших: если выше есть нелокальное правило, автоматический DIRECT в DNS не выводим
+  bool get hasPriorDnsOverride {
+    for (final rule in _rulesOf(map)) {
+      if (_isTerminalMatchRule(rule)) break;
+      final parsed = _parseRule(rule);
+      if (parsed == null ||
+          parsed.type == 'SUB-RULE' ||
+          !_localTargets.contains(parsed.target)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
   // адрес своего tun ядро берёт из dns.fake-ip-range с маской /30, даже без fake-ip (parseTun)
   String? tunRange({required bool ownDns}) {
     final dns = map['dns'];

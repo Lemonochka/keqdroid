@@ -683,6 +683,7 @@ class PingService {
     int timeoutSeconds = 15,
     String? resolvedServerIp,
     int? localHttpProxyPort,
+    bool disallowSystemDns = false,
     Set<String> templateServers = const {},
   }) async {
     final results = await pingUrlBatch(
@@ -691,6 +692,7 @@ class PingService {
       testUrl: testUrl,
       timeoutSeconds: timeoutSeconds,
       localHttpProxyPort: localHttpProxyPort,
+      disallowSystemDns: disallowSystemDns,
       templateServers: templateServers,
       resolvedIps: resolvedServerIp != null
           ? {server.id: resolvedServerIp}
@@ -711,6 +713,7 @@ class PingService {
     Map<String, String>? resolvedIps,
     Future<String?> Function(ServerItem server)? resolveServerIp,
     int? localHttpProxyPort,
+    bool disallowSystemDns = false,
     void Function(PingResult)? onResult,
     int? concurrency,
     Set<String> templateServers = const {},
@@ -725,7 +728,8 @@ class PingService {
                   server.address,
                   settings: settings,
                   localHttpProxyPort: localHttpProxyPort,
-                  allowDirectFallback: localHttpProxyPort == null,
+                  allowDirectFallback:
+                      !disallowSystemDns && localHttpProxyPort == null,
                 ),
           )
         : null;
@@ -1743,6 +1747,7 @@ class PingService {
     int timeoutSeconds = 20,
     Map<String, String>? resolvedIps,
     int? localHttpProxyPort,
+    bool disallowSystemDns = false,
     void Function(PingResult)? onResult,
     Set<String> templateServers = const {},
   }) async {
@@ -1754,6 +1759,7 @@ class PingService {
           servers,
           settings: settings,
           localHttpProxyPort: localHttpProxyPort,
+          disallowSystemDns: disallowSystemDns,
         );
     final timeoutMs = timeoutSeconds * 1000;
     final results = <PingResult>[];
@@ -1833,13 +1839,14 @@ class PingService {
     List<ServerItem> servers, {
     AppSettings? settings,
     int? localHttpProxyPort,
+    bool disallowSystemDns = false,
   }) => _resolveDeduplicatedIps(
     servers,
     (s) => DohLookup.resolveServerAddress(
       s.address,
       settings: settings,
       localHttpProxyPort: localHttpProxyPort,
-      allowDirectFallback: localHttpProxyPort == null,
+      allowDirectFallback: !disallowSystemDns && localHttpProxyPort == null,
     ),
   );
 
@@ -2067,6 +2074,7 @@ class PingService {
             ? {server.id: resolvedServerIp}
             : null,
         localHttpProxyPort: localHttpProxyPort,
+        disallowSystemDns: noSysDns,
         templateServers: templateServers,
       );
       return results.first;
@@ -2079,6 +2087,7 @@ class PingService {
       timeoutSeconds: timeoutSeconds,
       resolvedServerIp: resolvedServerIp,
       localHttpProxyPort: localHttpProxyPort,
+      disallowSystemDns: noSysDns,
       templateServers: templateServers,
     );
   }
@@ -2126,6 +2135,7 @@ class PingService {
         timeoutSeconds: timeoutSeconds,
         resolvedIps: ips,
         localHttpProxyPort: localHttpProxyPort,
+        disallowSystemDns: noSysDns,
         onResult: onResult,
         templateServers: templateServers,
       );
@@ -2142,6 +2152,7 @@ class PingService {
         timeoutSeconds: timeoutSeconds,
         resolveServerIp: resolveServerIp,
         localHttpProxyPort: localHttpProxyPort,
+        disallowSystemDns: noSysDns,
         onResult: onResult,
         templateServers: templateServers,
       );
@@ -2165,39 +2176,38 @@ class PingService {
                 ),
           );
 
-    for (var i = 0; i < tcpServers.length; i += batchSize) {
-      final batch = tcpServers.skip(i).take(batchSize).toList();
+    // при промахе DoH без внешнего resolveServerIp не повторяем запрос на копиях того же домена в пачке
+    final measure = type == PingType.icmp ? _pingIcmp : pingTcp;
+    for (var i = 0; i < rawSocketServers.length; i += batchSize) {
+      final batch = rawSocketServers.skip(i).take(batchSize);
       final batchResults = await Future.wait(
-        batch.map(
-          (s) => pingTcp(
+        batch.map((s) async {
+          final ip = rawIps[s.id];
+          if (noSysDns && resolveServerIp == null && ip == null) {
+            final host = unbracketHost(s.address);
+            final icmp = type == PingType.icmp || s.protocol == 'awg';
+            if ((icmp || (s.port > 0 && s.port <= 65535)) &&
+                host.isNotEmpty &&
+                !host.startsWith('-') &&
+                InternetAddress.tryParse(host) == null) {
+              return PingResult(
+                serverId: s.id,
+                serverName: s.displayName,
+                success: false,
+                error: 'DNS lookup failed',
+                pingType: icmp ? PingType.icmp : type,
+              );
+            }
+          }
+          return measure(
             s,
             timeoutSeconds: timeoutSeconds,
-            resolvedServerIp: rawIps[s.id],
+            resolvedServerIp: ip,
             settings: settings,
             localHttpProxyPort: localHttpProxyPort,
             disallowSystemDns: noSysDns,
-          ),
-        ),
-      );
-      for (final r in batchResults) {
-        resultById[r.serverId] = r;
-        onResult?.call(r);
-      }
-    }
-
-    for (var i = 0; i < icmpServers.length; i += batchSize) {
-      final batch = icmpServers.skip(i).take(batchSize).toList();
-      final batchResults = await Future.wait(
-        batch.map(
-          (s) => _pingIcmp(
-            s,
-            timeoutSeconds: timeoutSeconds,
-            resolvedServerIp: rawIps[s.id],
-            settings: settings,
-            localHttpProxyPort: localHttpProxyPort,
-            disallowSystemDns: noSysDns,
-          ),
-        ),
+          );
+        }),
       );
       for (final r in batchResults) {
         resultById[r.serverId] = r;

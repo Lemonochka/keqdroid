@@ -33,7 +33,7 @@ For the routes from the example on the [Routing](/en/routing) page:
 ```json [Xray]
 "dns": {
   "servers": [
-    {"address": "localhost", "domains": ["domain:direct.example"], "skipFallback": true},
+    {"address": "localhost", "domains": ["domain:direct.example"], "skipFallback": true, "finalQuery": true},
     {"address": "https://1.1.1.1/dns-query"},
     {"address": "https://8.8.8.8/dns-query"},
     {"address": "localhost", "domains": ["geosite:private"], "skipFallback": true, "finalQuery": true}
@@ -46,9 +46,12 @@ For the routes from the example on the [Routing](/en/routing) page:
 dns:
   enable: true
   ipv6: false
+  nameserver-policy:
+    +.direct.example: [https://1.1.1.1/dns-query#DIRECT, https://8.8.8.8/dns-query#DIRECT]
   nameserver: [https://1.1.1.1/dns-query, https://8.8.8.8/dns-query]
   proxy-server-nameserver: [https://1.1.1.1/dns-query, https://8.8.8.8/dns-query]
   direct-nameserver: [https://1.1.1.1/dns-query, https://8.8.8.8/dns-query, 1.1.1.1, 8.8.8.8]
+  direct-nameserver-follow-policy: true
   respect-rules: true
 ```
 
@@ -58,11 +61,13 @@ dns:
 
 ## Domains from “Direct”
 
-A CDN hands out the node closest to whoever asks. If you resolve a “Direct” site through the VPN, you get a node near the server, even though the connection goes from home. So the addresses of domains from “Direct” are resolved directly as well.
+A CDN hands out the node closest to whoever asks. If you resolve a “Direct” site through the VPN, you get a node near the server, even though the connection goes from home. So the addresses of domains from “Direct” are resolved directly as well, bypassing the VPN server (even if the server itself goes down). On both cores this is controlled by the “Split resolver for direct domains” setting, on by default. It doesn't apply to a site whose route is [moved above](/en/routing#custom-order) “Direct”: its address is resolved through the VPN like any other site's.
 
-**Xray.** This is the “Split resolver for direct domains” setting, on by default. Domains from “Direct” are resolved by system DNS, so names on your home or work network resolve too. If you set custom DNS servers, the first of them resolves these domains. This doesn't apply to a site whose route is [moved above](/en/routing#custom-order) “Direct”: its address is resolved like any other site's.
+**Xray.** Domains from “Direct” are resolved by system DNS, so names on your home or work network resolve too. If you set custom DNS servers, the first of them resolves these domains.
 
-**mihomo.** Always does this. To make it work, plain DNS on the same addresses is added alongside DoH: some ISPs block DoH, and “Direct” sites used to open with a 5 second delay ([issue #9](https://github.com/Lemonochka/keqdroid/issues/9)). Plain DNS isn't used for other sites, because ISPs spoof the addresses of blocked domains in it.
+**mihomo.** Domains from “Direct” are queried directly over encrypted DNS (or through the first of your custom DNS servers if configured). For direct outbound connections on desktop, plain DNS on the same addresses is also added alongside DoH: some ISPs block DoH, and “Direct” sites used to open with a 5 second delay ([issue #9](https://github.com/Lemonochka/keqdroid/issues/9)). Plain DNS isn't used for other sites, because ISPs spoof the addresses of blocked domains in it.
+
+Domain-based DNS splitting applies to all intercepted system queries, not separately to each app. For example, an app whose traffic is set to use the VPN can still get a direct DNS reply for a name in the global “Direct” list. The app’s connection still follows its own traffic rule. To prevent direct DNS queries for those names, turn off the split resolver or give them an explicit DNS policy through the VPN. Those queries may fail while the VPN server is down. A Direct rule for one app does not take it out of TUN or give it a separate resolver.
 
 ## The address of your server
 

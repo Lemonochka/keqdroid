@@ -45,7 +45,7 @@ $repoRoot = (Resolve-Path (Join-Path $PSScriptRoot "..")).Path
 $go = (Get-Command go -ErrorAction SilentlyContinue)
 if (-not $go) { Write-Error "go not found. Install Go: https://go.dev/dl/" }
 # pinned: without it the go line in keqrnel's go.mod picks the oldest 1.27.x, security fixes included or not
-$env:GOTOOLCHAIN = "go1.27.3"
+$env:GOTOOLCHAIN = "go1.27.5"
 if (-not (Get-Command git -ErrorAction SilentlyContinue)) {
     Write-Error "git not found (tools/patchxray applies the patches with it)."
 }
@@ -144,33 +144,55 @@ function Build-Core {
 
 Prepare-Xray -Src ".build/xray-android" -ModFile "go.android.mod" -Extra (Join-Path $PSScriptRoot "patches")
 
-if ($wantWindows) {
-    Build-Core -ModFile "go.android.mod" -Goos "windows" -Goarch "amd64" -Ldflags "-w" `
-        -Package "github.com/xtls/xray-core/main" `
-        -OutPath (Join-Path $repoRoot "assets\bin\windows\xray.exe") `
-        -Label "xray.exe for windows/amd64"
+$xrayTree = Join-Path $Keqrnel ".build\xray-android"
+$geodataHook = Join-Path $repoRoot "secrets\prepare_geodata.ps1"
+
+function Invoke-GeodataHook {
+    param([string]$TargetOS = "all")
+    if (Test-Path $geodataHook) {
+        & $geodataHook -XrayTree $xrayTree -RepoRoot $repoRoot -TargetOS $TargetOS
+        if ($LASTEXITCODE -ne 0) { Write-Error "prepare_geodata.ps1 failed" }
+    }
 }
 
-if ($wantLinux) {
-    Build-Core -ModFile "go.android.mod" -Goos "linux" -Goarch "amd64" -Ldflags "-s -w" `
-        -Package "github.com/xtls/xray-core/main" `
-        -OutPath (Join-Path $repoRoot "assets\bin\linux\xray") `
-        -Label "xray for linux/amd64"
-}
+try {
+    if ($wantWindows) {
+        Invoke-GeodataHook -TargetOS "windows"
+        Build-Core -ModFile "go.android.mod" -Goos "windows" -Goarch "amd64" -Ldflags "-w" `
+            -Package "github.com/xtls/xray-core/main" `
+            -OutPath (Join-Path $repoRoot "assets\bin\windows\xray.exe") `
+            -Label "xray.exe for windows/amd64"
+    }
 
-if ($wantAndroid) {
-    Build-Core -ModFile "go.android.mod" -Goos "android" -Goarch "arm64" -Goarm64 "v8.0" `
-        -Cc (Join-Path $tc "aarch64-linux-android21-clang.cmd") `
-        -Gcflags "-gcflags=all=-l=4" -Ldflags "-s -w -checklinkname=0 -extldflags=-Wl,--pack-dyn-relocs=android" `
-        -Package "github.com/xtls/xray-core/main" `
-        -OutPath (Join-Path $repoRoot "android\app\src\main\jniLibs\arm64-v8a\libxray.so") `
-        -Label "libxray.so for arm64-v8a"
-    Build-Core -ModFile "go.android.mod" -Goos "android" -Goarch "arm" -Goarm "7" `
-        -Cc (Join-Path $tc "armv7a-linux-androideabi21-clang.cmd") `
-        -Gcflags "-gcflags=all=-l=4" -Ldflags "-s -w -checklinkname=0 -extldflags=-Wl,--pack-dyn-relocs=android" `
-        -Package "github.com/xtls/xray-core/main" `
-        -OutPath (Join-Path $repoRoot "android\app\src\main\jniLibs\armeabi-v7a\libxray.so") `
-        -Label "libxray.so for armeabi-v7a"
+    if ($wantLinux) {
+        Invoke-GeodataHook -TargetOS "linux"
+        Build-Core -ModFile "go.android.mod" -Goos "linux" -Goarch "amd64" -Ldflags "-s -w" `
+            -Package "github.com/xtls/xray-core/main" `
+            -OutPath (Join-Path $repoRoot "assets\bin\linux\xray") `
+            -Label "xray for linux/amd64"
+    }
+
+    if ($wantAndroid) {
+        Invoke-GeodataHook -TargetOS "android"
+        Build-Core -ModFile "go.android.mod" -Goos "android" -Goarch "arm64" -Goarm64 "v8.0" `
+            -Cc (Join-Path $tc "aarch64-linux-android21-clang.cmd") `
+            -Gcflags "-gcflags=all=-l=4" -Ldflags "-s -w -checklinkname=0 -extldflags=-Wl,--pack-dyn-relocs=android" `
+            -Package "github.com/xtls/xray-core/main" `
+            -OutPath (Join-Path $repoRoot "android\app\src\main\jniLibs\arm64-v8a\libxray.so") `
+            -Label "libxray.so for arm64-v8a"
+        Invoke-GeodataHook -TargetOS "android"
+        Build-Core -ModFile "go.android.mod" -Goos "android" -Goarch "arm" -Goarm "7" `
+            -Cc (Join-Path $tc "armv7a-linux-androideabi21-clang.cmd") `
+            -Gcflags "-gcflags=all=-l=4" -Ldflags "-s -w -checklinkname=0 -extldflags=-Wl,--pack-dyn-relocs=android" `
+            -Package "github.com/xtls/xray-core/main" `
+            -OutPath (Join-Path $repoRoot "android\app\src\main\jniLibs\armeabi-v7a\libxray.so") `
+            -Label "libxray.so for armeabi-v7a"
+    }
+}
+finally {
+    if (Test-Path $geodataHook) {
+        & $geodataHook -XrayTree $xrayTree -RepoRoot $repoRoot -Cleanup
+    }
 }
 
 Write-Host "Done. Patched xray built (target: $Target)."

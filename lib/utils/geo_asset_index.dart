@@ -1,5 +1,6 @@
 import 'dart:io';
 
+import 'builtin_geo_codes.dart';
 import 'geo_dat_reader.dart';
 
 class GeoAssetIndex {
@@ -7,6 +8,11 @@ class GeoAssetIndex {
 
   // пустой индекс отключает проверку: лучше отдать конфиг ядру, чем выкинуть рабочее правило
   static const empty = GeoAssetIndex(geoipCodes: {}, geositeCodes: {});
+
+  static const builtin = GeoAssetIndex(
+    geoipCodes: builtinGeoipCodes,
+    geositeCodes: builtinGeositeCodes,
+  );
 
   final Set<String> geoipCodes;
   final Set<String> geositeCodes;

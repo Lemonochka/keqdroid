@@ -102,7 +102,7 @@
   "settingsRoutingFinalTitle": "Everything else",
   "settingsRoutingReconnect": "Reconnect",
   "routingCheatSheetTitle": "How to write rules",
-  "routingCheatSheetBody": "A route reads “who → what → where”. In Custom sites each line is a domain, an IP, a geo tag or a link to a list, and where they go is the route’s own choice: direct, via VPN or blocked.\n\n## Domains\nvk.com — the domain itself and all its subdomains\nru — anything ending in .ru (a bare word, no dot)\n.example.com and *.example.com — the same as example.com\nfull:example.com — exactly this host, no subdomains\nregexp:… — a regex, if you really need to get fancy\n\n## IP addresses\n1.2.3.4 or 2001:db8::1 — a single address\n10.0.0.0/8 — a whole range (CIDR)\n\n## GeoIP: by country\ngeoip:ru — every Russian IP. Plus ready-made lists: geoip:private (local network), geoip:telegram, geoip:refilter.\nAndroid ships with a trimmed database (ru, ir, cn, private, telegram, refilter). To use other countries such as geoip:de or geoip:us, download the full database in “About” → “Download the full database”. On a computer the full database is already built in.\n\n## GeoSite: ready-made lists\ngeosite:google, geosite:netflix, geosite:telegram, geosite:category-ads-all…\nThese aren't countries but service categories someone already put together for you.\nHardly any countries here (just geolocation-cn and geolocation-!cn), so by-country is geoip's job.\n\n## Order\nTop to bottom, as on the screen: blocking, specific apps, all apps. Among all apps, a new Direct route lands above Via VPN. You can change the order: press and hold a route, then drag it up or down. Your server always goes direct before anything else, or you would get a loop. Whatever matches no route follows the Everything else row.",
+  "routingCheatSheetBody": "A route reads “who → what → where”. In Custom sites each line is a domain, an IP, a geo tag or a link to a list, and where they go is the route’s own choice: direct, via VPN or blocked.\n\n## Domains\nvk.com — the domain itself and all its subdomains\nru — anything ending in .ru (a bare word, no dot)\n.example.com and *.example.com — the same as example.com\nfull:example.com — exactly this host, no subdomains\nregexp:… — a regex, if you really need to get fancy\n\n## IP addresses\n1.2.3.4 or 2001:db8::1 — a single address\n10.0.0.0/8 — a whole range (CIDR)\n\n## GeoIP: by country\ngeoip:ru — every Russian IP. Plus ready-made lists: geoip:private (local network), geoip:telegram, geoip:discord, geoip:steam, geoip:aws, geoip:refilter.\n\n## GeoSite: ready-made lists\ngeosite:google, geosite:netflix, geosite:telegram, geosite:category-ads-all…\nThese aren't countries but service categories someone already put together for you.\nHardly any countries here (just geolocation-cn and geolocation-!cn), so by-country is geoip's job.\n\n## Order\nTop to bottom, as on the screen: blocking, specific apps, all apps. Among all apps, a new Direct route lands above Via VPN. You can change the order: press and hold a route, then drag it up or down. Your server always goes direct before anything else, or you would get a loop. Whatever matches no route follows the Everything else row.",
   "settingsRoutingItemCount": "{count, plural, =0{empty} =1{1 entry} other{{count} entries}}",
   "@settingsRoutingItemCount": {
     "placeholders": {
@@ -862,6 +862,10 @@
   "settingsSelectAtLeastOne": "Select at least one section to export",
   "settingsBackupSaved": "Backup saved successfully",
   "settingsSelectLocation": "Select location to save backup",
+  "routerExport": "For router",
+  "routerExportHint": "Save selected subscriptions, servers and routes to a .keqwrt file. Open LuCI over HTTPS to import it. Choose a password of at least 12 characters.",
+  "routerRepeatPassword": "Repeat password",
+  "routerMismatch": "Passwords do not match",
   "settingsExportFile": "Export file",
   "settingsImportFile": "Import from file",
   "settingsImportBackup": "Import backup",
@@ -1779,5 +1783,13 @@
   "backupFromReleaseBuild": "This backup was made by a keqdroid release, and this build does not have its key",
   "subscriptionMoveUp": "Move up",
   "subscriptionMoveDown": "Move down",
-  "subscriptionLockOrder": "Lock order"
+  "subscriptionLockOrder": "Lock order",
+  "routingBypassStalledTitle": "Bypass stalled sites",
+  "routingBypassStalledSubtitle": "Send a direct site through the VPN if the ISP stalls the connection",
+  "settingsRoutingPresetTorrentTitle": "Torrents",
+  "settingsRoutingPresetBanksGovTitle": "Banks & government services",
+  "settingsRoutingPresetAiTitle": "AI services",
+  "settingsRoutingPresetMessengersTitle": "Messengers",
+  "settingsRoutingPresetStreamingTitle": "Video & music",
+  "settingsRoutingPresetGamesTitle": "Games"
 }

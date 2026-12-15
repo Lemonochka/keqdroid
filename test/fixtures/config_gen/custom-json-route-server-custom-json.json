@@ -294,6 +294,7 @@
           "domain:direct.example"
         ],
         "skipFallback": true,
+        "finalQuery": true,
         "timeoutMs": 2500,
         "serveStale": true
       },

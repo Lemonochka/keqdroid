@@ -58,6 +58,50 @@ class RoutingPresets {
     'adsrvr.org',
   ];
 
+  static const List<String> torrent = ['geosite:category-public-tracker'];
+
+  static const List<String> banksGov = [
+    'geosite:category-bank-ru',
+    'geosite:category-gov-ru',
+    'gosuslugi.ru',
+    'mos.ru',
+    'nalog.ru',
+    'nspk.ru',
+  ];
+
+  static const List<String> ai = ['geosite:category-ai-!cn'];
+
+  static const List<String> messengers = [
+    'geosite:telegram',
+    'geosite:discord',
+    'geosite:whatsapp',
+    'geosite:signal',
+    'geoip:telegram',
+    'geoip:discord',
+    'geoip:whatsapp',
+  ];
+
+  static const List<String> streaming = [
+    'geosite:youtube',
+    'geosite:twitch',
+    'geosite:netflix',
+    'geosite:spotify',
+    'geosite:soundcloud',
+  ];
+
+  static const List<String> games = [
+    'geosite:category-games',
+    'geoip:steam',
+    'geoip:epic',
+    'geoip:riot',
+    'geoip:roblox',
+    'geoip:blizzard',
+    'geoip:ea',
+    'geoip:ubisoft',
+    'geoip:playstation',
+    'geoip:xbox',
+  ];
+
   // Re-filter (1andrevich) доклеен в базы через tool/fetch_xray_geo.ps1; оба кода, потому что часть сервисов ходит по IP без домена
   static const List<String> reFilter = ['geosite:refilter', 'geoip:refilter'];
 
@@ -69,6 +113,24 @@ class RoutingPresets {
     RoutingPreset(id: 'ru', field: RoutingField.direct, values: russia),
     RoutingPreset(id: 'ir', field: RoutingField.direct, values: iran),
     RoutingPreset(id: 'ads', field: RoutingField.blocked, values: ads),
+    RoutingPreset(id: 'torrent', field: RoutingField.direct, values: torrent),
+    RoutingPreset(
+      id: 'banks_gov',
+      field: RoutingField.direct,
+      values: banksGov,
+    ),
+    RoutingPreset(id: 'ai', field: RoutingField.proxy, values: ai),
+    RoutingPreset(
+      id: 'messengers',
+      field: RoutingField.proxy,
+      values: messengers,
+    ),
+    RoutingPreset(
+      id: 'streaming',
+      field: RoutingField.proxy,
+      values: streaming,
+    ),
+    RoutingPreset(id: 'games', field: RoutingField.proxy, values: games),
     RoutingPreset(
       id: 'refilter',
       field: RoutingField.proxy,

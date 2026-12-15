@@ -27,6 +27,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -342,6 +343,8 @@ class KeqdisVpnService : VpnService() {
             NativeLog.e("KEQDIS", "Uncaught coroutine: ${e.message}", e)
         }
     )
+    // смена DNS в LinkProperties бывает и без смены интерфейса: схлопываем очередь до одного обновления под opMutex
+    private val dnsLinkEvents = Channel<Unit>(Channel.CONFLATED)
     @Volatile private var statusListener: StatusListener? = null
     private var startTime = 0L
     private val uploadTotal = AtomicLong(0)
@@ -388,6 +391,23 @@ class KeqdisVpnService : VpnService() {
 
     override fun onCreate() {
         super.onCreate()
+        serviceScope.launch {
+            for (event in dnsLinkEvents) {
+                var backoff = 500L
+                while (true) {
+                    try {
+                        if (refreshMihomoPhysicalDnsOnHandover()) break
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        NativeLog.w("KEQDIS", "DNS refresh failed: ${e.javaClass.simpleName}")
+                    }
+                    // последний PUT мог не дойти: не держим opMutex и на повторе собираем свежий конфиг
+                    withTimeoutOrNull(backoff) { dnsLinkEvents.receive() }
+                    backoff = minOf(backoff * 2, 30_000L)
+                }
+            }
+        }
         // новый экземпляр сервиса всегда STOPPED: процесс могли убить, не дав записать последний статус,
         // и плитка висела бы в connecting; настоящему старту это не мешает, ACTION_START придёт следом
         val stale = getSharedPreferences(PREFS_QS, Context.MODE_PRIVATE)
@@ -924,12 +944,22 @@ class KeqdisVpnService : VpnService() {
 
     @Volatile private var lastAppliedMihomoConfig: String? = null
 
-    private fun currentPhysicalDns(): List<String> {
-        val cached = synchronized(networkWatchLock) {
-            if (routeCallback != null) physicalWatch.cachedPhysicalDns() else emptyList()
-        }
-        return cached.ifEmpty { collectPhysicalDnsServers(this) }
-    }
+    // берём DNS только выбранной физической сети и не понижаем активный Private DNS до голого UDP-53
+    private fun currentPhysicalDns(): List<String> = runCatching {
+        val cm = getSystemService(ConnectivityManager::class.java) ?: return@runCatching emptyList<String>()
+        val network = pickUnderlyingNetwork(cm) ?: return@runCatching emptyList<String>()
+        val caps = cm.getNetworkCapabilities(network) ?: return@runCatching emptyList<String>()
+        if (caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_VPN) ||
+            !caps.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_NOT_VPN) ||
+            !caps.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_NOT_RESTRICTED)
+        ) return@runCatching emptyList<String>()
+        val lp = cm.getLinkProperties(network) ?: return@runCatching emptyList<String>()
+        plainPhysicalDns(
+            privateDns = Build.VERSION.SDK_INT >= Build.VERSION_CODES.P &&
+                (lp.isPrivateDnsActive || lp.privateDnsServerName != null),
+            addresses = lp.dnsServers.mapNotNull { it.hostAddress },
+        )
+    }.getOrDefault(emptyList())
 
     private fun syncPhysicalGlobals() {
         physicalNetworks = physicalWatch.count
@@ -985,6 +1015,7 @@ class KeqdisVpnService : VpnService() {
         }
         if (target != null) lastPrimaryUnderlying = target
         syncExplicitUnderlying(target)
+        if (lastCoreKind == CORE_KIND_MIHOMO) dnsLinkEvents.trySend(Unit)
     }
 
     private fun onInternetCapabilitiesChanged(
@@ -1031,6 +1062,7 @@ class KeqdisVpnService : VpnService() {
         }
         if (best != null) lastPrimaryUnderlying = best
         syncExplicitUnderlying(best)
+        if (lastCoreKind == CORE_KIND_MIHOMO) dnsLinkEvents.trySend(Unit)
     }
 
     private fun onPhysicalRouteLost(cb: ConnectivityManager.NetworkCallback, network: Network) {
@@ -1044,14 +1076,23 @@ class KeqdisVpnService : VpnService() {
         }
         lastPrimaryUnderlying = best
         syncExplicitUnderlying(best)
+        if (lastCoreKind == CORE_KIND_MIHOMO) dnsLinkEvents.trySend(Unit)
     }
 
     private fun scheduleHandover(network: Network, best: Network?) {
         NativeLog.i("KEQDIS", "handover: network $network came up next to a live one (primary=$best)")
-        handoverJob?.cancel()
-        handoverJob = serviceScope.launch {
-            delay(HANDOVER_DEBOUNCE_MS)
-            resetCoreConnections()
+        val seq = sessionSeq.get()
+        synchronized(networkWatchLock) {
+            handoverJob?.cancel()
+            handoverJob = serviceScope.launch {
+                delay(HANDOVER_DEBOUNCE_MS)
+                // отменяем только ожидание debounce, дойдя до перезапуска ядро уже не рвём
+                synchronized(networkWatchLock) {
+                    if (handoverJob !== coroutineContext[Job]) return@launch
+                    handoverJob = null
+                }
+                if (isActiveSession(seq)) resetCoreConnections(seq)
+            }
         }
     }
 
@@ -1154,17 +1195,20 @@ class KeqdisVpnService : VpnService() {
         }
         lastPrimaryUnderlying = best
         syncExplicitUnderlying(best)
+        if (lastCoreKind == CORE_KIND_MIHOMO) dnsLinkEvents.trySend(Unit)
     }
 
     // У mihomo есть DELETE /connections, и статус даже не мигнёт. У xray такой команды нет: rmo и sib проверены
     // на живом ядре, установленные соединения переживают оба, поэтому xray перезапускаем, секунда простоя
     // против полутора минут
-    private suspend fun resetCoreConnections() {
+    private suspend fun resetCoreConnections(seq: Long) {
         if (status != VpnRunStatus.RUNNING) return
 
         if (lastCoreKind == CORE_KIND_MIHOMO) {
-            refreshMihomoPhysicalDnsOnHandover()
+            if (!refreshMihomoPhysicalDnsOnHandover()) dnsLinkEvents.trySend(Unit)
+            if (!isActiveSession(seq)) return
             flushMihomoDnsCache()
+            if (!isActiveSession(seq)) return
             if (closeMihomoConnections()) {
                 NativeLog.i("KEQDIS", "handover: mihomo connections closed via API")
             } else {
@@ -1174,24 +1218,27 @@ class KeqdisVpnService : VpnService() {
             return
         }
 
-        restartCoreAfterHandover()
+        restartCoreAfterHandover(seq)
     }
 
-    private suspend fun refreshMihomoPhysicalDnsOnHandover() = opMutex.withLock {
-        if (status != VpnRunStatus.RUNNING || lastCoreKind != CORE_KIND_MIHOMO) return@withLock
-        val path = lastXrayConfigPath ?: return@withLock
-        val (port, secret) = mihomoApiCredentials() ?: return@withLock
-        val raw = withContext(Dispatchers.IO) { runCatching { File(path).readText() }.getOrNull() } ?: return@withLock
+    private suspend fun refreshMihomoPhysicalDnsOnHandover(): Boolean = opMutex.withLock {
+        if (status != VpnRunStatus.RUNNING || lastCoreKind != CORE_KIND_MIHOMO) return@withLock true
+        val path = lastXrayConfigPath ?: return@withLock true
+        val raw = withContext(Dispatchers.IO) { runCatching { File(path).readText() }.getOrNull() }
+            ?: return@withLock false
+        val (port, secret) = mihomoApiCredentials(raw) ?: return@withLock true
         val withDns = mihomoConfigWithPhysicalDns(raw, currentPhysicalDns())
         val raised = mihomoSessionLogLevel(withDns)
         val finalText = raised?.config ?: withDns
-        if (!shouldApplyMihomoHandoverConfig(lastAppliedMihomoConfig, finalText)) return@withLock
-        if (withContext(Dispatchers.IO) { putMihomoConfig(port, secret, finalText) }) {
-            lastAppliedMihomoConfig = finalText
-            withContext(Dispatchers.IO) {
-                runCatching { File(File(path).parentFile, "mihomo_session_run.yaml").writeText(finalText) }
-            }
+        if (!shouldApplyMihomoHandoverConfig(lastAppliedMihomoConfig, finalText)) return@withLock true
+        // таймаут ответа не гарантирует отказ PUT: цепочка A -> SERVFAIL -> A требует повторной отправки
+        lastAppliedMihomoConfig = null
+        if (!withContext(Dispatchers.IO) { putMihomoConfig(port, secret, finalText) }) return@withLock false
+        lastAppliedMihomoConfig = finalText
+        withContext(Dispatchers.IO) {
+            runCatching { File(File(path).parentFile, "mihomo_session_run.yaml").writeText(finalText) }
         }
+        true
     }
 
     private suspend fun flushMihomoDnsCache(): Boolean = withContext(Dispatchers.IO) {
@@ -1251,8 +1298,11 @@ class KeqdisVpnService : VpnService() {
         runCatching {
             File(path).writeText(text)
             File(File(path).parentFile, "mihomo_session_run.yaml").writeText(finalText)
+        }.onFailure {
+            NativeLog.w("KEQDIS", "mihomo reload: config not saved, reconnecting")
+            return@withLock false
         }
-        closeMihomoConnections()
+        if (!closeMihomoConnections()) return@withLock false
         currentServerName = serverName
         currentServerId = serverId?.takeIf { it.isNotBlank() }
         getSharedPreferences(PREFS_QS, Context.MODE_PRIVATE).edit()
@@ -1297,16 +1347,14 @@ class KeqdisVpnService : VpnService() {
     }
 
     // источник тот же, что у MainActivity.getMihomoApi, и единственный: сессию из плитки поднимает сервис
-    private fun mihomoApiCredentials(): Pair<Int, String>? = runCatching {
+    private fun mihomoApiCredentials(raw: String? = null): Pair<Int, String>? = runCatching {
         val path = lastXrayConfigPath ?: return@runCatching null
-        val file = File(path)
-        if (!file.isFile) return@runCatching null
-        val json = org.json.JSONObject(file.readText(Charsets.UTF_8))
+        val json = org.json.JSONObject(raw ?: File(path).readText(Charsets.UTF_8))
         mihomoApiOf(json.optString("external-controller"), json.optString("secret"))
     }.getOrNull()
 
-    private suspend fun restartCoreAfterHandover() = opMutex.withLock {
-        if (status != VpnRunStatus.RUNNING) return@withLock
+    private suspend fun restartCoreAfterHandover(seq: Long) = opMutex.withLock {
+        if (!isActiveSession(seq) || status != VpnRunStatus.RUNNING) return@withLock
         val config = lastXrayConfigPath ?: return@withLock
         val previousPid = xrayPid
         if (previousPid <= 0) return@withLock
@@ -1418,34 +1466,21 @@ class KeqdisVpnService : VpnService() {
 
     // свой пакет мимо туннеля: ядро работает под нашим uid, без protect() его сокеты зациклились бы
     private fun applyAppFilter(b: Builder, inc: List<String>, exc: List<String>) {
-        tunOnlySelected = false
-        val safeInc = filterIncludeApps(packageName, inc)
-        if (inc.isNotEmpty()) {
-            // считаем добавленные: если невалидны все, establish() на Huawei/Honor возвращает null
-            var addedInc = 0
-            safeInc.forEach { pkg ->
-                try {
-                    b.addAllowedApplication(pkg)
-                    addedInc++
-                } catch (e: Exception) {
-                    NativeLog.w("KEQDIS", "buildTun: addAllowedApplication skipped pkg=$pkg err=${e.message}")
-                }
-            }
-            if (addedInc == 0) {
-                NativeLog.w("KEQDIS", "buildTun: include list produced 0 valid apps, falling back to full tunnel")
-                runCatching { b.addDisallowedApplication(packageName) }
-            }
-            tunOnlySelected = addedInc > 0
-        } else {
-            runCatching { b.addDisallowedApplication(packageName) }
-            exc.forEach { pkg ->
-                try {
-                    b.addDisallowedApplication(pkg)
-                } catch (e: Exception) {
-                    NativeLog.w("KEQDIS", "buildTun: addDisallowedApplication skipped pkg=$pkg err=${e.message}")
-                }
-            }
+        fun installed(action: () -> Unit): Boolean = try {
+            action()
+            true
+        } catch (_: android.content.pm.PackageManager.NameNotFoundException) {
+            NativeLog.w("KEQDIS", "buildTun: a selected package is no longer installed")
+            false
         }
+        tunOnlySelected = installVpnAppScope(
+            self = packageName,
+            onlySelected = inc.isNotEmpty(),
+            selected = filterIncludeApps(packageName, inc).toList(),
+            excluded = exc,
+            allow = { pkg -> installed { b.addAllowedApplication(pkg) } },
+            disallow = { pkg -> installed { b.addDisallowedApplication(pkg) } },
+        )
     }
 
     // Huawei/Honor: без setUnderlyingNetworks establish() со сплитом не работает
@@ -1682,10 +1717,10 @@ class KeqdisVpnService : VpnService() {
     }
 
     private fun raiseMihomoLogLevel(config: String): String {
+        val source = File(config)
+        val original = source.readText()
+        val withDns = mihomoConfigWithPhysicalDns(original, currentPhysicalDns())
         return try {
-            val source = File(config)
-            val original = source.readText()
-            val withDns = mihomoConfigWithPhysicalDns(original, currentPhysicalDns())
             val raised = mihomoSessionLogLevel(withDns)
             val finalText = raised?.config ?: withDns
             lastAppliedMihomoConfig = finalText
@@ -1698,6 +1733,7 @@ class KeqdisVpnService : VpnService() {
             NativeHelper.setCoreLogLevel(raised?.floor ?: 0)
             run.absolutePath
         } catch (e: Exception) {
+            if (withDns != original) throw IllegalStateException("Could not apply the DNS configuration", e)
             NativeLog.w("KEQDIS", "session log level left as is: ${e.message}")
             NativeHelper.setCoreLogLevel(0)
             config

@@ -12,6 +12,7 @@ import '../utils/geo_asset_index.dart';
 import '../utils/geo_rule_sanitizer.dart';
 import '../utils/off_ui_isolate.dart';
 import '../utils/traffic_routes.dart';
+import 'backup_crypto.dart';
 
 class GeoAssetService {
   GeoAssetService._();
@@ -25,19 +26,25 @@ class GeoAssetService {
   static void resetCacheForTests() => invalidate();
 
   static Future<GeoAssetIndex> _load() async {
+    if (BackupKeys.release != null) {
+      return GeoAssetIndex.builtin;
+    }
     try {
       final dir = await _geoDir();
-      if (dir == null) return GeoAssetIndex.empty;
-      final index = await GeoAssetIndex.fromDirectory(dir);
-      AppLogger.instance.debug(
-        'Geo assets in $dir: ${index.geoipCodes.length} geoip, '
-        '${index.geositeCodes.length} geosite codes',
-      );
-      return index;
+      if (dir != null) {
+        final onDisk = await GeoAssetIndex.fromDirectory(dir);
+        if (!onDisk.isEmpty) {
+          AppLogger.instance.debug(
+            'Geo assets in $dir: ${onDisk.geoipCodes.length} geoip, '
+            '${onDisk.geositeCodes.length} geosite codes',
+          );
+          return onDisk;
+        }
+      }
     } catch (e) {
       AppLogger.instance.warn('Geo asset index unavailable: $e');
-      return GeoAssetIndex.empty;
     }
+    return GeoAssetIndex.builtin;
   }
 
   static Future<String?> geoDir() => _geoDir();

@@ -292,7 +292,16 @@ for ($attempt = 1; $attempt -le 8; $attempt++) {
   if ($code -lt 8 -and $allMatch) { $copied = $true; break }
   Start-Sleep -Seconds 2
 }
-if (-not $copied) { Log "update copy FAILED after retries; relaunching previous version" }
+if ($copied) {
+  foreach ($legacyGeo in @('geoip.dat', 'geosite.dat')) {
+    $srcGeo = Join-Path $SourceDir $legacyGeo
+    $dstGeo = Join-Path $TargetDir $legacyGeo
+    if ((-not (Test-Path -LiteralPath $srcGeo)) -and (Test-Path -LiteralPath $dstGeo)) {
+      Remove-Item -LiteralPath $dstGeo -Force -ErrorAction SilentlyContinue
+      Log "removed legacy $legacyGeo"
+    }
+  }
+} else { Log "update copy FAILED after retries; relaunching previous version" }
 
 # 5) always relaunch so the app reopens, with the app dir as working directory
 #    so it can load its DLLs regardless of where this script runs from.

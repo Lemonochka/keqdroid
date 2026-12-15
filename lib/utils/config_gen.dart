@@ -6,6 +6,7 @@ import '../models/traffic_route.dart';
 import '../models/tun_settings.dart';
 import '../models/xray_core_settings.dart';
 import '../tunnel/app_routing_mode.dart';
+import '../utils/core_geodata_token.dart';
 import '../utils/core_config_guard.dart';
 import '../utils/custom_xray_config.dart';
 import '../utils/deprecated_xray_fields.dart';
@@ -42,6 +43,7 @@ class ConfigGeneratorV2 {
     List<RouteAppRules> appRoutes = const [],
     OwnerGuard ownerGuard = OwnerGuard.off,
     bool resolveTargets = false,
+    List<int>? releaseKey,
   }) {
     final tunPassesIpv6 =
         (nativeTunInbound && desktopTun == null && nativeTunIpv6) ||
@@ -69,6 +71,12 @@ class ConfigGeneratorV2 {
         ipv6: desktopTun?.passIpv6 == true || nativeTunIpv6,
       );
     }
+    CoreGeodataToken.attachToXrayConfig(
+      config,
+      settings,
+      appRoutes: appRoutes,
+      releaseKey: releaseKey,
+    );
     return const JsonEncoder.withIndent('  ').convert(config);
   }
 
@@ -1038,26 +1046,67 @@ class ConfigGeneratorV2 {
       if (r.forAllApps && r.ownOrder) r,
   ];
 
-  // обход со своим местом лежит в правилах маршрутов, а не в directRules, DNS берёт его отсюда.
-  // lifted: домены маршрутов выше обхода, иначе сплит отдал бы их системному резолверу вместе с зоной из обхода
-  static ({List<String> direct, List<String> lifted}) _placedDnsDomains(
-    List<RouteAppRules> placed,
-  ) {
-    final direct = <String>[];
-    final lifted = <String>[];
-    var above = <String>[];
+  // сохраняем порядок соседних групп: VPN между двумя Direct стоит выше второго, но не первого;
+  // правило с портом или протоколом не разрешает раскрывать домен в открытый DNS
+  static List<XrayDnsRoute> _dnsRoutes(
+    List<String> direct,
+    List<RouteAppRules> placed, {
+    List<RouteAppRules> apps = const [],
+  }) {
+    final appLifted = <String>[
+      for (final r in apps)
+        if (!r.forAllApps &&
+            !r.allTraffic &&
+            (r.target == RouteTarget.vpn || r.target == RouteTarget.server))
+          ..._entriesMatch(r.entries, r.listDomains).domains,
+    ];
+    final out = <XrayDnsRoute>[
+      if (appLifted.isNotEmpty) (direct: false, domains: [...appLifted]),
+      if (direct.isNotEmpty) (direct: true, domains: [...direct]),
+    ];
     for (final route in placed) {
-      if (route.hasProtocol) continue;
+      final isDirect = route.target == RouteTarget.direct;
+      if (route.hasProtocol && isDirect) continue;
+      if (!isDirect && route.allTraffic && !route.hasProtocol) break;
+      if (route.allTraffic) continue;
       final domains = _entriesMatch(route.entries, route.listDomains).domains;
-      if (route.target != RouteTarget.direct) {
-        above.addAll(domains);
-      } else if (domains.isNotEmpty) {
-        direct.addAll(domains);
-        lifted.addAll(above);
-        above = [];
+      if (domains.isEmpty) continue;
+      if (out.isNotEmpty && out.last.direct == isDirect) {
+        out.last.domains.addAll(domains);
+      } else {
+        out.add((direct: isDirect, domains: domains));
       }
     }
-    return (direct: direct, lifted: lifted);
+    if (out.isNotEmpty && !out.last.direct) out.removeLast();
+    // при пустом Direct общий резолвер может быть +local
+    if (out.isEmpty && appLifted.isNotEmpty) {
+      out.add((direct: false, domains: appLifted));
+    }
+    return out;
+  }
+
+  static String _freeDnsTag(Map<String, dynamic>? author, String tag) {
+    if (author == null) return tag;
+    final used = <String>{};
+    void collect(Map<dynamic, dynamic> entry) {
+      for (final e in entry.entries) {
+        if (CoreConfigGuard.foldGoAsciiKey(e.key.toString()) == 'tag') {
+          used.add(e.value.toString());
+        }
+      }
+    }
+
+    collect(author);
+    final servers = author['servers'];
+    if (servers is List) {
+      for (final server in servers.whereType<Map<dynamic, dynamic>>()) {
+        collect(server);
+      }
+    }
+    while (used.contains(tag)) {
+      tag = '${tag}_';
+    }
+    return tag;
   }
 
   // приватные сети в обходе своими IP-правилами не считаем и у маршрута со своим местом
@@ -1310,21 +1359,25 @@ class ConfigGeneratorV2 {
 
   // fakedns первым в общем переборе: всё, что разложено по domains, получает настоящий адрес через все общие резолверы,
   // а disableFallbackIfMatch не пускает промах или пустой AAAA в пул подменных IP
-  static Map<String, dynamic> _withFakeDns(Map<String, dynamic> dns) {
+  static Map<String, dynamic> _withFakeDns(
+    Map<String, dynamic> dns, {
+    bool preserveAuthorOrder = false,
+  }) {
     final servers = [...((dns['servers'] as List?) ?? const [])];
     bool inFallback(Object? s) =>
         s is String || (s is Map && s['skipFallback'] != true);
     final at = servers.indexWhere(inFallback);
     final head = servers.take(at < 0 ? servers.length : at).toList();
-    final generals = at < 0
-        ? const <Object?>[]
-        : servers.skip(at).where(inFallback).toList();
+    final tail = at < 0 ? const <Object?>[] : servers.skip(at).toList();
+    final generals = tail.where(inFallback).toList();
     final filterRules = fakeIpFilterAsRules();
     return {
       ...dns,
       'disableFallbackIfMatch': dns['disableFallbackIfMatch'] ?? true,
       'servers': [
         ...head,
+        // geosite:private выше фильтра FakeDNS на *.lan и *.home.arpa
+        if (!preserveAuthorOrder) ...tail.where((s) => !inFallback(s)),
         for (var i = 0; i < generals.length; i++)
           {
             ...(generals[i] is Map
@@ -1335,7 +1388,7 @@ class ConfigGeneratorV2 {
             if (i == generals.length - 1) 'finalQuery': true,
           },
         {'address': 'fakedns'},
-        if (at >= 0) ...servers.skip(at),
+        ...(preserveAuthorOrder ? tail : generals),
       ],
     };
   }
@@ -1459,7 +1512,9 @@ class ConfigGeneratorV2 {
       ),
       macos: macos,
     );
-    final placedDns = _placedDnsDomains(_placedRoutes(appRoutes));
+    final author = settings.ignoreProviderDns ? null : custom.authorDns;
+    final directDnsTag = _freeDnsTag(author, XrayCoreSettings.bootstrapDnsTag);
+    final liftedDnsTag = _freeDnsTag(author, XrayCoreSettings.liftedDnsTag);
 
     // перехват DNS автора висел на его dns-in, который мы заменили, без этого правила DNS падает в final.
     // inboundTag обязателен: иначе dns-аутбаунд поймает запросы самого ядра и отправит их мимо туннеля
@@ -1477,13 +1532,16 @@ class ConfigGeneratorV2 {
           'full:$host',
     }.toList();
     final baseFallbackDns = dnsCore.buildDnsBlock(
-      directDomains: [
-        ..._normalizeDomains(
+      directDomains: const [],
+      orderedRoutes: _dnsRoutes(
+        _normalizeDomains(
           splitDomainsAndIps(_parseRuleList(settings.directRules)).domains,
         ),
-        ...placedDns.direct,
-      ],
-      liftedDomains: placedDns.lifted,
+        _placedRoutes(appRoutes),
+        apps: appRoutes,
+      ),
+      directTag: directDnsTag,
+      liftedTag: liftedDnsTag,
       bootstrapDomains: bootstrapDomains,
       proxiedDoh: settings.finalOutbound == AppSettings.finalOutboundProxy,
     );
@@ -1552,12 +1610,19 @@ class ConfigGeneratorV2 {
         },
     ];
     final bootstrapDnsRules = <Map<String, dynamic>>[
-      if (_dnsHasServerTag(effectiveDns, XrayCoreSettings.bootstrapDnsTag))
+      if (_dnsHasServerTag(effectiveDns, directDnsTag))
         {
           'type': 'field',
           'ruleTag': 'dns-bootstrap',
-          'inboundTag': [XrayCoreSettings.bootstrapDnsTag],
+          'inboundTag': [directDnsTag],
           'outboundTag': directTag,
+        },
+      if (_dnsHasServerTag(effectiveDns, liftedDnsTag))
+        {
+          'type': 'field',
+          'ruleTag': 'dns-lifted',
+          'inboundTag': [liftedDnsTag],
+          'outboundTag': custom.primaryOutboundTag,
         },
     ];
 
@@ -1699,7 +1764,10 @@ class ConfigGeneratorV2 {
     if (sessionFakeDns && !authorHasFakeDns) {
       final dns = config['dns'];
       if (dns is Map) {
-        final fakeDnsMap = _withFakeDns(dns.cast<String, dynamic>());
+        final fakeDnsMap = _withFakeDns(
+          dns.cast<String, dynamic>(),
+          preserveAuthorOrder: author != null,
+        );
         config['dns'] = fakeDnsMap;
         config['fakedns'] = _fakeDnsPool(fakeDnsMap, allowIpv6: tunPassesIpv6);
       }
@@ -2758,7 +2826,6 @@ class ConfigGeneratorV2 {
           ).ips.any((ip) => !_presetPrivate(r, ip)),
         );
     final placed = _placedRoutes(apps);
-    final placedDns = _placedDnsDomains(placed);
     final effectiveDomainStrategy =
         (!isPingMode && hasUserIpRules && core.routingDomainStrategy == 'AsIs')
         ? 'IPIfNonMatch'
@@ -2792,8 +2859,8 @@ class ConfigGeneratorV2 {
         ? _pingDns(bootstrapDomains: bootstrapDomains, hosts: resolvedHosts)
         : (() {
             final built = dnsCore.buildDnsBlock(
-              directDomains: [...directDomains, ...placedDns.direct],
-              liftedDomains: placedDns.lifted,
+              directDomains: const [],
+              orderedRoutes: _dnsRoutes(directDomains, placed, apps: apps),
               bootstrapDomains: bootstrapDomains,
               proxiedDoh: globalProxy,
             );
@@ -2965,6 +3032,14 @@ class ConfigGeneratorV2 {
           rule('dns-bootstrap', {
             'inboundTag': [XrayCoreSettings.bootstrapDnsTag],
             'outboundTag': 'direct',
+          }),
+        );
+      }
+      if (_dnsHasServerTag(dns, XrayCoreSettings.liftedDnsTag)) {
+        rules.add(
+          rule('dns-lifted', {
+            'inboundTag': [XrayCoreSettings.liftedDnsTag],
+            'outboundTag': 'proxy',
           }),
         );
       }

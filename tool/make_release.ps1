@@ -15,7 +15,6 @@
     keqdroid-<version>-linux-x64.tar.gz         (Linux portable, the AUR source)
     PKGBUILD                                    (Arch, for a manual makepkg)
     aur\PKGBUILD, aur\.SRCINFO                  (what tool/publish_aur.sh pushes)
-    geoip.dat, geoip.dat.sha256                 (full geo database for Android)
     SHA256SUMS                                  (sha256sum format, every asset)
     SHA256SUMS.sig                              (only with -SigningKey)
 
@@ -31,8 +30,7 @@
   geo base whose SHA256SUMS lacks a valid SHA256SUMS.sig.
 
   Every version since 0.5.0 reads the hash from a release-wide SHA256SUMS
-  (tool/write_sha256sums.ps1). The one sidecar left is geoip.dat.sha256: the
-  full geo base download in 0.15.0 - 0.18.0 asks for exactly that name.
+  (tool/write_sha256sums.ps1).
 
   Linux is built inside WSL by tool/build_linux_native.sh.
 
@@ -276,11 +274,11 @@ Write-Step "Releasing $tag"
 $outDir = Join-Path $repoRoot "release\$version"
 New-Item -ItemType Directory -Force -Path $outDir | Out-Null
 
-# Per-asset sidecars from an earlier run would ride along into the upload and
-# put every file into the release twice, which is exactly what SHA256SUMS
-# replaces. geoip.dat.sha256 is rewritten below.
+# Per-asset sidecars or legacy geoip.dat from an earlier run would ride along
+# into the upload.
 Get-ChildItem -LiteralPath $outDir -Filter '*.sha256' -File -ErrorAction SilentlyContinue |
   Remove-Item -Force
+Remove-Item -LiteralPath (Join-Path $outDir 'geoip.dat') -Force -ErrorAction SilentlyContinue
 Remove-Item -LiteralPath (Join-Path $outDir 'SHA256SUMS') -Force -ErrorAction SilentlyContinue
 
 if (-not $NoClean) {
@@ -348,14 +346,10 @@ if (-not $SkipWindows) {
   }
   foreach ($geo in @('geoip.dat', 'geosite.dat')) {
     $geoPath = Join-Path $relDir $geo
-    if (-not (Test-Path -LiteralPath $geoPath)) {
-      throw "Missing $geo in Windows build output ($relDir). CMake should copy assets/bin/windows/*.dat."
+    if (Test-Path -LiteralPath $geoPath) {
+      Remove-Item -LiteralPath $geoPath -Force
+      Write-Host "    pruned legacy $geo"
     }
-    $size = (Get-Item -LiteralPath $geoPath).Length
-    if ($size -lt 1MB) {
-      throw "$geo looks truncated ($size bytes) in $relDir"
-    }
-    Write-Host "    $geo OK ($([math]::Round($size / 1MB, 1)) MB)"
   }
   # Fail closed if the cores are missing: a zip without them generates a valid
   # sha256 but ships a broken app (no cores, no TUN adapter).
@@ -440,18 +434,6 @@ if (-not $SkipLinux) {
     }
   }
 }
-
-# --- Full geo database ------------------------------------------------------
-# The APK carries a trimmed geoip.dat built by tool/geo_lite.dart.
-# GeoBaseDownloader fetches the full one from the LATEST
-# release, so every release has to carry it. Its own .sha256 stays: the
-# downloader in 0.15.0 - 0.18.0 knows no other place to look.
-Write-Step "Publishing the full geo database"
-$geoSrc = Join-Path $repoRoot 'assets\bin\windows\geoip.dat'
-if (-not (Test-Path -LiteralPath $geoSrc)) { throw "full geoip.dat not found at $geoSrc" }
-$geoOut = Join-Path $outDir 'geoip.dat'
-Copy-Item -LiteralPath $geoSrc -Destination $geoOut -Force
-Write-Host ("    geoip.dat OK ({0} MB)" -f [math]::Round((Get-Item -LiteralPath $geoOut).Length / 1MB, 1))
 
 # --- macOS DMGs check when publishing ----------------------------------------
 if ($Publish -and -not $SkipMacos) {

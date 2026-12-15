@@ -147,6 +147,14 @@ private val IP_LITERAL_CHARS = Regex("^[0-9a-fA-F:.]+$")
 internal fun usablePhysicalDnsServer(raw: String?): String? {
     val trimmed = raw?.trim()?.removePrefix("[")?.removeSuffix("]") ?: return null
     if (trimmed.isEmpty() || '%' in trimmed || !IP_LITERAL_CHARS.matches(trimmed)) return null
+    // getByName("1.1") принимает сокращённую запись 1.0.0.1 и может полезть в DNS на мусорной строке
+    if (':' !in trimmed) {
+        val parts = trimmed.split('.')
+        if (parts.size != 4 || parts.any {
+                it.length !in 1..3 || (it.length > 1 && it.startsWith('0')) ||
+                    (it.toIntOrNull() ?: -1) !in 0..255
+            }) return null
+    }
     if (trimmed == "0.0.0.0" || trimmed == "::") return null
     val addr = runCatching { java.net.InetAddress.getByName(trimmed) }.getOrNull() ?: return null
     if (addr.isAnyLocalAddress || addr.isLoopbackAddress || addr.isLinkLocalAddress || addr.isMulticastAddress) {
@@ -186,6 +194,9 @@ internal fun usablePhysicalDnsServer(raw: String?): String? {
     return null
 }
 
+internal fun plainPhysicalDns(privateDns: Boolean, addresses: List<String>): List<String> =
+    if (privateDns) emptyList() else addresses.mapNotNull(::usablePhysicalDnsServer).distinct()
+
 // на Android у mihomo нет /etc/resolv.conf, и system уезжает на 114.114.114.114; подставляем живые DNS сети под туннелем
 internal fun mihomoConfigWithPhysicalDns(text: String, physicalDns: List<String>): String {
     val trimmed = text.trimStart()
@@ -195,48 +206,45 @@ internal fun mihomoConfigWithPhysicalDns(text: String, physicalDns: List<String>
     val usable = physicalDns.mapNotNull(::usablePhysicalDnsServer).distinct()
     var changed = false
 
-    fun rewriteList(arr: org.json.JSONArray, directSuffix: Boolean, appendAll: Boolean): org.json.JSONArray {
-        val current = (0 until arr.length()).map { arr.optString(it) }.filter { it.isNotEmpty() }
-        val hasNonSystem = current.any { it != "system" }
-        val out = LinkedHashSet<String>()
+    // parseNameServerPolicy принимает и строку, и массив; при отсутствии безопасного физического DNS строку не удаляем, иначе запрос уйдёт в чужой резолвер
+    fun rewrite(obj: JSONObject, key: String, directSuffix: Boolean, scalar: Boolean = false) {
+        fun directSystem(value: Any?): Boolean = value == "system" || value == "system://" ||
+            value == "system://#DIRECT" || value == "dhcp://system"
+        // transform() в ядре отбрасывает селектор прокси у system-клиента, поэтому system://#VPN нельзя молча превращать в DIRECT
+        fun system(value: Any?): Boolean = directSystem(value) ||
+            (value is String && value.startsWith("system://", ignoreCase = true))
+        val current = when (val value = obj.opt(key)) {
+            is org.json.JSONArray -> (0 until value.length()).map { value.opt(it) }
+            else -> if (scalar && system(value)) listOf(value) else return
+        }
+        if (current.none(::system)) return
+        val usableGroup = usable.isNotEmpty() && current.none { system(it) && !directSystem(it) }
+        val out = LinkedHashSet<Any?>()
         for (entry in current) {
-            if (entry == "system") {
-                if (usable.isNotEmpty()) {
+            if (system(entry)) {
+                if (usableGroup) {
                     for (ip in usable) out.add(if (directSuffix) "$ip#DIRECT" else ip)
-                    changed = true
-                } else if (hasNonSystem) {
-                    changed = true
-                } else {
-                    out.add(entry)
                 }
-            } else {
+            } else if (usableGroup || (entry is String &&
+                    entry.substringBefore("://").lowercase() in setOf("https", "tls", "quic", "rcode") &&
+                    "://" in entry)
+            ) {
                 out.add(entry)
             }
         }
-        if (appendAll) {
-            for (ip in usable) {
-                val v = if (directSuffix) "$ip#DIRECT" else ip
-                if (out.add(v)) changed = true
-            }
-        }
-        return org.json.JSONArray(out.toList())
+        if (out.isEmpty()) out.add("rcode://server_failure")
+        obj.put(key, org.json.JSONArray(out.toList()))
+        changed = true
     }
 
-    dns.optJSONArray("nameserver")?.let { dns.put("nameserver", rewriteList(it, directSuffix = true, appendAll = false)) }
-    dns.optJSONArray("fallback")?.let { dns.put("fallback", rewriteList(it, directSuffix = true, appendAll = false)) }
-    dns.optJSONArray("proxy-server-nameserver")?.let {
-        dns.put("proxy-server-nameserver", rewriteList(it, directSuffix = false, appendAll = false))
-    }
-    dns.optJSONArray("direct-nameserver")?.let {
-        dns.put("direct-nameserver", rewriteList(it, directSuffix = false, appendAll = false))
-    }
-    dns.optJSONObject("nameserver-policy")?.let { policy ->
-        val keys = policy.keys().asSequence().toList()
-        for (key in keys) {
-            policy.optJSONArray(key)?.let {
-                policy.put(key, rewriteList(it, directSuffix = true, appendAll = false))
-            }
-        }
+    rewrite(dns, "nameserver", directSuffix = true)
+    rewrite(dns, "fallback", directSuffix = true)
+    rewrite(dns, "proxy-server-nameserver", directSuffix = false)
+    rewrite(dns, "direct-nameserver", directSuffix = false)
+    for (section in listOf("nameserver-policy", "proxy-server-nameserver-policy")) {
+        val policy = dns.optJSONObject(section) ?: continue
+        val keys = policy.keys().asSequence().filterIsInstance<String>().toList()
+        for (key in keys) rewrite(policy, key, directSuffix = section == "nameserver-policy", scalar = true)
     }
     if (!changed) return text
     root.put("dns", dns)

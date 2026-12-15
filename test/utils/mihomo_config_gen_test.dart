@@ -1203,9 +1203,9 @@ void main() {
         'https://1.1.1.1/dns-query',
       ]);
       final dns = MihomoConfigGen.buildDns(
-        const AppSettings(
+        AppSettings(
           finalOutbound: AppSettings.finalOutboundProxy,
-          xrayCore: core,
+          xrayCore: core.copyWith(dnsSplitDirectDomains: false),
         ),
       );
       expect(dns['respect-rules'], isTrue);
@@ -1213,6 +1213,16 @@ void main() {
         (dns['nameserver'] as List).first,
         'https://9.9.9.9/dns-query#DIRECT',
       );
+      final splitDns = MihomoConfigGen.buildDns(
+        const AppSettings(
+          finalOutbound: AppSettings.finalOutboundProxy,
+          xrayCore: core,
+        ),
+      );
+      expect((splitDns['nameserver-policy'] as Map)['+.ru'], [
+        'https://9.9.9.9/dns-query#DIRECT',
+      ]);
+      expect(splitDns['nameserver'], ['https://1.1.1.1/dns-query']);
     });
 
     // По default-nameserver резолвятся имена самих DoH-серверов, и ходит туда

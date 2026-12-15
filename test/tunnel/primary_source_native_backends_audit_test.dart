@@ -314,7 +314,7 @@ void main() {
       expect(adminCalled, isFalse);
     });
 
-    test('package_macos.sh and build_macos_cores.sh enforce umask 022, chmod 0644 on geo files, and LF endings', () {
+    test('package_macos.sh and build_macos_cores.sh enforce umask 022, strip legacy .dat files, and keep LF endings', () {
       final pkgBytes = File('tool/package_macos.sh').readAsBytesSync();
       final buildBytes = File('tool/build_macos_cores.sh').readAsBytesSync();
       expect(pkgBytes, isNot(contains(0x0d)));
@@ -324,10 +324,11 @@ void main() {
       final build = utf8.decode(buildBytes);
 
       expect(pkg, contains('set -euo pipefail\numask 022\n'));
-      expect(pkg, contains('chmod 0644 "\$BIN_DST/\$geo"'));
+      expect(pkg, contains('chmod 0755 "\$BIN_DST/\$bin"'));
+      expect(pkg, contains('rm -f "\$BIN_DST/geoip.dat" "\$BIN_DST/geosite.dat"'));
 
       expect(build, contains('set -euo pipefail\numask 022\n'));
-      expect('chmod 0644 "\$OUT_DIR/\$geo"'.allMatches(build).length, 2);
+      expect(build, contains('rm -f "\$OUT_DIR/geoip.dat" "\$OUT_DIR/geosite.dat"'));
     });
   });
 }

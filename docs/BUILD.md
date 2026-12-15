@@ -76,7 +76,7 @@ bash tool/package_macos.sh arm64        # Apple Silicon only
 bash tool/package_macos.sh x86_64       # Intel only
 ```
 
-The Xcode build embeds `assets/bin/macos/<arch>/{xray,mihomo,keqdroid-tun}` and `assets/bin/macos/{geoip.dat,geosite.dat}` into `keqdroid.app/Contents/Resources/bin/`, and `tool/package_macos.sh` thins each `.app` bundle to its single target architecture. Pass `MACOS_SIGN_IDENTITY` to sign with a Developer ID certificate instead of the default ad-hoc signature.
+The Xcode build embeds `assets/bin/macos/<arch>/{xray,mihomo,keqdroid-tun}` into `keqdroid.app/Contents/Resources/bin/`, and `tool/package_macos.sh` thins each `.app` bundle to its single target architecture. Pass `MACOS_SIGN_IDENTITY` to sign with a Developer ID certificate instead of the default ad-hoc signature.
 
 ## Checks
 
@@ -93,13 +93,14 @@ Strings live in `lib/l10n/app_en.arb` and in `app_ru`, `app_de`, `app_zh`, `app_
 
 ## Cores
 
-The built cores are in the repository: `assets/bin/windows/`, `assets/bin/linux/` and `android/app/src/main/jniLibs/<abi>/`. They only need rebuilding to update a core or a patch.
+The built cores are in the repository: `assets/bin/windows/`, `assets/bin/linux/`, `assets/bin/macos/<arch>/` and `android/app/src/main/jniLibs/<abi>/`. They only need rebuilding to update a core or a patch.
 
 ```powershell
 powershell -File tool/build_xray_cores.ps1   # xray for Android, Windows, Linux
 powershell -File tool/build_mihomo.ps1       # mihomo for Android, Windows, Linux
-powershell -File tool/fetch_xray_geo.ps1     # geoip.dat and geosite.dat
-dart run tool/geo_lite.dart                  # the trimmed geoip for the APK
+bash tool/build_macos_cores.sh all           # xray, mihomo, keqdroid-tun for macOS
+powershell -File tool/fetch_xray_geo.ps1     # local geoip.dat and geosite.dat for dev/tests
+dart run tool/geo_lite.dart                  # trimmed local geoip for dev/tests
 ```
 
 Both build scripts take `-Target android|windows|linux`. The mihomo version is `-Version` in its script. xray is built from the revision pinned in the `go.mod` of a [keqrnel](https://github.com/Lemonochka/keqrnel) checkout next to this repository (`-Keqrnel <path>` for another location). The scripts pin the Go toolchain themselves.
@@ -124,7 +125,7 @@ The macOS builds (`keqdroid-<version>-macos-arm64.dmg` and `keqdroid-<version>-m
 What the app expects from a release:
 
 - The version and the `vX.Y.Z` tag come from `version:` in `pubspec.yaml`.
-- `SHA256SUMS.sig` is an Ed25519 signature of `SHA256SUMS`. Without it, versions after 0.35.0 install no update and no full geo base. The key is the `UPDATE_SIGNING_KEY` secret; the app also accepts a reserve key kept off GitHub (`lib/services/release_signature.dart`).
+- `SHA256SUMS.sig` is an Ed25519 signature of `SHA256SUMS`. Without it, versions after 0.35.0 install no update. The key is the `UPDATE_SIGNING_KEY` secret; the app also accepts a reserve key kept off GitHub (`lib/services/release_signature.dart`).
 - `SHA256SUMS` names each file in exactly one line (`<sha256>  <filename>`): the updater matches the exact filename, while earlier installed versions take the first line containing the name.
 - Backup files are encrypted with the release key from `secrets/backup_key.json`, passed to every build as `--dart-define-from-file` (`lib/services/backup_crypto.dart`). The file is out of git; on GitHub its content is the `KEQDROID_BACKUP_KEY` secret. `tool/make_release.ps1` and the release workflow stop without it. A build without the file writes backups with a public key, which every build opens. A new key makes the backups of earlier releases unreadable, so `tool/new_backup_key.dart` refuses to replace the file.
 - The APKs and the Windows zip go through `tool/repack_zip.dart`: the same deflate, at 7-Zip's maximum, every file inside unchanged. The APK is then signed again with the same key and only the v2 scheme, like AGP signs it. The Android updater builds the new APK from the installed one and downloads only the entries whose compressed bytes changed, so an unchanged core costs nothing as long as every release is packed the same way.
@@ -141,11 +142,9 @@ keqdroid-<version>-1.x86_64.rpm
 keqdroid-<version>-x86_64.AppImage
 keqdroid-<version>-macos-arm64.dmg
 keqdroid-<version>-macos-x86_64.dmg
-geoip.dat
-geoip.dat.sha256
 ```
 
-`geoip.dat.sha256` is for versions 0.15.0 to 0.18.0, which download the geo base by that name. A portable Windows copy updates from the zip and an installed one from `setup.exe`, so every release carries both.
+A portable Windows copy updates from the zip and an installed one from `setup.exe`, so every release carries both.
 
 Checking a downloaded file:
 

@@ -13,7 +13,7 @@
 set -euo pipefail
 umask 022
 
-export GOTOOLCHAIN=go1.27.3
+export GOTOOLCHAIN=go1.27.5
 
 REPO_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 OUT_DIR="$REPO_ROOT/assets/bin/macos"
@@ -125,6 +125,7 @@ download_module() {
   fi
   cp -R "$cached" "$dst"
   chmod -R u+w "$dst"
+  git -C "$dst" init -q
 }
 
 report_binary() {
@@ -149,6 +150,9 @@ fi
 apply_patches "$XRAY_SRC" "xray-*.patch"
 
 for arch in "${ARCHS[@]}"; do
+  if [ -f "$REPO_ROOT/secrets/prepare_geodata.sh" ]; then
+    bash "$REPO_ROOT/secrets/prepare_geodata.sh" "$XRAY_SRC" "$REPO_ROOT" darwin
+  fi
   goarch="$(goarch_for "$arch")"
   arch_dir="$OUT_DIR/$arch"
   mkdir -p "$arch_dir"
@@ -187,7 +191,7 @@ for arch in "${ARCHS[@]}"; do
   echo "Building mihomo for darwin/$goarch ($arch) ..."
   (
     cd "$MIHOMO_SRC"
-    GOTOOLCHAIN=go1.26.10 CGO_ENABLED=0 GOOS=darwin GOARCH="$goarch" \
+    GOTOOLCHAIN=go1.26.12 CGO_ENABLED=0 GOOS=darwin GOARCH="$goarch" \
       go build -trimpath -buildvcs=false \
       -tags "$MIHOMO_TAGS" \
       -ldflags "-s -w -checklinkname=0 -X github.com/metacubex/mihomo/constant.Version=$MIHOMO_VERSION" \
@@ -217,15 +221,6 @@ for arch in "${ARCHS[@]}"; do
   printf '%s  xray\n%s  mihomo\n' "$XRAY_SHA" "$MIHOMO_SHA" > "$arch_dir/cores.sha256"
 done
 
-# ---- Geo databases ---------------------------------------------------------
-for geo in geoip.dat geosite.dat; do
-  if [ -f "$REPO_ROOT/assets/bin/linux/$geo" ]; then
-    cp -f "$REPO_ROOT/assets/bin/linux/$geo" "$OUT_DIR/$geo"
-    chmod 0644 "$OUT_DIR/$geo"
-  elif [ -f "$REPO_ROOT/assets/bin/windows/$geo" ]; then
-    cp -f "$REPO_ROOT/assets/bin/windows/$geo" "$OUT_DIR/$geo"
-    chmod 0644 "$OUT_DIR/$geo"
-  fi
-done
+rm -f "$OUT_DIR/geoip.dat" "$OUT_DIR/geosite.dat"
 
 echo "Done. macOS cores ready in $OUT_DIR (target: $TARGET)."

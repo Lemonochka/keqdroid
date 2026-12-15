@@ -206,7 +206,7 @@ class AppLocalizationsRu extends AppLocalizations {
   String get routingCheatSheetTitle => 'Как писать правила';
 
   @override
-  String get routingCheatSheetBody => 'Маршрут читается как «кто → что → куда». В «Своих сайтах» каждая строка — домен, IP, гео-метка или ссылка на список, а куда они пойдут, выбирает сам маршрут: напрямую, через VPN или в блок.\n\n## Домены\nvk.com — сам домен и все его поддомены\nru — всё, что оканчивается на .ru (просто слово без точки)\n.example.com и *.example.com — то же, что example.com\nfull:example.com — ровно этот адрес, без поддоменов\nregexp:… — если совсем надо, можно регуляркой\n\n## IP-адреса\n1.2.3.4 или 2001:db8::1 — один адрес\n10.0.0.0/8 — целый диапазон (CIDR)\n\n## GeoIP: по стране\ngeoip:ru — все российские IP. Плюс готовые списки: geoip:private (локальная сеть), geoip:telegram, geoip:refilter.\nНа Android по умолчанию встроена облегчённая база (ru, ir, cn, private, telegram, refilter). Чтобы писать другие страны — например geoip:de или geoip:us — скачайте полную базу в «О приложении» → «Скачать полную базу». На компьютере полная база встроена сразу.\n\n## GeoSite: готовые списки\ngeosite:google, geosite:netflix, geosite:telegram, geosite:category-ads-all…\nЭто не страны, а категории сервисов, которые уже собрали за вас.\nСтран тут почти нет (только geolocation-cn и geolocation-!cn), так что по стране берут geoip.\n\n## Порядок\nКак на экране, сверху вниз: блокировка, отдельные приложения, все приложения. У всех приложений новый маршрут «Напрямую» встаёт выше «Через VPN». Порядок можно менять: зажмите маршрут и перетащите его выше или ниже. Ваш сервер всегда идёт напрямую раньше всего, иначе будет петля. Всё, что не подошло ни под один маршрут, идёт по строке «Всё остальное».';
+  String get routingCheatSheetBody => 'Маршрут читается как «кто → что → куда». В «Своих сайтах» каждая строка — домен, IP, гео-метка или ссылка на список, а куда они пойдут, выбирает сам маршрут: напрямую, через VPN или в блок.\n\n## Домены\nvk.com — сам домен и все его поддомены\nru — всё, что оканчивается на .ru (просто слово без точки)\n.example.com и *.example.com — то же, что example.com\nfull:example.com — ровно этот адрес, без поддоменов\nregexp:… — если совсем надо, можно регуляркой\n\n## IP-адреса\n1.2.3.4 или 2001:db8::1 — один адрес\n10.0.0.0/8 — целый диапазон (CIDR)\n\n## GeoIP: по стране\ngeoip:ru — все российские IP. Плюс готовые списки: geoip:private (локальная сеть), geoip:telegram, geoip:discord, geoip:steam, geoip:aws, geoip:refilter.\n\n## GeoSite: готовые списки\ngeosite:google, geosite:netflix, geosite:telegram, geosite:category-ads-all…\nЭто не страны, а категории сервисов, которые уже собрали за вас.\nСтран тут почти нет (только geolocation-cn и geolocation-!cn), так что по стране берут geoip.\n\n## Порядок\nКак на экране, сверху вниз: блокировка, отдельные приложения, все приложения. У всех приложений новый маршрут «Напрямую» встаёт выше «Через VPN». Порядок можно менять: зажмите маршрут и перетащите его выше или ниже. Ваш сервер всегда идёт напрямую раньше всего, иначе будет петля. Всё, что не подошло ни под один маршрут, идёт по строке «Всё остальное».';
 
   @override
   String settingsRoutingItemCount(int count) {
@@ -1452,6 +1452,18 @@ class AppLocalizationsRu extends AppLocalizations {
 
   @override
   String get settingsSelectLocation => 'Выберите место для сохранения';
+
+  @override
+  String get routerExport => 'Для роутера';
+
+  @override
+  String get routerExportHint => 'Выбранные подписки, серверы и маршруты сохранятся в файл .keqwrt. Для импорта откройте LuCI по HTTPS. Придумайте пароль от 12 символов.';
+
+  @override
+  String get routerRepeatPassword => 'Повторите пароль';
+
+  @override
+  String get routerMismatch => 'Пароли не совпадают';
 
   @override
   String get settingsExportFile => 'Экспорт в файл';
@@ -3441,4 +3453,28 @@ class AppLocalizationsRu extends AppLocalizations {
 
   @override
   String get subscriptionLockOrder => 'Закрепить порядок';
+
+  @override
+  String get routingBypassStalledTitle => 'Обходить зависающие сайты';
+
+  @override
+  String get routingBypassStalledSubtitle => 'Переводить прямой сайт в VPN, если провайдер обрывает загрузку';
+
+  @override
+  String get settingsRoutingPresetTorrentTitle => 'Торренты';
+
+  @override
+  String get settingsRoutingPresetBanksGovTitle => 'Банки и госуслуги';
+
+  @override
+  String get settingsRoutingPresetAiTitle => 'Нейросети';
+
+  @override
+  String get settingsRoutingPresetMessengersTitle => 'Мессенджеры';
+
+  @override
+  String get settingsRoutingPresetStreamingTitle => 'Видео и музыка';
+
+  @override
+  String get settingsRoutingPresetGamesTitle => 'Игры';
 }

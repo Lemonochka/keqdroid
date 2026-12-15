@@ -206,7 +206,7 @@ class AppLocalizationsFa extends AppLocalizations {
   String get routingCheatSheetTitle => 'نحوهٔ نوشتن قوانین';
 
   @override
-  String get routingCheatSheetBody => 'هر مسیر سه بخش دارد: کدام برنامه، چه ترافیکی، به کجا. در «سایت‌های دلخواه» هر خط یک دامنه، آی‌پی، برچسب جغرافیایی یا لینک فهرست است و مقصد را خود مسیر تعیین می‌کند: مستقیم، پروکسی یا مسدود.\n\n## دامنه‌ها\nvk.com — خود دامنه و همهٔ زیردامنه‌هایش\nru — هر چیزی که به ‎.ru‎ ختم شود (یک کلمه، بدون نقطه)\n‎.example.com‎ و ‎*.example.com‎ — همان ‎example.com‎\nfull:example.com — دقیقاً همین هاست، بدون زیردامنه\n‎regexp:…‎ — عبارت منظم، اگر واقعاً لازم شد\n\n## آدرس‌های آی‌پی\n1.2.3.4 یا ‎2001:db8::1‎ — یک آدرس\n‎10.0.0.0/8‎ — یک بازهٔ کامل (CIDR)\n\n## GeoIP: بر اساس کشور\n‎geoip:ru‎ — همهٔ آی‌پی‌های روسیه. به‌علاوه فهرست‌های آماده: ‎geoip:private‎ (شبکهٔ محلی)، ‎geoip:telegram‎، ‎geoip:refilter‎.\nدر اندروید به‌طور پیش‌فرض پایگاه دادهٔ کوتاه‌شده همراه برنامه است (‎ru, ir, cn, private, telegram, refilter‎). برای کشورهای دیگر مثل ‎geoip:de‎ یا ‎geoip:us‎، در بخش «درباره» گزینهٔ «دریافت پایگاه دادهٔ کامل» را بزنید. در نسخهٔ کامپیوتر پایگاه دادهٔ کامل از ابتدا همراه برنامه است.\n\n## GeoSite: فهرست‌های آماده\n‎geosite:google, geosite:netflix, geosite:telegram, geosite:category-ads-all…‎\nاین‌ها کشور نیستند، بلکه دسته‌بندی سرویس‌هایی‌اند که از قبل برایتان جمع شده.\nکشور اینجا تقریباً نیست (فقط geolocation-⁠cn و geolocation-⁠!⁠cn)، پس برای کشورها از geoip استفاده کنید.\n\n## ترتیب\nمثل صفحه، از بالا به پایین: مسدودسازی، برنامه‌های مشخص، همهٔ برنامه‌ها. در همهٔ برنامه‌ها مسیر تازهٔ «مستقیم» بالاتر از «پروکسی» قرار می‌گیرد. ترتیب را می‌توانید عوض کنید: مسیر را نگه دارید و بالا یا پایین بکشید. سرور خودتان همیشه پیش از همه مستقیم می‌رود، وگرنه حلقه ایجاد می‌شود. هرچه با هیچ مسیری جور نشود، از ردیف «بقیهٔ ترافیک» پیروی می‌کند.';
+  String get routingCheatSheetBody => 'هر مسیر سه بخش دارد: کدام برنامه، چه ترافیکی، به کجا. در «سایت‌های دلخواه» هر خط یک دامنه، آی‌پی، برچسب جغرافیایی یا لینک فهرست است و مقصد را خود مسیر تعیین می‌کند: مستقیم، پروکسی یا مسدود.\n\n## دامنه‌ها\nvk.com — خود دامنه و همهٔ زیردامنه‌هایش\nru — هر چیزی که به ‎.ru‎ ختم شود (یک کلمه، بدون نقطه)\n‎.example.com‎ و ‎*.example.com‎ — همان ‎example.com‎\nfull:example.com — دقیقاً همین هاست، بدون زیردامنه\n‎regexp:…‎ — عبارت منظم، اگر واقعاً لازم شد\n\n## آدرس‌های آی‌پی\n1.2.3.4 یا ‎2001:db8::1‎ — یک آدرس\n‎10.0.0.0/8‎ — یک بازهٔ کامل (CIDR)\n\n## GeoIP: بر اساس کشور\n‎geoip:ru‎ — همهٔ آی‌پی‌های روسیه. به‌علاوه فهرست‌های آماده: ‎geoip:private‎ (شبکهٔ محلی)، ‎geoip:telegram‎، ‎geoip:discord‎، ‎geoip:steam‎، ‎geoip:aws‎، ‎geoip:refilter‎.\n\n## GeoSite: فهرست‌های آماده\n‎geosite:google, geosite:netflix, geosite:telegram, geosite:category-ads-all…‎\nاین‌ها کشور نیستند، بلکه دسته‌بندی سرویس‌هایی‌اند که از قبل برایتان جمع شده.\nکشور اینجا تقریباً نیست (فقط geolocation-⁠cn و geolocation-⁠!⁠cn)، پس برای کشورها از geoip استفاده کنید.\n\n## ترتیب\nمثل صفحه، از بالا به پایین: مسدودسازی، برنامه‌های مشخص، همهٔ برنامه‌ها. در همهٔ برنامه‌ها مسیر تازهٔ «مستقیم» بالاتر از «پروکسی» قرار می‌گیرد. ترتیب را می‌توانید عوض کنید: مسیر را نگه دارید و بالا یا پایین بکشید. سرور خودتان همیشه پیش از همه مستقیم می‌رود، وگرنه حلقه ایجاد می‌شود. هرچه با هیچ مسیری جور نشود، از ردیف «بقیهٔ ترافیک» پیروی می‌کند.';
 
   @override
   String settingsRoutingItemCount(int count) {
@@ -1429,6 +1429,18 @@ class AppLocalizationsFa extends AppLocalizations {
 
   @override
   String get settingsSelectLocation => 'محل ذخیرهٔ پشتیبان را انتخاب کنید';
+
+  @override
+  String get routerExport => 'برای روتر';
+
+  @override
+  String get routerExportHint => 'اشتراک‌ها، سرورها و مسیرهای انتخابی در فایل ‎.keqwrt ذخیره می‌شوند. برای وارد کردن، LuCI را با HTTPS باز کنید. رمز عبور حداقل ۱۲ نویسه باشد.';
+
+  @override
+  String get routerRepeatPassword => 'تکرار رمز عبور';
+
+  @override
+  String get routerMismatch => 'رمزها یکسان نیستند';
 
   @override
   String get settingsExportFile => 'خروجی گرفتن در فایل';
@@ -3411,4 +3423,28 @@ class AppLocalizationsFa extends AppLocalizations {
 
   @override
   String get subscriptionLockOrder => 'قفل ترتیب';
+
+  @override
+  String get routingBypassStalledTitle => 'دور زدن سایت‌های متوقف‌شده';
+
+  @override
+  String get routingBypassStalledSubtitle => 'هدایت سایت مستقیم به VPN در صورت قطع بارگذاری توسط سرویس‌دهنده';
+
+  @override
+  String get settingsRoutingPresetTorrentTitle => 'تورنت‌ها';
+
+  @override
+  String get settingsRoutingPresetBanksGovTitle => 'بانک‌ها و خدمات دولتی';
+
+  @override
+  String get settingsRoutingPresetAiTitle => 'سرویس‌های هوش مصنوعی';
+
+  @override
+  String get settingsRoutingPresetMessengersTitle => 'پیام‌رسان‌ها';
+
+  @override
+  String get settingsRoutingPresetStreamingTitle => 'ویدیو و موسیقی';
+
+  @override
+  String get settingsRoutingPresetGamesTitle => 'بازی‌ها';
 }

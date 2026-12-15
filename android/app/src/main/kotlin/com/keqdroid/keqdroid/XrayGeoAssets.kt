@@ -3,10 +3,9 @@ package com.keqdroid.keqdroid
 import android.content.Context
 import androidx.core.content.pm.PackageInfoCompat
 import java.io.File
+import java.io.FileNotFoundException
+import java.io.InputStream
 
-// Распаковка повторяется при каждой смене вшитой базы. Прежняя проверка, есть ли файл, оставляла первую копию
-// навсегда, и новые коды (geoip:telegram, geosite:refilter) молча выпадали. В штампе отпечаток распакованного,
-// поэтому неожиданный отпечаток не зациклит распаковку 25 МБ на каждом старте
 object XrayGeoAssets {
     private const val trimmedGeoName = "geoip.dat"
     private val geoFiles = mapOf(
@@ -20,51 +19,78 @@ object XrayGeoAssets {
     private const val flutterAssetsDir = "flutter_assets"
 
     fun ensure(context: Context, targetDir: File) {
-        val assetManager = context.assets
+        ensure(
+            targetDir = targetDir,
+            openAsset = { key -> context.assets.open(key) },
+            assetSize = { key -> assetSize(context, key) },
+            versionCode = { appVersionCode(context) },
+        )
+    }
+
+    internal fun ensure(
+        targetDir: File,
+        openAsset: (String) -> InputStream,
+        assetSize: (String) -> Long,
+        versionCode: () -> Long,
+    ) {
         val stampFile = File(targetDir, stampName)
         val previous = readStamp(stampFile)
         val current = mutableMapOf<String, String>()
 
         for ((name, asset) in geoFiles) {
             val out = File(targetDir, name)
+            val part = File(targetDir, "$name.part")
             val assetKey = "$flutterAssetsDir/$asset"
-            val fingerprint = fingerprint(context, assetKey)
+            val size = assetSize(assetKey)
+
+            if (size < 0L) {
+                // когда .dat больше не кладутся в APK, убираем старые копии прошлых версий
+                if (part.exists()) runCatching { part.delete() }
+                if (out.exists()) {
+                    val freed = out.length()
+                    if (runCatching { out.delete() }.getOrDefault(false)) {
+                        NativeLog.i("KEQDIS", "Removed legacy geo asset $name ($freed bytes)")
+                    }
+                }
+                continue
+            }
+
+            val fingerprint = fingerprintOf(size, versionCode)
             current[name] = fingerprint
 
             if (geoUpToDate(out.lengthIfExists(), previous[name], fingerprint)) {
                 continue
             }
 
-            val assetSize = assetSize(context, assetKey)
-            if (keepsRicherBase(name, out.lengthIfExists(), assetSize)) {
+            if (keepsRicherBase(name, out.lengthIfExists(), size)) {
                 NativeLog.i(
                     "KEQDIS",
                     "Keeping richer geo base $name (${out.length()} bytes on disk " +
-                        "vs $assetSize bundled)",
+                        "vs $size bundled)",
                 )
-                // в штамп отпечаток вшитого, иначе заходили бы сюда на каждом старте
                 continue
             }
 
             try {
-                assetManager.open(assetKey).use { input ->
+                openAsset(assetKey).use { input ->
                     out.outputStream().use { output -> input.copyTo(output) }
                 }
                 NativeLog.i(
                     "KEQDIS",
                     "Extracted xray geo asset $name (${out.length()} bytes, $fingerprint)",
                 )
-            } catch (e: Exception) {
-                NativeLog.w(
-                    "KEQDIS",
-                    "Xray geo asset $name not bundled - geoip:/geosite: routing may fail",
-                )
-                // не отмечаем, попробуем на следующем старте
+            } catch (_: FileNotFoundException) {
+                current.remove(name)
+            } catch (_: Exception) {
                 current.remove(name)
             }
         }
 
-        writeStamp(stampFile, current)
+        if (current.isEmpty()) {
+            if (stampFile.exists()) runCatching { stampFile.delete() }
+        } else {
+            writeStamp(stampFile, current)
+        }
     }
 
     private fun File.lengthIfExists(): Long? = if (exists()) length() else null
@@ -76,14 +102,9 @@ object XrayGeoAssets {
     internal fun keepsRicherBase(name: String, outLength: Long?, assetSize: Long): Boolean =
         name == trimmedGeoName && outLength != null && assetSize > 0L && outLength > assetSize
 
-    private fun fingerprint(context: Context, assetKey: String): String =
-        fingerprintOf(assetSize(context, assetKey)) { appVersionCode(context) }
-
-    // размер распакованного ассета, иначе versionCode: пересобранная база всегда едет с новой версией
     internal fun fingerprintOf(assetSize: Long, versionCode: () -> Long): String =
         if (assetSize > 0L) "size:$assetSize" else "app:${versionCode()}"
 
-    // available() у нетронутого потока отдаёт размер всего файла
     private fun assetSize(context: Context, assetKey: String): Long =
         runCatching {
             context.assets.open(assetKey).use { it.available().toLong() }

@@ -13,6 +13,7 @@ import '../utils/clean_core_environment.dart';
 import '../utils/core_config_guard.dart';
 import '../utils/mihomo_api_session.dart';
 import 'mihomo_hot_reload.dart';
+import 'geodata_ipc_helper.dart';
 import 'connection_mode.dart';
 import 'desktop_core_session.dart';
 import 'desktop_traffic_stats.dart';
@@ -66,6 +67,7 @@ class LinuxTunnelBackend
   bool _rootLogReading = false;
 
   Process? _mihomoProcess;
+  final GeodataIpcHelper _geodataHelper = GeodataIpcHelper();
 
   int? get clashApiPort =>
       _mihomoProcess != null ? MihomoApiSession().port : null;
@@ -320,8 +322,20 @@ class LinuxTunnelBackend
     final isTun = request.mode == ConnectionMode.tun;
     await ensureLocalPortsFree(request);
 
+    var effectiveConfig = config;
+    if (isTun) {
+      effectiveConfig = await _geodataHelper.startAndAttach(
+        xrayBin: await LinuxCorePaths.xrayExecutable(),
+        mihomoConfig: config,
+        tempDir: _sessionDir!.path,
+      );
+    } else {
+      // чтобы xray уже лежал рядом с mihomo в кэше ядер для -keq-geo-stdio
+      await LinuxCorePaths.xrayExecutable();
+    }
+
     final mihomoLog = await prepareMihomoDesktopSessionAsync(
-      config,
+      effectiveConfig,
       assertSafeForElevated: isTun,
     );
     xrayLogThreshold = mihomoLog.threshold;
@@ -1573,8 +1587,11 @@ $run''';
         request.mode != _activeMode) {
       return false;
     }
+    final effectiveConfig = _activeMode == ConnectionMode.tun
+        ? _geodataHelper.attachToReloadConfig(config)
+        : config;
     final mihomoLog = await prepareMihomoDesktopSessionAsync(
-      config,
+      effectiveConfig,
       assertSafeForElevated: _activeMode == ConnectionMode.tun,
     );
     if (!await putMihomoConfig(
@@ -1618,6 +1635,7 @@ $run''';
       await stopCoreProcess(_mihomoProcess);
     }
     await stopCoreProcess(_xrayProcess);
+    await _geodataHelper.stop();
     _rootXrayProcess = null;
     _mihomoProcess = null;
     _mihomoRunsAsRoot = false;

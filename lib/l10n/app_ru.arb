@@ -102,7 +102,7 @@
   "settingsRoutingFinalTitle": "Всё остальное",
   "settingsRoutingReconnect": "Переподключить",
   "routingCheatSheetTitle": "Как писать правила",
-  "routingCheatSheetBody": "Маршрут читается как «кто → что → куда». В «Своих сайтах» каждая строка — домен, IP, гео-метка или ссылка на список, а куда они пойдут, выбирает сам маршрут: напрямую, через VPN или в блок.\n\n## Домены\nvk.com — сам домен и все его поддомены\nru — всё, что оканчивается на .ru (просто слово без точки)\n.example.com и *.example.com — то же, что example.com\nfull:example.com — ровно этот адрес, без поддоменов\nregexp:… — если совсем надо, можно регуляркой\n\n## IP-адреса\n1.2.3.4 или 2001:db8::1 — один адрес\n10.0.0.0/8 — целый диапазон (CIDR)\n\n## GeoIP: по стране\ngeoip:ru — все российские IP. Плюс готовые списки: geoip:private (локальная сеть), geoip:telegram, geoip:refilter.\nНа Android по умолчанию встроена облегчённая база (ru, ir, cn, private, telegram, refilter). Чтобы писать другие страны — например geoip:de или geoip:us — скачайте полную базу в «О приложении» → «Скачать полную базу». На компьютере полная база встроена сразу.\n\n## GeoSite: готовые списки\ngeosite:google, geosite:netflix, geosite:telegram, geosite:category-ads-all…\nЭто не страны, а категории сервисов, которые уже собрали за вас.\nСтран тут почти нет (только geolocation-cn и geolocation-!cn), так что по стране берут geoip.\n\n## Порядок\nКак на экране, сверху вниз: блокировка, отдельные приложения, все приложения. У всех приложений новый маршрут «Напрямую» встаёт выше «Через VPN». Порядок можно менять: зажмите маршрут и перетащите его выше или ниже. Ваш сервер всегда идёт напрямую раньше всего, иначе будет петля. Всё, что не подошло ни под один маршрут, идёт по строке «Всё остальное».",
+  "routingCheatSheetBody": "Маршрут читается как «кто → что → куда». В «Своих сайтах» каждая строка — домен, IP, гео-метка или ссылка на список, а куда они пойдут, выбирает сам маршрут: напрямую, через VPN или в блок.\n\n## Домены\nvk.com — сам домен и все его поддомены\nru — всё, что оканчивается на .ru (просто слово без точки)\n.example.com и *.example.com — то же, что example.com\nfull:example.com — ровно этот адрес, без поддоменов\nregexp:… — если совсем надо, можно регуляркой\n\n## IP-адреса\n1.2.3.4 или 2001:db8::1 — один адрес\n10.0.0.0/8 — целый диапазон (CIDR)\n\n## GeoIP: по стране\ngeoip:ru — все российские IP. Плюс готовые списки: geoip:private (локальная сеть), geoip:telegram, geoip:discord, geoip:steam, geoip:aws, geoip:refilter.\n\n## GeoSite: готовые списки\ngeosite:google, geosite:netflix, geosite:telegram, geosite:category-ads-all…\nЭто не страны, а категории сервисов, которые уже собрали за вас.\nСтран тут почти нет (только geolocation-cn и geolocation-!cn), так что по стране берут geoip.\n\n## Порядок\nКак на экране, сверху вниз: блокировка, отдельные приложения, все приложения. У всех приложений новый маршрут «Напрямую» встаёт выше «Через VPN». Порядок можно менять: зажмите маршрут и перетащите его выше или ниже. Ваш сервер всегда идёт напрямую раньше всего, иначе будет петля. Всё, что не подошло ни под один маршрут, идёт по строке «Всё остальное».",
   "settingsRoutingItemCount": "{count, plural, =0{пусто} one{{count} запись} few{{count} записи} many{{count} записей} other{{count} записи}}",
   "@settingsRoutingItemCount": {
     "placeholders": {
@@ -785,6 +785,10 @@
   "settingsSelectAtLeastOne": "Выберите хотя бы один раздел для экспорта",
   "settingsBackupSaved": "Резервная копия успешно сохранена",
   "settingsSelectLocation": "Выберите место для сохранения",
+  "routerExport": "Для роутера",
+  "routerExportHint": "Выбранные подписки, серверы и маршруты сохранятся в файл .keqwrt. Для импорта откройте LuCI по HTTPS. Придумайте пароль от 12 символов.",
+  "routerRepeatPassword": "Повторите пароль",
+  "routerMismatch": "Пароли не совпадают",
   "settingsExportFile": "Экспорт в файл",
   "settingsImportFile": "Импорт из файла",
   "settingsImportBackup": "Импорт резервной копии",
@@ -1598,5 +1602,13 @@
   "backupFromReleaseBuild": "Эту копию сделал выпуск keqdroid, а в этой сборке нет его ключа",
   "subscriptionMoveUp": "Переместить выше",
   "subscriptionMoveDown": "Переместить ниже",
-  "subscriptionLockOrder": "Закрепить порядок"
+  "subscriptionLockOrder": "Закрепить порядок",
+  "routingBypassStalledTitle": "Обходить зависающие сайты",
+  "routingBypassStalledSubtitle": "Переводить прямой сайт в VPN, если провайдер обрывает загрузку",
+  "settingsRoutingPresetTorrentTitle": "Торренты",
+  "settingsRoutingPresetBanksGovTitle": "Банки и госуслуги",
+  "settingsRoutingPresetAiTitle": "Нейросети",
+  "settingsRoutingPresetMessengersTitle": "Мессенджеры",
+  "settingsRoutingPresetStreamingTitle": "Видео и музыка",
+  "settingsRoutingPresetGamesTitle": "Игры"
 }

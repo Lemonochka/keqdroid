@@ -109,6 +109,8 @@ class DohLookup {
       allowIpv6: allowIpv6,
     );
     if (fromHosts != null) return fromHosts;
+    // без локального порта и с запретом прямого отката даже первый DoH напрямую слать нельзя
+    if (localHttpProxyPort == null && !allowDirectFallback) return null;
 
     final plan = _planForHost(trimmed, settings);
     if (plan.letCoreResolve) return null;
@@ -826,6 +828,9 @@ class DohLookup {
     final timers = <Timer>[];
 
     Future<({bool launched, bool transportFailed})> worker(int index) async {
+      if (_proxyStagger * index >= budget) {
+        return (launched: false, transportFailed: false);
+      }
       if (index > 0) {
         final gate = Completer<void>();
         final timer = Timer(_proxyStagger * index, () {
@@ -948,23 +953,18 @@ class DohLookup {
       }
       final ageValues = resp.headers[HttpHeaders.ageHeader];
       final cacheControlValues = resp.headers[HttpHeaders.cacheControlHeader];
-      final builder = BytesBuilder(copy: false);
-      await for (final chunk in resp.timeout(remainingTimeout())) {
-        if (sw.elapsed >= timeout) {
-          throw TimeoutException('DoH body read timed out', timeout);
+      // Stream.timeout сбрасывает таймер на каждом чанке, ждём всё тело в остатке бюджета
+      Future<Uint8List?> readBody() async {
+        final builder = BytesBuilder(copy: false);
+        await for (final chunk in resp) {
+          if (builder.length + chunk.length > 65535) return null;
+          builder.add(chunk);
         }
-        builder.add(chunk);
-        if (builder.length > 65535) {
-          return (
-            bytes: null,
-            ageValues: null,
-            cacheControlValues: null,
-            transportFailed: false,
-          );
-        }
+        return builder.takeBytes();
       }
+
       return (
-        bytes: builder.takeBytes(),
+        bytes: await readBody().timeout(remainingTimeout()),
         ageValues: ageValues == null ? null : List<String>.of(ageValues),
         cacheControlValues: cacheControlValues == null
             ? null
@@ -978,7 +978,10 @@ class DohLookup {
           localProxyCredentialsSync != null) {
         client.close(force: true);
         try {
-          await localProxyCredentialsSync!();
+          await localProxyCredentialsSync!().timeout(remainingTimeout());
+          if (remainingTimeout() == Duration.zero) {
+            throw TimeoutException('DoH authentication timed out', timeout);
+          }
         } catch (_) {
           return (
             bytes: null,
@@ -992,7 +995,7 @@ class DohLookup {
           wire,
           localHttpProxyPort: localHttpProxyPort,
           allowAuthRetry: false,
-          timeout: timeout,
+          timeout: remainingTimeout(),
         );
       }
       return (

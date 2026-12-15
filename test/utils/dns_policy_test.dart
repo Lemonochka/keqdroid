@@ -122,17 +122,28 @@ void main() {
     });
 
     test('пустое поле ничего не добавляет', () {
+      final emptyDirect = MihomoConfigGen.build(
+        _vless,
+        const AppSettings(directRules: ''),
+        socksPort: 2080,
+      );
+      expect(
+        (emptyDirect['dns'] as Map<String, dynamic>).containsKey(
+          'nameserver-policy',
+        ),
+        isFalse,
+      );
+
       final config = MihomoConfigGen.build(
         _vless,
         const AppSettings(),
         socksPort: 2080,
       );
-
       expect(
-        (config['dns'] as Map<String, dynamic>).containsKey(
-          'nameserver-policy',
-        ),
-        isFalse,
+        ((config['dns'] as Map<String, dynamic>)['nameserver-policy']
+                as Map<String, dynamic>?)
+            ?.containsKey('home.lan'),
+        isNot(isTrue),
       );
       expect(
         _xrayServers(const AppSettings()).any(

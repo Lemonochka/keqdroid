@@ -5,8 +5,11 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:keqdroid/models/app_settings.dart';
 import 'package:keqdroid/models/traffic_route.dart';
 import 'package:keqdroid/models/tun_settings.dart';
+import 'package:keqdroid/services/backup_crypto.dart';
+import 'package:keqdroid/tunnel/geodata_ipc_helper.dart';
 import 'package:keqdroid/utils/app_routes.dart';
 import 'package:keqdroid/utils/config_gen.dart';
+import 'package:keqdroid/utils/core_geodata_token.dart';
 import 'package:keqdroid/utils/custom_clash_config.dart';
 import 'package:keqdroid/utils/geo_asset_index.dart';
 import 'package:keqdroid/utils/mihomo_config_gen.dart';
@@ -408,8 +411,35 @@ void main() {
     final mihomoBin = File('${releaseDir.path}/mihomo.exe');
     if (!xrayBin.existsSync() || !mihomoBin.existsSync()) return;
 
+    final hasDat = File('${releaseDir.path}/geosite.dat').existsSync();
+    if (!CoreGeodataToken.isSupported) {
+      final secretFile = File('secrets/backup_key.json');
+      if (secretFile.existsSync()) {
+        final secretMap =
+            jsonDecode(secretFile.readAsStringSync()) as Map<String, dynamic>;
+        int word(String k) {
+          final raw = secretMap[k].toString().trim();
+          return raw.toLowerCase().startsWith('0x')
+              ? int.parse(raw.substring(2), radix: 16)
+              : int.parse(raw);
+        }
+
+        BackupKeys.releaseOverride = BackupKeys.assemble(
+          [for (var i = 0; i < 8; i++) word('KEQ_BK_A$i')],
+          [for (var i = 0; i < 8; i++) word('KEQ_BK_B$i')],
+        );
+        addTearDown(() => BackupKeys.releaseOverride = null);
+      } else if (!hasDat) {
+        return;
+      }
+    }
+
     final tmp = await Directory.systemTemp.createTemp('keq_pitfall_live_');
-    addTearDown(() => tmp.delete(recursive: true));
+    addTearDown(() async {
+      try {
+        await tmp.delete(recursive: true);
+      } catch (_) {}
+    });
 
     final xrayCfg = File('${tmp.path}/xray.json')
       ..writeAsStringSync(
@@ -435,34 +465,42 @@ void main() {
       reason: '${xrayRes.stdout}\n${xrayRes.stderr}',
     );
 
-    final mihomoCfg = File('${tmp.path}/mihomo.yaml')
-      ..writeAsStringSync(
-        jsonEncode(
-          MihomoConfigGen.build(
-            'vless://00000000-0000-4000-8000-000000000000@198.51.100.10:443'
-            '?type=tcp&security=tls&flow=xtls-rprx-vision#v',
-            const AppSettings(),
-            socksPort: 2080,
-            appRoutes: const [
-              RouteAppRules(
-                tag: 'keq-route-placed',
-                apps: [],
-                target: RouteTarget.vpn,
-                entries: 'youtube.com\n198.51.100.0/24',
-                ownOrder: true,
-              ),
-              RouteAppRules(
-                tag: 'keq-route-proto',
-                apps: [],
-                target: RouteTarget.vpn,
-                entries: 'example.org',
-                ports: [(443, 443)],
-                ownOrder: true,
-              ),
-            ],
+    var rawMihomo = jsonEncode(
+      MihomoConfigGen.build(
+        'vless://00000000-0000-4000-8000-000000000000@198.51.100.10:443'
+        '?type=tcp&security=tls&flow=xtls-rprx-vision#v',
+        const AppSettings(),
+        socksPort: 2080,
+        appRoutes: const [
+          RouteAppRules(
+            tag: 'keq-route-placed',
+            apps: [],
+            target: RouteTarget.vpn,
+            entries: 'youtube.com\n198.51.100.0/24',
+            ownOrder: true,
           ),
-        ),
+          RouteAppRules(
+            tag: 'keq-route-proto',
+            apps: [],
+            target: RouteTarget.vpn,
+            entries: 'example.org',
+            ports: [(443, 443)],
+            ownOrder: true,
+          ),
+        ],
+      ),
+    );
+    final helper = GeodataIpcHelper();
+    addTearDown(helper.stop);
+    if (!hasDat && CoreGeodataToken.isSupported) {
+      rawMihomo = await helper.startAndAttach(
+        xrayBin: xrayBin.absolute.path,
+        mihomoConfig: rawMihomo,
+        tempDir: tmp.path,
       );
+    }
+    final mihomoCfg = File('${tmp.path}/mihomo.yaml')
+      ..writeAsStringSync(rawMihomo);
     final mihomoRes = await Process.run(mihomoBin.path, [
       '-t',
       '-d',

@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'dart:io' show InternetAddress;
 
+import 'core_geodata_token.dart';
 import 'core_config_guard.dart';
 import 'deprecated_xray_fields.dart';
 import 'geo_asset_index.dart';
@@ -205,6 +206,7 @@ class CustomXrayConfig {
 
     final outbounds = map['outbounds'];
     if (outbounds is List) {
+      outbounds.removeWhere(CoreGeodataToken.isGeodataXrayOutbound);
       for (final item in outbounds) {
         if (item is! Map) continue;
         if (item['tag'] is String) item['tag'] = (item['tag'] as String).trim();
@@ -1168,8 +1170,6 @@ class CustomXrayConfig {
         (ip[0] == 0xfe && (ip[1] & 0xc0) == 0x80);
   }
 
-  // хвост на случай, когда авторский резолвер недостижим: DPI режет udp:1.1.1.1:53 на российском входе,
-  // а наш DoH идёт по 443; записи с domains в хвост не идут
   static Map<String, dynamic>? mergeDns(
     Map<String, dynamic>? author,
     Map<String, dynamic>? fallback,

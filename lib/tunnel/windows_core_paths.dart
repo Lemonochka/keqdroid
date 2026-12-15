@@ -97,7 +97,16 @@ class WindowsCorePaths {
     final dir = Directory(p.join(_stableExtractRoot(), 'mihomo'));
     if (!await dir.exists()) await dir.create(recursive: true);
     final geoDir = await geoAssetDir();
-    if (geoDir != null && geoDir != dir.path) {
+    if (geoDir == null) {
+      for (final name in geoFileNames) {
+        final stale = File(p.join(dir.path, name));
+        if (await stale.exists()) {
+          try {
+            await stale.delete();
+          } catch (_) {}
+        }
+      }
+    } else if (geoDir != dir.path) {
       for (final name in geoFileNames) {
         final src = File(p.join(geoDir, name));
         if (!await src.exists()) continue;
@@ -125,7 +134,7 @@ class WindowsCorePaths {
     final besideAssets = await _geoDirBesideFlutterAssetsAsync();
     if (besideAssets != null) return _cachedGeoDir = besideAssets;
 
-    return _extractGeoFiles();
+    return null;
   }
 
   static Future<bool> _dirHasGeoFilesAsync(String dir) async {
@@ -145,41 +154,6 @@ class WindowsCorePaths {
       'windows',
     );
     return await _dirHasGeoFilesAsync(dir) ? dir : null;
-  }
-
-  static Future<String?> _extractGeoFiles() async {
-    try {
-      final outDir = Directory(p.join(_stableExtractRoot(), 'geo'));
-      if (!await outDir.exists()) await outDir.create(recursive: true);
-
-      var extracted = false;
-      for (final entry in {
-        assetGeoip: 'geoip.dat',
-        assetGeosite: 'geosite.dat',
-      }.entries) {
-        try {
-          final data = await rootBundle.load(entry.key);
-          final bytes = data.buffer.asUint8List(
-            data.offsetInBytes,
-            data.lengthInBytes,
-          );
-          final outFile = File(p.join(outDir.path, entry.value));
-          if (!await outFile.exists() ||
-              await outFile.length() != bytes.length) {
-            await outFile.writeAsBytes(bytes, flush: true);
-          }
-          extracted = true;
-        } catch (e) {
-          AppLogger.instance.warn(
-            'Geo file not extracted: ${entry.value}',
-            error: e,
-          );
-        }
-      }
-      return extracted ? outDir.path : null;
-    } catch (_) {
-      return null;
-    }
   }
 
   static Future<String?> _resolveExecutable(

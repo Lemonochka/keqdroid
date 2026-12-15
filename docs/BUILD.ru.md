@@ -76,7 +76,7 @@ bash tool/package_macos.sh arm64        # только Apple Silicon
 bash tool/package_macos.sh x86_64       # только Intel
 ```
 
-Фаза сборки Xcode копирует `assets/bin/macos/<arch>/{xray,mihomo,keqdroid-tun}` и `assets/bin/macos/{geoip.dat,geosite.dat}` в `keqdroid.app/Contents/Resources/bin/`, а `tool/package_macos.sh` вырезает лишний срез из `.app` через `lipo -thin`. Для подписи сертификатом Developer ID вместо ad-hoc задайте переменную `MACOS_SIGN_IDENTITY`.
+Фаза сборки Xcode копирует `assets/bin/macos/<arch>/{xray,mihomo,keqdroid-tun}` в `keqdroid.app/Contents/Resources/bin/`, а `tool/package_macos.sh` вырезает лишний срез из `.app` через `lipo -thin`. Для подписи сертификатом Developer ID вместо ad-hoc задайте переменную `MACOS_SIGN_IDENTITY`.
 
 ## Проверки
 
@@ -93,13 +93,14 @@ CI запускает обе команды на каждый пуш в master �
 
 ## Ядра
 
-Собранные ядра лежат в репозитории: `assets/bin/windows/`, `assets/bin/linux/` и `android/app/src/main/jniLibs/<abi>/`. Пересобирать их нужно, только чтобы обновить ядро или патч.
+Собранные ядра лежат в репозитории: `assets/bin/windows/`, `assets/bin/linux/`, `assets/bin/macos/<arch>/` и `android/app/src/main/jniLibs/<abi>/`. Пересобирать их нужно, только чтобы обновить ядро или патч.
 
 ```powershell
 powershell -File tool/build_xray_cores.ps1   # xray под Android, Windows, Linux
 powershell -File tool/build_mihomo.ps1       # mihomo под Android, Windows, Linux
-powershell -File tool/fetch_xray_geo.ps1     # geoip.dat и geosite.dat
-dart run tool/geo_lite.dart                  # урезанный geoip для APK
+bash tool/build_macos_cores.sh all           # xray, mihomo и keqdroid-tun под macOS
+powershell -File tool/fetch_xray_geo.ps1     # локальные geoip.dat и geosite.dat для отладки и тестов
+dart run tool/geo_lite.dart                  # урезанный локальный geoip для отладки и тестов
 ```
 
 Оба скрипта сборки принимают `-Target android|windows|linux`. Версия mihomo задаётся параметром `-Version` в его скрипте. xray собирается из ревизии, закреплённой в `go.mod` клона [keqrnel](https://github.com/Lemonochka/keqrnel) рядом с этим репозиторием (другое место: `-Keqrnel <путь>`). Версию Go скрипты закрепляют сами.
@@ -124,7 +125,7 @@ powershell -ExecutionPolicy Bypass -File tool\make_release.ps1 -SigningKey key.p
 Что приложение ждёт от релиза:
 
 - Версия и тег `vX.Y.Z` берутся из `version:` в `pubspec.yaml`.
-- `SHA256SUMS.sig` это подпись Ed25519 над `SHA256SUMS`. Без неё версии после 0.35.0 не ставят ни обновление, ни полную geo-базу. Ключ лежит в секрете `UPDATE_SIGNING_KEY`, кроме него приложение принимает запасной, который хранится не на GitHub (`lib/services/release_signature.dart`).
+- `SHA256SUMS.sig` это подпись Ed25519 над `SHA256SUMS`. Без неё версии после 0.35.0 не ставят обновление. Ключ лежит в секрете `UPDATE_SIGNING_KEY`, кроме него приложение принимает запасной, который хранится не на GitHub (`lib/services/release_signature.dart`).
 - В `SHA256SUMS` каждое имя файла встречается ровно в одной строке (`<sha256>  <имя>`): апдейтер сверяет точное имя файла, а ранее установленные версии берут первую строку с этим именем.
 - Файлы резервных копий шифруются релизным ключом из `secrets/backup_key.json`, который передаётся в каждую сборку через `--dart-define-from-file` (`lib/services/backup_crypto.dart`). В git этот файл не хранится, на GitHub его содержимое лежит в секрете `KEQDROID_BACKUP_KEY`. Без него `tool/make_release.ps1` и релизный workflow останавливаются. Сборка без файла записывает резервные копии открытым ключом, который читает любая сборка. Смена ключа сделает резервные копии прошлых релизов нечитаемыми, поэтому `tool/new_backup_key.dart` отказывается перезаписывать существующий файл.
 - APK и архив Windows проходят через `tool/repack_zip.dart`: тот же deflate, только 7-Zip на максимуме, все файлы внутри прежние. Потом APK заново подписывается тем же ключом и только схемой v2, как его подписывает AGP. Апдейтер на Android собирает новый APK из установленного и докачивает только записи, у которых поменялись сжатые байты, поэтому неизменное ядро ничего не стоит, пока каждый релиз упакован одинаково.
@@ -141,11 +142,9 @@ keqdroid-<версия>-1.x86_64.rpm
 keqdroid-<версия>-x86_64.AppImage
 keqdroid-<версия>-macos-arm64.dmg
 keqdroid-<версия>-macos-x86_64.dmg
-geoip.dat
-geoip.dat.sha256
 ```
 
-`geoip.dat.sha256` нужен версиям с 0.15.0 по 0.18.0, они качают geo-базу по этому имени. Портабельная копия для Windows обновляется из zip, установленная из `setup.exe`, поэтому в каждом релизе есть оба файла.
+Портабельная копия для Windows обновляется из zip, установленная из `setup.exe`, поэтому в каждом релизе есть оба файла.
 
 Проверить скачанный файл:
 

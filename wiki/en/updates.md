@@ -24,8 +24,6 @@ Every release has a `SHA256SUMS` file with the hashes of all files, and `SHA256S
 
 If the signature is missing or doesn't match, or the hash is different, the file is deleted and not installed. There are two keys: the main one and a backup kept outside GitHub. The backup key exists so that losing the main one doesn't cut off updates for good.
 
-The full country database on Android is checked the same way: “About” → “Download the full database” downloads `geoip.dat` from the latest release and accepts it only if its hash is signed.
-
 ## How an update is installed
 
 | Where | What happens |

@@ -105,6 +105,7 @@ class CoreConfigGuard {
     'geo-auto-update',
     'geo-update-interval',
     'geox-url',
+    'keqdroid-geodata',
   };
 
   static final _xrayEnvValueRe = RegExp(

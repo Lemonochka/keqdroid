@@ -102,7 +102,7 @@
   "settingsRoutingFinalTitle": "Alles andere",
   "settingsRoutingReconnect": "Neu verbinden",
   "routingCheatSheetTitle": "So schreibst du Regeln",
-  "routingCheatSheetBody": "Eine Route liest sich „wer → was → wohin“. Unter „Eigene Websites“ ist jede Zeile eine Domain, eine IP, ein Geo-Tag oder ein Link zu einer Liste; wohin sie gehen, wählt die Route selbst: direkt, über das VPN oder blockiert.\n\n## Domains\nvk.com – die Domain selbst und alle ihre Subdomains\nru – alles, was auf .ru endet (nur das Wort, ohne Punkt)\n.example.com und *.example.com – dasselbe wie example.com\nfull:example.com – genau dieser Host, ohne Subdomains\nregexp:… – ein regulärer Ausdruck, falls es wirklich knifflig wird\n\n## IP-Adressen\n1.2.3.4 oder 2001:db8::1 – eine einzelne Adresse\n10.0.0.0/8 – ein ganzer Bereich (CIDR)\n\n## GeoIP: nach Land\ngeoip:ru – alle russischen IPs. Dazu fertige Listen: geoip:private (lokales Netz), geoip:telegram, geoip:refilter.\nAuf Android ist standardmäßig eine gekürzte Datenbank eingebaut (ru, ir, cn, private, telegram, refilter). Für andere Länder wie geoip:de oder geoip:us lade die vollständige Datenbank unter „Über die App“ → „Vollständige Datenbank laden“. Auf dem Computer ist die vollständige Datenbank bereits enthalten.\n\n## GeoSite: fertige Listen\ngeosite:google, geosite:netflix, geosite:telegram, geosite:category-ads-all…\nDas sind keine Länder, sondern Kategorien von Diensten, die schon jemand für dich zusammengestellt hat.\nLänder gibt es hier kaum (nur geolocation-cn und geolocation-!cn), nach Land geht es also mit geoip.\n\n## Reihenfolge\nVon oben nach unten, wie auf dem Bildschirm: Blockieren, einzelne Apps, alle Apps. Bei allen Apps landet eine neue Route „Direkt“ über „Über das VPN“. Die Reihenfolge lässt sich ändern: Route gedrückt halten und nach oben oder unten ziehen. Dein Server geht immer zuerst direkt, sonst entsteht eine Schleife. Was zu keiner Route passt, folgt der Zeile „Alles andere“.",
+  "routingCheatSheetBody": "Eine Route liest sich „wer → was → wohin“. Unter „Eigene Websites“ ist jede Zeile eine Domain, eine IP, ein Geo-Tag oder ein Link zu einer Liste; wohin sie gehen, wählt die Route selbst: direkt, über das VPN oder blockiert.\n\n## Domains\nvk.com – die Domain selbst und alle ihre Subdomains\nru – alles, was auf .ru endet (nur das Wort, ohne Punkt)\n.example.com und *.example.com – dasselbe wie example.com\nfull:example.com – genau dieser Host, ohne Subdomains\nregexp:… – ein regulärer Ausdruck, falls es wirklich knifflig wird\n\n## IP-Adressen\n1.2.3.4 oder 2001:db8::1 – eine einzelne Adresse\n10.0.0.0/8 – ein ganzer Bereich (CIDR)\n\n## GeoIP: nach Land\ngeoip:ru – alle russischen IPs. Dazu fertige Listen: geoip:private (lokales Netz), geoip:telegram, geoip:discord, geoip:steam, geoip:aws, geoip:refilter.\n\n## GeoSite: fertige Listen\ngeosite:google, geosite:netflix, geosite:telegram, geosite:category-ads-all…\nDas sind keine Länder, sondern Kategorien von Diensten, die schon jemand für dich zusammengestellt hat.\nLänder gibt es hier kaum (nur geolocation-cn und geolocation-!cn), nach Land geht es also mit geoip.\n\n## Reihenfolge\nVon oben nach unten, wie auf dem Bildschirm: Blockieren, einzelne Apps, alle Apps. Bei allen Apps landet eine neue Route „Direkt“ über „Über das VPN“. Die Reihenfolge lässt sich ändern: Route gedrückt halten und nach oben oder unten ziehen. Dein Server geht immer zuerst direkt, sonst entsteht eine Schleife. Was zu keiner Route passt, folgt der Zeile „Alles andere“.",
   "settingsRoutingItemCount": "{count, plural, =0{leer} =1{1 Eintrag} other{{count} Einträge}}",
   "@settingsRoutingItemCount": {
     "placeholders": {
@@ -785,6 +785,10 @@
   "settingsSelectAtLeastOne": "Wähle mindestens einen Abschnitt zum Exportieren",
   "settingsBackupSaved": "Sicherung erfolgreich gespeichert",
   "settingsSelectLocation": "Speicherort für die Sicherung wählen",
+  "routerExport": "Für den Router",
+  "routerExportHint": "Ausgewählte Abonnements, Server und Routen als .keqwrt speichern. Zum Import LuCI über HTTPS öffnen. Ein Passwort mit mindestens 12 Zeichen wählen.",
+  "routerRepeatPassword": "Passwort wiederholen",
+  "routerMismatch": "Die Passwörter stimmen nicht überein",
   "settingsExportFile": "Datei exportieren",
   "settingsImportFile": "Aus Datei importieren",
   "settingsImportBackup": "Sicherung importieren",
@@ -1596,5 +1600,13 @@
   "backupFromReleaseBuild": "Diese Sicherung stammt von einer keqdroid-Veröffentlichung, und diesem Build fehlt ihr Schlüssel",
   "subscriptionMoveUp": "Nach oben",
   "subscriptionMoveDown": "Nach unten",
-  "subscriptionLockOrder": "Reihenfolge sperren"
+  "subscriptionLockOrder": "Reihenfolge sperren",
+  "routingBypassStalledTitle": "Hängende Websites umgehen",
+  "routingBypassStalledSubtitle": "Direkte Websites über das VPN leiten, wenn der Anbieter das Laden abbricht",
+  "settingsRoutingPresetTorrentTitle": "Torrents",
+  "settingsRoutingPresetBanksGovTitle": "Banken und Behörden",
+  "settingsRoutingPresetAiTitle": "KI-Dienste",
+  "settingsRoutingPresetMessengersTitle": "Messenger",
+  "settingsRoutingPresetStreamingTitle": "Video und Musik",
+  "settingsRoutingPresetGamesTitle": "Spiele"
 }

@@ -127,16 +127,15 @@ install(DIRECTORY "${PROJECT_BUILD_DIR}/${FLUTTER_ASSET_DIR_NAME}"
 # them into every platform, incl. a ~150 MB Android APK). Installing them here
 # keeps the Linux build self-contained while the APK and Windows build skip them.
 # xray runs everything written in xray terms, proxy and TUN; mihomo runs Clash
-# configs. In TUN mode each core owns the tun device itself. *.dat =
-# geoip/geosite. Linux ELF cores have no extension.
+# configs. In TUN mode each core owns the tun device itself. Linux ELF cores
+# have no extension.
 install(DIRECTORY "${CMAKE_SOURCE_DIR}/../assets/bin/linux/"
   DESTINATION "${CMAKE_INSTALL_PREFIX}"
   COMPONENT Runtime
   USE_SOURCE_PERMISSIONS
   FILES_MATCHING
     PATTERN "xray"
-    PATTERN "mihomo"
-    PATTERN "*.dat")
+    PATTERN "mihomo")
 
 # Install the AOT library on non-Debug builds only.
 if(NOT CMAKE_BUILD_TYPE MATCHES "Debug")

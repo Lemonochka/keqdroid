@@ -72,6 +72,10 @@ Name: "{autodesktop}\keqdroid"; Filename: "{app}\keqdroid.exe"; Tasks: desktopic
 [Run]
 Filename: "{app}\keqdroid.exe"; Description: "{cm:LaunchProgram,keqdroid}"; Flags: nowait postinstall skipifsilent runasoriginaluser
 
+[InstallDelete]
+Type: files; Name: "{app}\geoip.dat"
+Type: files; Name: "{app}\geosite.dat"
+
 [UninstallDelete]
 Type: dirifempty; Name: "{app}"
 

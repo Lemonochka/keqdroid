@@ -8,6 +8,7 @@ import '../models/xray_core_settings.dart';
 import '../tunnel/app_routing_mode.dart';
 import 'app_routes.dart';
 import 'awg_profile.dart';
+import 'core_geodata_token.dart';
 import 'config_gen.dart' show ConfigGeneratorV2;
 import 'custom_clash_config.dart';
 import 'desktop_tun.dart';
@@ -16,6 +17,7 @@ import 'fake_ip.dart';
 import 'geo_asset_index.dart';
 import 'hysteria_uri.dart';
 import 'mieru_uri.dart';
+import 'mihomo_dns_policy.dart';
 import 'owner_guard.dart';
 import 'process_name_utils.dart';
 import 'proxy_chain.dart';
@@ -100,6 +102,7 @@ class MihomoConfigGen {
     OwnerGuard ownerGuard = OwnerGuard.off,
     GeoAssetIndex? geoIndex,
     bool systemDirectFallback = false,
+    List<int>? releaseKey,
   }) => const JsonEncoder.withIndent('  ').convert(
     build(
       input,
@@ -122,6 +125,7 @@ class MihomoConfigGen {
       ownerGuard: ownerGuard,
       geoIndex: geoIndex,
       systemDirectFallback: systemDirectFallback,
+      releaseKey: releaseKey,
     ),
   );
 
@@ -147,6 +151,7 @@ class MihomoConfigGen {
     OwnerGuard ownerGuard = OwnerGuard.off,
     GeoAssetIndex? geoIndex,
     bool systemDirectFallback = false,
+    List<int>? releaseKey,
   }) {
     final isMacos =
         macos ??
@@ -185,7 +190,7 @@ class MihomoConfigGen {
         ? parsedClash?.withoutProviderRules()
         : parsedClash;
     if (clash != null) {
-      return _buildCustom(
+      final customMap = _buildCustom(
         clash,
         settings,
         socksPort: socksPort,
@@ -208,6 +213,13 @@ class MihomoConfigGen {
         ownerGuard: guard,
         systemDirectFallback: systemDirectFallback,
       );
+      CoreGeodataToken.attachToMihomoConfig(
+        customMap,
+        settings,
+        appRoutes: appRules,
+        releaseKey: releaseKey,
+      );
+      return customMap;
     }
 
     final proxies = buildProxies(input.trim());
@@ -231,7 +243,7 @@ class MihomoConfigGen {
       ...buildHosts(settings.xrayCore),
     };
 
-    return <String, dynamic>{
+    final built = <String, dynamic>{
       ..._inbound(
         settings,
         socksPort: socksPort,
@@ -259,6 +271,9 @@ class MihomoConfigGen {
         fakeIp: fakeIp,
         tunIpv6: tun?.passesIpv6 ?? false,
         systemDirectFallback: systemDirectFallback,
+        androidTun: tun?.fromFileDescriptor ?? false,
+        ruleLists: ruleLists,
+        appRoutes: appRules,
       ),
       if (tun != null) 'tun': buildTun(tun),
       if (settings.lanSharing) 'listeners': buildLanListeners(settings),
@@ -302,6 +317,13 @@ class MihomoConfigGen {
         blockQuic: _visionRejectsQuic(proxies),
       ),
     };
+    CoreGeodataToken.attachToMihomoConfig(
+      built,
+      settings,
+      appRoutes: appRules,
+      releaseKey: releaseKey,
+    );
+    return built;
   }
 
   // адрес интерфейса не задать, mihomo считает его из dns.fake-ip-range даже без fake-ip;
@@ -369,6 +391,10 @@ class MihomoConfigGen {
         fakeIp: fakeIp,
         tunIpv6: tun?.passesIpv6 ?? false,
         systemDirectFallback: systemDirectFallback,
+        androidTun: tun?.fromFileDescriptor ?? false,
+        ruleLists: ruleLists,
+        appRoutes: appRoutes,
+        provider: clash,
       ),
       ownDns: settings.ignoreProviderDns,
       // правила по процессам раньше авторских: так пользователь решает за свою машину
@@ -696,12 +722,57 @@ class MihomoConfigGen {
     bool fakeIp = false,
     bool tunIpv6 = false,
     bool systemDirectFallback = false,
+    RuleListDomains ruleLists = RuleListDomains.none,
+    List<RouteAppRules> appRoutes = const [],
+    CustomClashConfig? provider,
+    bool androidTun = false,
   }) {
     final core = settings.xrayCore;
     final servers = dnsServers(core);
-    final policy = buildNameserverPolicy(core);
+    // при respect-rules=false в конфиге автора непривязанная политика пользователя сменила бы маршрут,
+    // поэтому оставляем его пространство как есть и дописываем только явно привязанные правила ниже
+    final keepProviderDns =
+        !settings.ignoreProviderDns && provider?.hasProviderDns == true;
+    var policy = keepProviderDns
+        ? <String, dynamic>{}
+        : buildNameserverPolicy(core);
     final globalProxy =
         settings.finalOutbound == AppSettings.finalOutboundProxy;
+    // перехват порта 53 в mihomo не читает direct-nameserver: прямым маршрутам нужна явная запись в nameserver-policy
+    final maySplit =
+        globalProxy &&
+        core.dnsSplitDirectDomains &&
+        (!core.dnsUseCustom || servers.length > 1);
+    var main = servers;
+    if (maySplit) {
+      final direct = <String>[
+        for (final ns in core.dnsUseCustom ? servers.take(1) : servers)
+          ?pinMihomoDns(ns, 'DIRECT'),
+      ];
+      final remote = core.dnsUseCustom ? servers.skip(1).toList() : servers;
+      if (direct.isNotEmpty) {
+        final routes = _dnsRoutes(
+          settings,
+          ruleLists,
+          appRoutes,
+          provider?.primaryTarget ?? proxyName,
+        );
+        final split = projectMihomoDns(
+          routes: routes,
+          direct: direct,
+          remote: remote,
+        );
+        final blockedByProvider =
+            !settings.ignoreProviderRules &&
+            provider?.hasPriorDnsOverride == true;
+        if (split.isNotEmpty && !blockedByProvider) {
+          policy = mergeMihomoDnsPolicy(policy, split);
+        }
+        if (core.dnsUseCustom && routes.any((r) => r.target == 'DIRECT')) {
+          main = remote;
+        }
+      }
+    }
     // через туннель CDN отдаёт узлы рядом с сервером, прямым соединениям нужен ближний к дому,
     // этот список ядро читает без respect-rules
     final viaTunnel =
@@ -714,8 +785,10 @@ class MihomoConfigGen {
         );
     final directServers = [
       ...servers,
-      ...directPlainFallback(servers),
-      if (systemDirectFallback &&
+      // в Android TUN не выводим голый UDP-53 из зашифрованных резолверов, чтобы не ломать Private DNS
+      if (!androidTun) ...directPlainFallback(servers),
+      if (!androidTun &&
+          systemDirectFallback &&
           !core.dnsUseCustom &&
           !servers.contains('system'))
         'system',
@@ -734,7 +807,7 @@ class MihomoConfigGen {
       'default-nameserver': bootstrapNameservers(core),
       // адрес прокси-сервера всегда мимо туннеля, иначе круг
       'proxy-server-nameserver': servers,
-      'nameserver': servers,
+      'nameserver': main,
       if (viaTunnel) ...{
         'direct-nameserver': directServers,
         // иначе домен со своим резолвером напрямую не открылся бы
@@ -743,6 +816,63 @@ class MihomoConfigGen {
       // respect-rules гоняет DNS ядра по правилам, то есть в туннель
       if (globalProxy) 'respect-rules': true,
     };
+  }
+
+  // повторяет порядок buildUserRules: доменные маршруты отдельных приложений в VPN стоят выше общих списков,
+  // затем свёрнутый direct и перетащенные маршруты без IP и регулярных выражений в ключах trie
+  static Iterable<({String rule, String target})> _dnsRoutes(
+    AppSettings settings,
+    RuleListDomains lists,
+    List<RouteAppRules> routes,
+    String proxyTarget,
+  ) sync* {
+    Iterable<({String rule, String target})> group(
+      String raw,
+      List<String> listed,
+      String set,
+      String target,
+    ) sync* {
+      final split = splitDomainsAndIps(_parseRuleList(raw));
+      for (final entry in split.domains) {
+        final rule = _domainRuleOrNull(entry);
+        if (rule != null) yield (rule: rule, target: target);
+      }
+      if (listed.any(_isCleanDomainToken)) {
+        yield (rule: 'RULE-SET,$set', target: target);
+      }
+      if (target != 'DIRECT' && split.ips.isNotEmpty) {
+        yield (rule: 'IP', target: target);
+      }
+    }
+
+    for (final r in routes) {
+      if (r.forAllApps || r.allTraffic) continue;
+      if (r.target != RouteTarget.vpn && r.target != RouteTarget.server) {
+        continue;
+      }
+      yield* group(
+        r.entries,
+        r.listDomains,
+        _appRouteListSet(r),
+        _appRouteTarget(r, proxyTarget),
+      );
+    }
+    yield* group(settings.directRules, lists.direct, directListSet, 'DIRECT');
+    for (final r in routes) {
+      if (!r.forAllApps || !r.ownOrder || r.target == RouteTarget.block) {
+        continue;
+      }
+      final isDirect = r.target == RouteTarget.direct;
+      if (r.hasProtocol && isDirect) continue;
+      if (!isDirect && r.allTraffic && !r.hasProtocol) break;
+      if (r.allTraffic) continue;
+      yield* group(
+        r.entries,
+        r.listDomains,
+        _appRouteListSet(r),
+        _appRouteTarget(r, proxyTarget),
+      );
+    }
   }
 
   // h2c и fakedns mihomo не знает, неизвестная схема роняет конфиг. +local становится #DIRECT:

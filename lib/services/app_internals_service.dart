@@ -16,8 +16,10 @@ import '../tunnel/macos_tunnel_backend.dart';
 import '../tunnel/tunnel_state.dart';
 import '../tunnel/windows_core_paths.dart';
 import '../tunnel/windows_tunnel_backend.dart';
+import '../utils/geo_asset_index.dart';
 import '../utils/go_build_info.dart';
 import '../utils/mihomo_api_session.dart';
+import 'backup_crypto.dart';
 import 'geo_asset_service.dart';
 import 'windows_desktop_service.dart';
 
@@ -172,17 +174,29 @@ class AppInternalsService {
   );
 
   static Future<List<GeoBaseInfo>> _geoBases() async {
-    final dir = await GeoAssetService.geoDir();
-    final index = await GeoAssetService.index();
-    if (dir == null) {
-      return const [
-        GeoBaseInfo(name: 'geoip.dat', codeCount: 0, missing: true),
-        GeoBaseInfo(name: 'geosite.dat', codeCount: 0, missing: true),
-      ];
+    if (BackupKeys.release == null) {
+      final dir = await GeoAssetService.geoDir();
+      if (dir != null) {
+        final ipExists = File(p.join(dir, 'geoip.dat')).existsSync();
+        final siteExists = File(p.join(dir, 'geosite.dat')).existsSync();
+        if (ipExists || siteExists) {
+          final index = await GeoAssetIndex.fromDirectory(dir);
+          return [
+            await _geoBase(dir, 'geoip.dat', index.geoipCodes.length),
+            await _geoBase(dir, 'geosite.dat', index.geositeCodes.length),
+          ];
+        }
+      }
     }
     return [
-      await _geoBase(dir, 'geoip.dat', index.geoipCodes.length),
-      await _geoBase(dir, 'geosite.dat', index.geositeCodes.length),
+      GeoBaseInfo(
+        name: 'geoip',
+        codeCount: GeoAssetIndex.builtin.geoipCodes.length,
+      ),
+      GeoBaseInfo(
+        name: 'geosite',
+        codeCount: GeoAssetIndex.builtin.geositeCodes.length,
+      ),
     ];
   }
 
@@ -373,6 +387,8 @@ class AppInternalsService {
       out.writeln(
         base.missing
             ? '${base.name}: missing'
+            : base.sizeBytes == null
+            ? '${base.name}: ${base.codeCount} codes'
             : '${base.name}: ${base.codeCount} codes, ${base.sizeBytes} bytes',
       );
     }

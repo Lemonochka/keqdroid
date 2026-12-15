@@ -91,7 +91,16 @@ class MacosCorePaths {
     final dir = Directory(p.join(_cacheRoot(), 'keqdroid', 'mihomo'));
     if (!dir.existsSync()) dir.createSync(recursive: true);
     final geoDir = await geoAssetDir();
-    if (geoDir != null && geoDir != dir.path) {
+    if (geoDir == null) {
+      for (final name in geoFileNames) {
+        final stale = File(p.join(dir.path, name));
+        if (stale.existsSync()) {
+          try {
+            stale.deleteSync();
+          } catch (_) {}
+        }
+      }
+    } else if (geoDir != dir.path) {
       for (final name in geoFileNames) {
         final src = File(p.join(geoDir, name));
         if (!src.existsSync()) continue;

@@ -206,7 +206,7 @@ class AppLocalizationsDe extends AppLocalizations {
   String get routingCheatSheetTitle => 'So schreibst du Regeln';
 
   @override
-  String get routingCheatSheetBody => 'Eine Route liest sich „wer → was → wohin“. Unter „Eigene Websites“ ist jede Zeile eine Domain, eine IP, ein Geo-Tag oder ein Link zu einer Liste; wohin sie gehen, wählt die Route selbst: direkt, über das VPN oder blockiert.\n\n## Domains\nvk.com – die Domain selbst und alle ihre Subdomains\nru – alles, was auf .ru endet (nur das Wort, ohne Punkt)\n.example.com und *.example.com – dasselbe wie example.com\nfull:example.com – genau dieser Host, ohne Subdomains\nregexp:… – ein regulärer Ausdruck, falls es wirklich knifflig wird\n\n## IP-Adressen\n1.2.3.4 oder 2001:db8::1 – eine einzelne Adresse\n10.0.0.0/8 – ein ganzer Bereich (CIDR)\n\n## GeoIP: nach Land\ngeoip:ru – alle russischen IPs. Dazu fertige Listen: geoip:private (lokales Netz), geoip:telegram, geoip:refilter.\nAuf Android ist standardmäßig eine gekürzte Datenbank eingebaut (ru, ir, cn, private, telegram, refilter). Für andere Länder wie geoip:de oder geoip:us lade die vollständige Datenbank unter „Über die App“ → „Vollständige Datenbank laden“. Auf dem Computer ist die vollständige Datenbank bereits enthalten.\n\n## GeoSite: fertige Listen\ngeosite:google, geosite:netflix, geosite:telegram, geosite:category-ads-all…\nDas sind keine Länder, sondern Kategorien von Diensten, die schon jemand für dich zusammengestellt hat.\nLänder gibt es hier kaum (nur geolocation-cn und geolocation-!cn), nach Land geht es also mit geoip.\n\n## Reihenfolge\nVon oben nach unten, wie auf dem Bildschirm: Blockieren, einzelne Apps, alle Apps. Bei allen Apps landet eine neue Route „Direkt“ über „Über das VPN“. Die Reihenfolge lässt sich ändern: Route gedrückt halten und nach oben oder unten ziehen. Dein Server geht immer zuerst direkt, sonst entsteht eine Schleife. Was zu keiner Route passt, folgt der Zeile „Alles andere“.';
+  String get routingCheatSheetBody => 'Eine Route liest sich „wer → was → wohin“. Unter „Eigene Websites“ ist jede Zeile eine Domain, eine IP, ein Geo-Tag oder ein Link zu einer Liste; wohin sie gehen, wählt die Route selbst: direkt, über das VPN oder blockiert.\n\n## Domains\nvk.com – die Domain selbst und alle ihre Subdomains\nru – alles, was auf .ru endet (nur das Wort, ohne Punkt)\n.example.com und *.example.com – dasselbe wie example.com\nfull:example.com – genau dieser Host, ohne Subdomains\nregexp:… – ein regulärer Ausdruck, falls es wirklich knifflig wird\n\n## IP-Adressen\n1.2.3.4 oder 2001:db8::1 – eine einzelne Adresse\n10.0.0.0/8 – ein ganzer Bereich (CIDR)\n\n## GeoIP: nach Land\ngeoip:ru – alle russischen IPs. Dazu fertige Listen: geoip:private (lokales Netz), geoip:telegram, geoip:discord, geoip:steam, geoip:aws, geoip:refilter.\n\n## GeoSite: fertige Listen\ngeosite:google, geosite:netflix, geosite:telegram, geosite:category-ads-all…\nDas sind keine Länder, sondern Kategorien von Diensten, die schon jemand für dich zusammengestellt hat.\nLänder gibt es hier kaum (nur geolocation-cn und geolocation-!cn), nach Land geht es also mit geoip.\n\n## Reihenfolge\nVon oben nach unten, wie auf dem Bildschirm: Blockieren, einzelne Apps, alle Apps. Bei allen Apps landet eine neue Route „Direkt“ über „Über das VPN“. Die Reihenfolge lässt sich ändern: Route gedrückt halten und nach oben oder unten ziehen. Dein Server geht immer zuerst direkt, sonst entsteht eine Schleife. Was zu keiner Route passt, folgt der Zeile „Alles andere“.';
 
   @override
   String settingsRoutingItemCount(int count) {
@@ -1436,6 +1436,18 @@ class AppLocalizationsDe extends AppLocalizations {
 
   @override
   String get settingsSelectLocation => 'Speicherort für die Sicherung wählen';
+
+  @override
+  String get routerExport => 'Für den Router';
+
+  @override
+  String get routerExportHint => 'Ausgewählte Abonnements, Server und Routen als .keqwrt speichern. Zum Import LuCI über HTTPS öffnen. Ein Passwort mit mindestens 12 Zeichen wählen.';
+
+  @override
+  String get routerRepeatPassword => 'Passwort wiederholen';
+
+  @override
+  String get routerMismatch => 'Die Passwörter stimmen nicht überein';
 
   @override
   String get settingsExportFile => 'Datei exportieren';
@@ -3419,4 +3431,28 @@ class AppLocalizationsDe extends AppLocalizations {
 
   @override
   String get subscriptionLockOrder => 'Reihenfolge sperren';
+
+  @override
+  String get routingBypassStalledTitle => 'Hängende Websites umgehen';
+
+  @override
+  String get routingBypassStalledSubtitle => 'Direkte Websites über das VPN leiten, wenn der Anbieter das Laden abbricht';
+
+  @override
+  String get settingsRoutingPresetTorrentTitle => 'Torrents';
+
+  @override
+  String get settingsRoutingPresetBanksGovTitle => 'Banken und Behörden';
+
+  @override
+  String get settingsRoutingPresetAiTitle => 'KI-Dienste';
+
+  @override
+  String get settingsRoutingPresetMessengersTitle => 'Messenger';
+
+  @override
+  String get settingsRoutingPresetStreamingTitle => 'Video und Musik';
+
+  @override
+  String get settingsRoutingPresetGamesTitle => 'Spiele';
 }

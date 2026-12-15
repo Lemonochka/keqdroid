@@ -43,13 +43,28 @@ void main() {
   }
 
   test(
-    'урезанная база покрывает все коды, которые приложение выпускает само',
+    'вшитая база покрывает все коды, которые приложение выпускает само',
     () async {
       final present = await GeoDatReader.codes(lite);
       expect(
         present,
         isNotEmpty,
         reason: 'assets/geo/geoip-lite.dat не читается',
+      );
+      expect(
+        present,
+        containsAll([
+          'cn',
+          'private',
+          'ru',
+          'telegram',
+          'refilter',
+          'ir',
+          'arvancloud',
+          'derakcloud',
+          'iranserver',
+          'parspack',
+        ]),
       );
 
       final needed = presetGeoipCodes()
@@ -58,20 +73,18 @@ void main() {
         // Их клали убранные пресеты; в списках у пользователей они остались.
         ..addAll(['ru', 'telegram']);
 
-      final missing = needed.difference(present);
+      final missing = needed.difference(GeoAssetIndex.builtin.geoipCodes);
       expect(
         missing,
         isEmpty,
-        reason:
-            'этих кодов нет во вшитой базе: ${missing.join(", ")}. '
-            'Добавь их в _defaultCodes и пересобери: dart run tool/geo_lite.dart',
+        reason: 'этих кодов нет во встроенном реестре ядер: ${missing.join(", ")}',
       );
     },
   );
 
-  test('база по умолчанию не считается полной', () async {
-    // Порог отделяет вшитую базу от догруженной, и обе стороны должны быть от
-    // него далеко: иначе полная база покажется установленной там, где её нет.
+  test('урезанная локальная база для отладки не считается полной', () async {
+    // Порог отделяет урезанную локальную базу от полной, и обе стороны должны
+    // быть от него далеко: иначе полная база покажется установленной там, где её нет.
     final present = await GeoDatReader.codes(lite);
     expect(present.length, lessThan(GeoAssetIndex.fullGeoipCodeThreshold));
 
@@ -83,14 +96,10 @@ void main() {
     expect(await GeoDatReader.cidrs(lite, 'cn'), isNotEmpty);
   });
 
-  test('дефолтные правила приложения не ссылаются на страны вне базы', () async {
-    // Тот же вопрос с другой стороны: не есть ли код в базе, а что увидит
-    // пользователь сразу после установки. Санитайзер не должен выбросить ничего.
-    final present = await GeoDatReader.codes(lite);
-    final index = GeoAssetIndex(geoipCodes: present, geositeCodes: const {});
+  test('дефолтные правила приложения не ссылаются на страны вне встроенной базы', () {
     for (final code in presetGeoipCodes()) {
       expect(
-        index.geoipCodes.contains(code),
+        GeoAssetIndex.builtin.geoipCodes.contains(code),
         isTrue,
         reason: 'geoip:$code выпадет из маршрутизации на свежей установке',
       );

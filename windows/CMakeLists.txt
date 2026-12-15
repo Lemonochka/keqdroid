@@ -122,14 +122,12 @@ install(DIRECTORY "${PROJECT_BUILD_DIR}/${FLUTTER_ASSET_DIR_NAME}"
 #   xray.exe      - xray core; in TUN mode owns the wintun adapter itself
 #   mihomo.exe    - Clash core; owns its own wintun adapter in TUN mode
 #   wintun.dll    - Windows TUN adapter, loaded at runtime by both cores
-#   *.dat         - geoip/geosite for xray and mihomo geo routing
 install(DIRECTORY "${CMAKE_SOURCE_DIR}/../assets/bin/windows/"
   DESTINATION "${CMAKE_INSTALL_PREFIX}"
   COMPONENT Runtime
   FILES_MATCHING
     PATTERN "*.exe"
-    PATTERN "*.dll"
-    PATTERN "*.dat")
+    PATTERN "*.dll")
 
 # The runner and the plugin DLLs link MSVCP140 and VCRUNTIME140: on a clean
 # Windows without the VC++ redistributable the app did not start at all.
