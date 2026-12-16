@@ -2256,10 +2256,10 @@ index 1bcc333..6d109bb 100644
 +}
 diff --git a/common/geodata/ext_hook_test.go b/common/geodata/ext_hook_test.go
 new file mode 100644
-index 0000000..2bd4f9a
+index 0000000..2709a82
 --- /dev/null
 +++ b/common/geodata/ext_hook_test.go
-@@ -0,0 +1,157 @@
+@@ -0,0 +1,159 @@
 +package geodata_test
 +
 +import (
@@ -2275,12 +2275,14 @@ index 0000000..2bd4f9a
 +)
 +
 +type geoMockProvider struct {
++	lease byte
 +	sites map[string]func(string) bool
 +	ips   map[string]func(netip.Addr) bool
 +}
 +
-+func (m *geoMockProvider) Reset([]byte) {}
-+func (m *geoMockProvider) Ready() bool  { return true }
++func (m *geoMockProvider) GeoLease() *byte { return &m.lease }
++func (m *geoMockProvider) Reset([]byte)    {}
++func (m *geoMockProvider) Ready() bool     { return true }
 +func (m *geoMockProvider) Has(isIP bool, file, code string) bool {
 +	if isIP {
 +		_, ok := m.ips[code]
@@ -2459,10 +2461,10 @@ index 7c41f19..a5f1b9d 100644
  	r, size, err := filesystem.OpenAsset(file)
  	if err != nil {
 diff --git a/common/geodata/ip_matcher.go b/common/geodata/ip_matcher.go
-index 703b649..5349178 100644
+index 703b649..2ed53e5 100644
 --- a/common/geodata/ip_matcher.go
 +++ b/common/geodata/ip_matcher.go
-@@ -11,6 +11,7 @@ import (
+@@ -11,6 +11,7 @@
  
  	"github.com/xtls/xray-core/common/errors"
  	"github.com/xtls/xray-core/common/net"
@@ -2470,7 +2472,7 @@ index 703b649..5349178 100644
  	"github.com/xtls/xray-core/common/utils"
  
  	"go4.org/netipx"
-@@ -975,6 +976,7 @@ func buildOptimizedIPMatcher(f *IPSetFactory, rules []*IPRule) (IPMatcher, error
+@@ -975,6 +976,7 @@
  	}
  
  	subs := make([]*HeuristicIPMatcher, 0, 4)
@@ -2478,17 +2480,28 @@ index 703b649..5349178 100644
  
  	if len(posCustom) > 0 {
  		ipset, err := f.CreateFromCIDRs(posCustom)
-@@ -992,20 +994,86 @@ func buildOptimizedIPMatcher(f *IPSetFactory, rules []*IPRule) (IPMatcher, error
+@@ -992,20 +994,101 @@
  		subs = append(subs, &HeuristicIPMatcher{ipset: ipset, reverse: true})
  	}
  
 +	h := ext.Default
 +	geoActive := h != nil && h.Ready()
++	var lease *byte
++	if geoActive {
++		if lc, ok := h.(interface{ GeoLease() *byte }); ok {
++			lease = lc.GeoLease()
++			if lease == nil {
++				return nil, errors.New("geo provider changed before matcher compilation")
++			}
++		}
++	}
 +
  	if len(posGeoip) > 0 {
 -		ipset, err := f.GetOrCreateFromGeoIPRules(posGeoip)
 -		if err != nil {
 -			return nil, err
+-		}
+-		subs = append(subs, &HeuristicIPMatcher{ipset: ipset, reverse: false})
 +		if geoActive {
 +			var fns []func(netip.Addr) bool
 +			var disk []*GeoIPRule
@@ -2507,7 +2520,7 @@ index 703b649..5349178 100644
 +				subs = append(subs, &HeuristicIPMatcher{ipset: ipset, reverse: false})
 +			}
 +			if len(fns) > 0 {
-+				hookSubs = append(hookSubs, &hookIPMatcher{fns: fns, reverse: false})
++				hookSubs = append(hookSubs, &hookIPMatcher{fns: fns, lease: lease, reverse: false})
 +			}
 +		} else {
 +			ipset, err := f.GetOrCreateFromGeoIPRules(posGeoip)
@@ -2515,14 +2528,15 @@ index 703b649..5349178 100644
 +				return nil, err
 +			}
 +			subs = append(subs, &HeuristicIPMatcher{ipset: ipset, reverse: false})
- 		}
--		subs = append(subs, &HeuristicIPMatcher{ipset: ipset, reverse: false})
++		}
  	}
  
  	if len(negGeoip) > 0 {
 -		ipset, err := f.GetOrCreateFromGeoIPRules(negGeoip)
 -		if err != nil {
 -			return nil, err
+-		}
+-		subs = append(subs, &HeuristicIPMatcher{ipset: ipset, reverse: true})
 +		if geoActive {
 +			var fns []func(netip.Addr) bool
 +			var disk []*GeoIPRule
@@ -2548,7 +2562,10 @@ index 703b649..5349178 100644
 +					hm := &HeuristicIPMatcher{ipset: ipset}
 +					fns = append(fns, hm.matchAddr)
 +				}
-+				hookSubs = append(hookSubs, &hookIPMatcher{fns: fns, reverse: true})
++				if lease == nil {
++					return nil, errors.New("negated geoip requires provider lease support")
++				}
++				hookSubs = append(hookSubs, &hookIPMatcher{fns: fns, lease: lease, reverse: true})
 +			}
 +		} else {
 +			ipset, err := f.GetOrCreateFromGeoIPRules(negGeoip)
@@ -2556,11 +2573,13 @@ index 703b649..5349178 100644
 +				return nil, err
 +			}
 +			subs = append(subs, &HeuristicIPMatcher{ipset: ipset, reverse: true})
- 		}
--		subs = append(subs, &HeuristicIPMatcher{ipset: ipset, reverse: true})
++		}
 +	}
 +
 +	if len(hookSubs) > 0 {
++		if lease != nil && !liveGeoLease(lease) {
++			return nil, errors.New("geo provider changed during matcher compilation")
++		}
 +		all := make([]IPMatcher, 0, len(subs)+len(hookSubs))
 +		for _, s := range subs {
 +			all = append(all, s)
@@ -2573,16 +2592,28 @@ index 703b649..5349178 100644
  	}
  
  	switch len(subs) {
-@@ -1018,6 +1086,83 @@ func buildOptimizedIPMatcher(f *IPSetFactory, rules []*IPRule) (IPMatcher, error
+@@ -1018,6 +1101,96 @@
  	}
  }
  
++func liveGeoLease(expected *byte) bool {
++	lc, ok := ext.Default.(interface{ GeoLease() *byte })
++	return ok && expected != nil && lc.GeoLease() == expected
++}
++
 +type hookIPMatcher struct {
++	lease   *byte
 +	fns     []func(netip.Addr) bool
 +	reverse bool
 +}
 +
 +func (m *hookIPMatcher) matchAddr(addr netip.Addr) bool {
++	if h := ext.Default; h == nil || !h.Ready() {
++		return false
++	}
++	if m.lease == nil && m.reverse || m.lease != nil && !liveGeoLease(m.lease) {
++		return false
++	}
 +	addr = addr.Unmap()
 +	if !addr.IsValid() {
 +		return false
@@ -2594,7 +2625,8 @@ index 703b649..5349178 100644
 +			break
 +		}
 +	}
-+	return inSet != m.reverse
++	// Do not complement the false returned by a closure revoked during evaluation.
++	return (m.lease == nil || liveGeoLease(m.lease)) && inSet != m.reverse
 +}
 +
 +func (m *hookIPMatcher) Match(ip net.IP) bool {
