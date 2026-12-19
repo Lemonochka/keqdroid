@@ -32,8 +32,13 @@
       "settings": {
         "rules": [
           {
+            "action": "return",
+            "qType": "28",
+            "rCode": 0
+          },
+          {
             "action": "hijack",
-            "qType": "1,28"
+            "qType": "1"
           },
           {
             "action": "return",
