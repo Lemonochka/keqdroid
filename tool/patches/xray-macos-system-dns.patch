@@ -18,7 +18,7 @@ physical upstream DNS on port 53 (falling back to 1.1.1.1/8.8.8.8 when empty)
 over sockets bound to the physical interface, and route monitoring survives
 EINTR and ENOBUFS bursts during Wi-Fi switches and sleep/wake cycles.
 diff --git a/features/dns/localdns/client.go b/features/dns/localdns/client.go
-index 4472e65..987db98 100644
+index 4472e65..22ad047 100644
 --- a/features/dns/localdns/client.go
 +++ b/features/dns/localdns/client.go
 @@ -99,7 +99,11 @@ func New() *Client {
@@ -26,19 +26,27 @@ index 4472e65..987db98 100644
  		Dial: func(ctx context.Context, network, address string) (net.Conn, error) {
  			if internet.IsSkippedDNSServer(address) {
 -				return nil, errors.New("skipped DNS server ", address)
-+				redirected, ok := internet.RedirectSkippedDNSServer(address)
-+				if !ok {
-+					return nil, errors.New("skipped DNS server ", address)
++				conn, err := internet.DialSkippedDNSFallback(ctx, network, d.DialContext)
++				if err != nil {
++					return nil, errors.New("skipped DNS server ", address).Base(err)
 +				}
-+				address = redirected
++				return conn, nil
  			}
  			// A socket of the server's IP version only needs that version bound
  			// to the interface, which a dual-stack one would need both of.
 diff --git a/proxy/tun/tun_darwin.go b/proxy/tun/tun_darwin.go
-index a005681..33ccbdd 100644
+index a005681..03dd050 100644
 --- a/proxy/tun/tun_darwin.go
 +++ b/proxy/tun/tun_darwin.go
-@@ -58,6 +58,9 @@ type DarwinTun struct {
+@@ -10,6 +10,7 @@ import (
+ 	"net/netip"
+ 	"os"
+ 	"strconv"
++	"strings"
+ 	"sync"
+ 	"sync/atomic"
+ 	"time"
+@@ -58,6 +59,9 @@ type DarwinTun struct {
  	routeMonitorOnce sync.Once
  	systemRoutes     []netip.Prefix
  	gateway          netip.Prefix
@@ -48,7 +56,7 @@ index a005681..33ccbdd 100644
  }
  
  // waitKqueue owns a kqueue fd used by DarwinTun.Wait() to block on
-@@ -212,9 +215,15 @@ func (t *DarwinTun) Start() error {
+@@ -212,9 +216,15 @@ func (t *DarwinTun) Start() error {
  		return err
  	}
  
@@ -64,7 +72,7 @@ index a005681..33ccbdd 100644
  			_ = t.unsetSystemRoutes()
  			return err
  		}
-@@ -233,6 +242,7 @@ func (t *DarwinTun) Close() error {
+@@ -233,6 +243,7 @@ func (t *DarwinTun) Close() error {
  	if t.waitKq != nil {
  		t.waitKq.close()
  	}
@@ -72,7 +80,7 @@ index a005681..33ccbdd 100644
  	routeErr := t.unsetSystemRoutes()
  	return xerrors.Combine(routeErr, t.tunFile.Close())
  }
-@@ -241,6 +251,16 @@ func (t *DarwinTun) monitorRouteChanges() {
+@@ -241,6 +252,16 @@ func (t *DarwinTun) monitorRouteChanges() {
  	buffer := make([]byte, 64*1024)
  	for {
  		if _, err := t.routeMonitor.Read(buffer); err != nil {
@@ -89,7 +97,7 @@ index a005681..33ccbdd 100644
  			if !errors.Is(err, os.ErrClosed) {
  				xerrors.LogInfoInner(context.Background(), err, "[tun] failed to monitor route changes")
  			}
-@@ -249,6 +269,7 @@ func (t *DarwinTun) monitorRouteChanges() {
+@@ -249,6 +270,7 @@ func (t *DarwinTun) monitorRouteChanges() {
  		if updater != nil {
  			updater.Update()
  		}
@@ -97,12 +105,115 @@ index a005681..33ccbdd 100644
  	}
  }
  
+@@ -591,7 +613,29 @@ func findOutboundInterface(tunIndex int, fixedName string) (*net.Interface, erro
+ 		return nil, err
+ 	}
+ 
+-	var ipv6Index int
++	return selectDarwinOutboundInterface(messages, tunIndex, usableDarwinInterface)
++}
++
++func isIgnoredDarwinOutboundName(name string) bool {
++	return strings.HasPrefix(name, "lo") ||
++		strings.HasPrefix(name, "awdl") ||
++		strings.HasPrefix(name, "llw") ||
++		strings.HasPrefix(name, "anpi")
++}
++
++func selectDarwinOutboundInterface(
++	messages []route.Message,
++	tunIndex int,
++	lookup func(int) (*net.Interface, error),
++) (*net.Interface, error) {
++	var (
++		unscopedPhysV4 *net.Interface
++		unscopedPhysV6 *net.Interface
++		unscopedTunV4  *net.Interface
++		unscopedTunV6  *net.Interface
++		scopedPhysV4   *net.Interface
++		scopedPhysV6   *net.Interface
++	)
+ 	for _, message := range messages {
+ 		routeMessage, ok := message.(*route.RouteMessage)
+ 		if !ok || routeMessage.Index == tunIndex {
+@@ -600,21 +644,65 @@ func findOutboundInterface(tunIndex int, fixedName string) (*net.Interface, erro
+ 		if routeMessage.Flags&unix.RTF_UP == 0 || routeMessage.Flags&unix.RTF_GATEWAY == 0 {
+ 			continue
+ 		}
++		if routeMessage.Flags&(unix.RTF_BLACKHOLE|unix.RTF_REJECT) != 0 {
++			continue
++		}
+ 
+ 		family, ok := defaultRouteFamily(routeMessage)
+ 		if !ok {
+ 			continue
+ 		}
+-		if family == unix.AF_INET {
+-			return usableDarwinInterface(routeMessage.Index)
++		iface, err := lookup(routeMessage.Index)
++		if err != nil || iface == nil || isIgnoredDarwinOutboundName(iface.Name) {
++			continue
+ 		}
+-		if family == unix.AF_INET6 && ipv6Index == 0 {
+-			ipv6Index = routeMessage.Index
++
++		isScoped := routeMessage.Flags&unix.RTF_IFSCOPE != 0
++		isUtun := strings.HasPrefix(iface.Name, "utun")
++		if isScoped && isUtun {
++			// Skip system scoped utun routes (iCloud Private Relay, Continuity, etc.).
++			continue
++		}
++
++		switch {
++		case !isScoped && !isUtun && family == unix.AF_INET:
++			if unscopedPhysV4 == nil {
++				unscopedPhysV4 = iface
++			}
++		case !isScoped && !isUtun && family == unix.AF_INET6:
++			if unscopedPhysV6 == nil {
++				unscopedPhysV6 = iface
++			}
++		case !isScoped && isUtun && family == unix.AF_INET:
++			if unscopedTunV4 == nil {
++				unscopedTunV4 = iface
++			}
++		case !isScoped && isUtun && family == unix.AF_INET6:
++			if unscopedTunV6 == nil {
++				unscopedTunV6 = iface
++			}
++		case isScoped && !isUtun && family == unix.AF_INET:
++			if scopedPhysV4 == nil {
++				scopedPhysV4 = iface
++			}
++		case isScoped && !isUtun && family == unix.AF_INET6:
++			if scopedPhysV6 == nil {
++				scopedPhysV6 = iface
++			}
+ 		}
+ 	}
+ 
+-	if ipv6Index != 0 {
+-		return usableDarwinInterface(ipv6Index)
++	for _, candidate := range []*net.Interface{
++		unscopedPhysV4,
++		unscopedPhysV6,
++		unscopedTunV4,
++		unscopedTunV6,
++		scopedPhysV4,
++		scopedPhysV6,
++	} {
++		if candidate != nil {
++			return candidate, nil
++		}
+ 	}
+ 	return nil, errors.New("default route not found")
+ }
 diff --git a/proxy/tun/tun_darwin_dns.go b/proxy/tun/tun_darwin_dns.go
 new file mode 100644
-index 0000000..88a2f13
+index 0000000..dfaa029
 --- /dev/null
 +++ b/proxy/tun/tun_darwin_dns.go
-@@ -0,0 +1,660 @@
+@@ -0,0 +1,656 @@
 +//go:build darwin && !ios
 +
 +package tun
@@ -231,11 +342,7 @@ index 0000000..88a2f13
 +	}}
 +	net.DefaultResolver.Dial = func(ctx context.Context, network, address string) (net.Conn, error) {
 +		if internet.IsSkippedDNSServer(address) {
-+			if redirected, ok := internet.RedirectSkippedDNSServer(address); ok {
-+				address = redirected
-+			} else {
-+				address = netip.AddrPortFrom(defaultDarwinFallbackDNS[0], 53).String()
-+			}
++			return internet.DialSkippedDNSFallback(ctx, network, dialer.DialContext, defaultDarwinFallbackDNS...)
 +		}
 +		if ap, err := netip.ParseAddrPort(address); err == nil && (network == "udp" || network == "tcp") {
 +			if ap.Addr().Unmap().Is4() {
@@ -784,21 +891,25 @@ index 0000000..37ea080
 +DATA	·libc_dlsym_trampoline_addr(SB)/8, $libc_dlsym_trampoline<>(SB)
 diff --git a/proxy/tun/tun_darwin_dns_test.go b/proxy/tun/tun_darwin_dns_test.go
 new file mode 100644
-index 0000000..4f0bc36
+index 0000000..3868c6b
 --- /dev/null
 +++ b/proxy/tun/tun_darwin_dns_test.go
-@@ -0,0 +1,111 @@
+@@ -0,0 +1,254 @@
 +//go:build darwin && !ios
 +
 +package tun
 +
 +import (
++	"context"
++	"errors"
 +	"net"
 +	"net/netip"
 +	"strings"
 +	"testing"
 +
 +	"github.com/xtls/xray-core/transport/internet"
++	"golang.org/x/net/route"
++	"golang.org/x/sys/unix"
 +)
 +
 +func TestParseDarwinDNSServers(t *testing.T) {
@@ -899,9 +1010,148 @@ index 0000000..4f0bc36
 +		t.Fatalf("unexpected lastError result: %v", err)
 +	}
 +}
++
++func makeDefaultRouteMsg(index int, flags int, ipv6 bool) *route.RouteMessage {
++	addrs := make([]route.Addr, unix.RTAX_NETMASK+1)
++	if ipv6 {
++		addrs[unix.RTAX_DST] = &route.Inet6Addr{}
++		addrs[unix.RTAX_NETMASK] = &route.Inet6Addr{}
++	} else {
++		addrs[unix.RTAX_DST] = &route.Inet4Addr{}
++		addrs[unix.RTAX_NETMASK] = &route.Inet4Addr{}
++	}
++	return &route.RouteMessage{
++		Index: index,
++		Flags: flags,
++		Addrs: addrs,
++	}
++}
++
++func TestSelectDarwinOutboundInterface(t *testing.T) {
++	ifaces := map[int]*net.Interface{
++		5:  {Index: 5, Name: "utun0", Flags: net.FlagUp | net.FlagPointToPoint},
++		8:  {Index: 8, Name: "en5", Flags: net.FlagUp},
++		14: {Index: 14, Name: "en0", Flags: net.FlagUp},
++		19: {Index: 19, Name: "awdl0", Flags: net.FlagUp},
++		99: {Index: 99, Name: "utun99", Flags: net.FlagUp | net.FlagPointToPoint},
++	}
++	lookup := func(idx int) (*net.Interface, error) {
++		if iface, ok := ifaces[idx]; ok {
++			return iface, nil
++		}
++		return nil, errors.New("not usable")
++	}
++
++	// Unscoped physical en0 must win over earlier blackhole, scoped utun0, scoped en5 and down interface.
++	msgs := []route.Message{
++		makeDefaultRouteMsg(99, unix.RTF_UP|unix.RTF_GATEWAY, false),
++		makeDefaultRouteMsg(77, unix.RTF_UP|unix.RTF_GATEWAY, false),
++		makeDefaultRouteMsg(14, unix.RTF_UP|unix.RTF_GATEWAY|unix.RTF_BLACKHOLE, false),
++		makeDefaultRouteMsg(5, unix.RTF_UP|unix.RTF_GATEWAY|unix.RTF_IFSCOPE, false),
++		makeDefaultRouteMsg(8, unix.RTF_UP|unix.RTF_GATEWAY|unix.RTF_IFSCOPE, false),
++		makeDefaultRouteMsg(19, unix.RTF_UP|unix.RTF_GATEWAY, false),
++		makeDefaultRouteMsg(14, unix.RTF_UP|unix.RTF_GATEWAY, false),
++	}
++	got, err := selectDarwinOutboundInterface(msgs, 99, lookup)
++	if err != nil || got.Name != "en0" {
++		t.Fatalf("got %v, err=%v; want en0", got, err)
++	}
++
++	// Scoped utun0 must never be picked even when no other route exists.
++	onlyScopedUtun := []route.Message{
++		makeDefaultRouteMsg(5, unix.RTF_UP|unix.RTF_GATEWAY|unix.RTF_IFSCOPE, false),
++		makeDefaultRouteMsg(5, unix.RTF_UP|unix.RTF_GATEWAY|unix.RTF_IFSCOPE, true),
++	}
++	if got, err := selectDarwinOutboundInterface(onlyScopedUtun, 99, lookup); err == nil {
++		t.Fatalf("expected error for scoped utun only, got %v", got)
++	}
++
++	// Scoped physical en5 works as fallback when unscoped default is temporarily absent.
++	scopedFallback := []route.Message{
++		makeDefaultRouteMsg(5, unix.RTF_UP|unix.RTF_GATEWAY|unix.RTF_IFSCOPE, false),
++		makeDefaultRouteMsg(8, unix.RTF_UP|unix.RTF_GATEWAY|unix.RTF_IFSCOPE, false),
++	}
++	got, err = selectDarwinOutboundInterface(scopedFallback, 99, lookup)
++	if err != nil || got.Name != "en5" {
++		t.Fatalf("got %v, err=%v; want en5 fallback", got, err)
++	}
++}
++
++type failingReadConn struct {
++	net.Conn
++}
++
++func (c *failingReadConn) Read(_ []byte) (int, error) {
++	return 0, errors.New("i/o timeout")
++}
++
++func (c *failingReadConn) Close() error { return nil }
++
++func TestSkippedDNSFallbackFailover(t *testing.T) {
++	tunServers := []netip.Addr{netip.MustParseAddr("172.19.0.1")}
++	upstreams := []netip.Addr{
++		netip.MustParseAddr("192.168.1.1"),
++		netip.MustParseAddr("77.88.8.8"),
++	}
++	internet.SkipDNSServers(tunServers)
++	internet.SetSkippedDNSFallbacks(upstreams)
++	t.Cleanup(func() {
++		internet.SetSkippedDNSFallbacks(nil)
++		internet.SkipDNSServers(nil)
++	})
++
++	// 1. Dial error on first fallback must immediately try the second fallback.
++	var dialed []string
++	conn, err := internet.DialSkippedDNSFallback(
++		context.Background(),
++		"tcp",
++		func(_ context.Context, network, address string) (net.Conn, error) {
++			dialed = append(dialed, network+":"+address)
++			if address == "192.168.1.1:53" {
++				return nil, errors.New("network unreachable")
++			}
++			c1, c2 := net.Pipe()
++			t.Cleanup(func() {
++				_ = c1.Close()
++				_ = c2.Close()
++			})
++			return c1, nil
++		},
++	)
++	if err != nil {
++		t.Fatalf("expected second fallback to succeed, got %v", err)
++	}
++	_ = conn.Close()
++	if len(dialed) != 2 || dialed[0] != "tcp4:192.168.1.1:53" || dialed[1] != "tcp4:77.88.8.8:53" {
++		t.Fatalf("unexpected dial sequence: %v", dialed)
++	}
++	if redirected, ok := internet.RedirectSkippedDNSServer("172.19.0.1:53"); !ok || redirected != "77.88.8.8:53" {
++		t.Fatalf("active fallback did not advance to 77.88.8.8:53, got %q (%v)", redirected, ok)
++	}
++
++	// 2. UDP read timeout on the first fallback advances active server for retry.
++	internet.SetSkippedDNSFallbacks(upstreams)
++	c, err := internet.DialSkippedDNSFallback(
++		context.Background(),
++		"udp",
++		func(_ context.Context, _ string, _ string) (net.Conn, error) {
++			return &failingReadConn{}, nil
++		},
++	)
++	if err != nil {
++		t.Fatalf("unexpected dial error: %v", err)
++	}
++	var buf [8]byte
++	if _, readErr := c.Read(buf[:]); readErr == nil {
++		t.Fatal("expected simulated read timeout")
++	}
++	if redirected, ok := internet.RedirectSkippedDNSServer("172.19.0.1:53"); !ok || redirected != "77.88.8.8:53" {
++		t.Fatalf("read failure did not advance active fallback to 77.88.8.8:53, got %q (%v)", redirected, ok)
++	}
++}
 diff --git a/proxy/tun/tun_ios_dns.go b/proxy/tun/tun_ios_dns.go
 new file mode 100644
-index 0000000..7db91c6
+index 0000000..dd29737
 --- /dev/null
 +++ b/proxy/tun/tun_ios_dns.go
 @@ -0,0 +1,13 @@
@@ -919,22 +1169,32 @@ index 0000000..7db91c6
 +
 +func (t *DarwinTun) unsetSystemDNS() {}
 diff --git a/transport/internet/dns_skip.go b/transport/internet/dns_skip.go
-index f7be474..8efcdc4 100644
+index f7be474..7c63188 100644
 --- a/transport/internet/dns_skip.go
 +++ b/transport/internet/dns_skip.go
-@@ -6,7 +6,10 @@ import (
+@@ -1,12 +1,20 @@
+ package internet
+ 
+ import (
++	"context"
++	"errors"
++	"io"
++	"net"
+ 	"net/netip"
+ 	"slices"
  	"sync/atomic"
  )
  
 -var skippedDNSServers atomic.Pointer[[]netip.Addr]
 +var (
-+	skippedDNSServers   atomic.Pointer[[]netip.Addr]
-+	skippedDNSFallbacks atomic.Pointer[[]netip.Addr]
++	skippedDNSServers     atomic.Pointer[[]netip.Addr]
++	skippedDNSFallbacks   atomic.Pointer[[]netip.Addr]
++	skippedDNSFallbackIdx atomic.Uint64
 +)
  
  // SkipDNSServers has the queries Xray sends to the system's DNS servers on its
  // own, like those of localdns, skip servers until it is called again. The DNS
-@@ -30,3 +33,30 @@ func IsSkippedDNSServer(address string) bool {
+@@ -30,3 +38,108 @@ func IsSkippedDNSServer(address string) bool {
  	server, err := netip.ParseAddrPort(address)
  	return err == nil && slices.Contains(*skipped, server.Addr().Unmap())
  }
@@ -944,6 +1204,7 @@ index f7be474..8efcdc4 100644
 +func SetSkippedDNSFallbacks(servers []netip.Addr) {
 +	if len(servers) == 0 {
 +		skippedDNSFallbacks.Store(nil)
++		skippedDNSFallbackIdx.Store(0)
 +		return
 +	}
 +	copied := make([]netip.Addr, len(servers))
@@ -951,9 +1212,10 @@ index f7be474..8efcdc4 100644
 +		copied[i] = server.Unmap()
 +	}
 +	skippedDNSFallbacks.Store(&copied)
++	skippedDNSFallbackIdx.Store(0)
 +}
 +
-+// RedirectSkippedDNSServer replaces a skipped TUN DNS host:port with the first
++// RedirectSkippedDNSServer replaces a skipped TUN DNS host:port with the active
 +// physical upstream DNS server on port 53 when fallbacks were registered.
 +func RedirectSkippedDNSServer(address string) (string, bool) {
 +	if !IsSkippedDNSServer(address) {
@@ -963,5 +1225,81 @@ index f7be474..8efcdc4 100644
 +	if fallbacks == nil || len(*fallbacks) == 0 {
 +		return "", false
 +	}
-+	return netip.AddrPortFrom((*fallbacks)[0], 53).String(), true
++	list := *fallbacks
++	idx := skippedDNSFallbackIdx.Load() % uint64(len(list))
++	return netip.AddrPortFrom(list[idx], 53).String(), true
++}
++
++// ReportSkippedDNSFailure advances the active fallback index when the currently
++// selected physical DNS server fails (dial error, ICMP unreachable, or read timeout).
++func ReportSkippedDNSFailure(failed netip.Addr) {
++	fallbacks := skippedDNSFallbacks.Load()
++	if fallbacks == nil || len(*fallbacks) <= 1 {
++		return
++	}
++	list := *fallbacks
++	failed = failed.Unmap()
++	cur := skippedDNSFallbackIdx.Load()
++	if list[cur%uint64(len(list))] == failed {
++		skippedDNSFallbackIdx.CompareAndSwap(cur, cur+1)
++	}
++}
++
++type skippedDNSFallbackConn struct {
++	net.Conn
++	addr     netip.Addr
++	reported atomic.Bool
++}
++
++func (c *skippedDNSFallbackConn) Read(b []byte) (int, error) {
++	n, err := c.Conn.Read(b)
++	if err != nil && !errors.Is(err, io.EOF) && c.reported.CompareAndSwap(false, true) {
++		ReportSkippedDNSFailure(c.addr)
++	}
++	return n, err
++}
++
++// DialSkippedDNSFallback dials the registered physical upstream DNS servers in
++// order starting from the currently active server, falling through to the next
++// candidate on dial errors and advancing on subsequent UDP/TCP read failures.
++func DialSkippedDNSFallback(
++	ctx context.Context,
++	network string,
++	dial func(ctx context.Context, network, address string) (net.Conn, error),
++	extraFallbacks ...netip.Addr,
++) (net.Conn, error) {
++	var list []netip.Addr
++	if fallbacks := skippedDNSFallbacks.Load(); fallbacks != nil && len(*fallbacks) > 0 {
++		list = *fallbacks
++	} else if len(extraFallbacks) > 0 {
++		list = extraFallbacks
++	} else {
++		return nil, errors.New("no physical DNS fallback servers registered")
++	}
++
++	start := skippedDNSFallbackIdx.Load() % uint64(len(list))
++	var lastErr error
++	for step := 0; step < len(list); step++ {
++		addr := list[(start+uint64(step))%uint64(len(list))].Unmap()
++		dialNet := network
++		if dialNet == "udp" || dialNet == "tcp" {
++			if addr.Is4() {
++				dialNet += "4"
++			} else {
++				dialNet += "6"
++			}
++		}
++		target := netip.AddrPortFrom(addr, 53).String()
++		conn, err := dial(ctx, dialNet, target)
++		if err != nil {
++			lastErr = err
++			ReportSkippedDNSFailure(addr)
++			continue
++		}
++		if len(list) > 1 {
++			return &skippedDNSFallbackConn{Conn: conn, addr: addr}, nil
++		}
++		return conn, nil
++	}
++	return nil, lastErr
 +}
