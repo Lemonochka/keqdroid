@@ -104,7 +104,7 @@ Hazır bir yapılandırma kendi yönlendirme, DNS ve giden (outbound) ayarların
 
 **Windows.** Kurulum programı uygulamayı Program Files içine yerleştirir ve verileriyle birlikte kaldırabilir; taşınabilir sürüm herhangi bir klasörden çalışır. Uygulama sistemle birlikte başlayabilir, otomatik bağlanabilir ve sistem tepsisinde kalabilir. Ayarlar `%APPDATA%\com.keqdroid\keqdroid\` konumunda saklanır ve her iki sürüm tarafından paylaşılır.
 
-**Linux.** Uygulama oturum açılışında başlayabilir ve otomatik bağlanabilir. Arch Linux'ta sürümdeki `PKGBUILD` dosyasını kullanarak `makepkg -si` ile kurun. NixOS'ta flake girdilerine `github:Lemonochka/keqdroid/nix` ekleyin, `inputs.keqdroid.nixosModules.default` modülünü içe aktarın ve `programs.keqdroid.enable = true` ayarını yapın (Hyprland veya Sway gibi bağımsız Wayland bileştiricilerinde TUN modu için bir polkit kimlik doğrulama aracısını da çalışır durumda tutun).
+**Linux.** Uygulama oturum açılışında başlayabilir ve otomatik bağlanabilir. Arch Linux'ta sürümdeki `PKGBUILD` dosyasını kullanarak `makepkg -si` ile kurun. Gentoo'da `net-vpn/keqdroid-bin` paketini [Portage deposundan](tool/gentoo/README.md) kurun. NixOS'ta flake girdilerine `github:Lemonochka/keqdroid/nix` ekleyin, `inputs.keqdroid.nixosModules.default` modülünü içe aktarın ve `programs.keqdroid.enable = true` ayarını yapın (Hyprland veya Sway gibi bağımsız Wayland bileştiricilerinde TUN modu için bir polkit kimlik doğrulama aracısını da çalışır durumda tutun).
 
 **macOS.** Apple Silicon ve Intel için ayrı derlemeler sağlanır. Uygulama oturum açılışında başlayabilir, otomatik bağlanabilir ve menü çubuğunda kalabilir.
 
