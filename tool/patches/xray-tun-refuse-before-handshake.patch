@@ -16,7 +16,8 @@ reset, as a port nobody listens on would. The rule matches the address and
 inbound tag only, so the check stays in the loop that reads the tun. No
 tun-ipv6 rule in the config (Android, or IPv6 not taken into the TUN) means no
 match and no change. UDP has no handshake and keeps being dropped by the rule
-itself.
+itself. ICMPv6 packets matching tun-ipv6 are dropped before icmpDirect.forward
+so echo requests cannot leave via a raw ip6:ipv6-icmp socket when IPv6 is closed.
 
 Applies after xray-owner-guard.patch (file names sort that way).
 
@@ -136,7 +137,7 @@ new file mode 100644
 index 0000000..1169ec2
 --- /dev/null
 +++ b/proxy/tun/refuse_rule_test.go
-@@ -0,0 +1,46 @@
+@@ -0,0 +1,69 @@
 +package tun
 +
 +import (
@@ -181,6 +182,29 @@ index 0000000..1169ec2
 +	p.connect(nil)
 +	if a := take(t, conns); a.conn.RemoteAddr().String() != "172.19.0.1:50001" {
 +		t.Fatal("connection from ", a.conn.RemoteAddr())
++	}
++}
++
++// keqdroid, xray-tun-refuse-before-handshake.patch: ICMPv6 refused by tun-ipv6
++// returns before icmpDirect.forward and never touches s.tun to emit a local reply.
++func TestRefusedICMPv6BeforeForward(t *testing.T) {
++	called := false
++	s := &stack{
++		ctx:    context.Background(),
++		handle: func(net.Conn, net.Destination) {},
++		refuser: testRefuser(func(_, dst net.Destination) bool {
++			called = true
++			return dst.Address.Family().IsIPv6()
++		}),
++	}
++	s.handleICMP(packet{
++		proto:   protoICMPv6,
++		src:     netip.MustParseAddr("fdfe:dcba:9876::1"),
++		dst:     netip.MustParseAddr("2001:db8::1"),
++		payload: []byte{128, 0, 0, 0, 0, 1, 0, 1},
++	})
++	if !called {
++		t.Fatal("refuser was not consulted for ICMPv6")
 +	}
 +}
 diff --git a/proxy/tun/stack.go b/proxy/tun/stack.go
@@ -228,3 +252,19 @@ index 3291516..01ac8f8 100644
  	if s.opening.Load() >= tcpOpening {
  		return
  	}
+@@ -633,6 +653,15 @@ func (s *stack) handleICMP(p packet) {
+ 		// a stack that takes no connections is one host, not all of them
+ 		return
+ 	}
++	// keqdroid patch, see tool/patches/xray-tun-refuse-before-handshake.patch:
++	// drop ICMPv6 matching tun-ipv6 before raw forwarding leaks echo requests directly
++	if p.proto == protoICMPv6 && s.refuser != nil {
++		src := net.UDPDestination(net.IPAddress(p.src.AsSlice()), 0)
++		dst := net.UDPDestination(net.IPAddress(p.dst.AsSlice()), 0)
++		if s.refuser.refusedBeforeHandshake(src, dst) {
++			return
++		}
++	}
+ 	// keqdroid patch, see tool/patches/xray-desktop-icmp-direct.patch
+ 	if s.icmp.forward(p) {
+ 		return
