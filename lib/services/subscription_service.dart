@@ -2294,8 +2294,9 @@ class SubscriptionService {
         if (live.autoSkip != base.autoSkip) {
           item = item.copyWith(autoSkip: live.autoSkip);
         }
-        if (live.ipv6CheckedAt != base.ipv6CheckedAt ||
-            live.ipv6Exit != base.ipv6Exit) {
+        if ((live.ipv6CheckedAt != base.ipv6CheckedAt ||
+                live.ipv6Exit != base.ipv6Exit) &&
+            item.config == live.config) {
           item = item.copyWith(
             ipv6Exit: live.ipv6Exit,
             ipv6CheckedAt: live.ipv6CheckedAt,
@@ -2520,7 +2521,13 @@ class SubscriptionService {
           if (usedOldIds.add(candidate.id)) {
             matched[i] = candidate.configOverridden
                 ? candidate
-                : candidate.copyWith(config: config);
+                : (config == candidate.config
+                      ? candidate
+                      : candidate.copyWith(
+                          config: config,
+                          ipv6Exit: null,
+                          ipv6CheckedAt: null,
+                        ));
             break;
           }
         }
@@ -2606,7 +2613,13 @@ class SubscriptionService {
       usedOldIds.add(chosen.id);
       matched[i] = chosen.configOverridden
           ? chosen
-          : chosen.copyWith(config: config, namesFallbackAt: null);
+          : chosen.copyWith(
+              config: config,
+              namesFallbackAt: null,
+              ipv6Exit: config == chosen.config ? chosen.ipv6Exit : null,
+              ipv6CheckedAt:
+                  config == chosen.config ? chosen.ipv6CheckedAt : null,
+            );
     }
 
     // провайдер сменил адрес, uuid или первый выход json-сервера: узнаём по имени и протоколу,
@@ -2636,7 +2649,13 @@ class SubscriptionService {
           same.length == 1 &&
           unmatchedNew[key] == 1 &&
           usedOldIds.add(same.single.id)) {
-        return same.single.copyWith(config: config, namesFallbackAt: null);
+        final sameConfig = config == same.single.config;
+        return same.single.copyWith(
+          config: config,
+          namesFallbackAt: null,
+          ipv6Exit: sameConfig ? same.single.ipv6Exit : null,
+          ipv6CheckedAt: sameConfig ? same.single.ipv6CheckedAt : null,
+        );
       }
       return ServerItem.fromRaw(config, subscriptionId: input.subscriptionId);
     }
