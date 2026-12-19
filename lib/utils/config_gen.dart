@@ -48,6 +48,12 @@ class ConfigGeneratorV2 {
     final tunPassesIpv6 =
         (nativeTunInbound && desktopTun == null && nativeTunIpv6) ||
         (desktopTun != null && desktopTun.captureIpv6 && desktopTun.passIpv6);
+    final tunClosesIpv6 =
+        (nativeTunInbound && desktopTun == null && !nativeTunIpv6) ||
+        (desktopTun != null &&
+            !tunPassesIpv6 &&
+            (desktopTun.captureIpv6 ||
+                settings.tun.ipv6 == TunSettings.ipv6Close));
     final config = _buildXrayConfig(
       input,
       settings,
@@ -69,6 +75,7 @@ class ConfigGeneratorV2 {
       _resolveTargetsAtExits(
         config,
         ipv6: desktopTun?.passIpv6 == true || nativeTunIpv6,
+        strictIpv4: tunClosesIpv6,
       );
     }
     CoreGeodataToken.attachToXrayConfig(
@@ -143,6 +150,7 @@ class ConfigGeneratorV2 {
   static void _resolveTargetsAtExits(
     Map<String, dynamic> config, {
     required bool ipv6,
+    bool strictIpv4 = false,
   }) {
     final outbounds = config['outbounds'];
     if (outbounds is! List) return;
@@ -165,7 +173,9 @@ class ConfigGeneratorV2 {
       }
       final own = o['targetStrategy'];
       if (own is String && own.isNotEmpty) continue;
-      o['targetStrategy'] = ipv6 ? 'UseIP' : 'UseIPv4';
+      o['targetStrategy'] = ipv6
+          ? 'UseIP'
+          : (strictIpv4 ? 'ForceIPv4' : 'UseIPv4');
     }
   }
 
@@ -1940,7 +1950,14 @@ class ConfigGeneratorV2 {
       if (usedTags.contains(_customBlockTag))
         {'protocol': 'blackhole', 'tag': _customBlockTag},
       if (usedTags.contains(_customDirectTag))
-        {'protocol': 'freedom', 'tag': _customDirectTag},
+        {
+          'protocol': 'freedom',
+          'tag': _customDirectTag,
+          if (tunClosesIpv6)
+            'streamSettings': {
+              'sockopt': {'domainStrategy': 'ForceIPv4'},
+            },
+        },
       if (usedTags.contains(_customDnsTag))
         {
           'protocol': 'dns',
@@ -1954,6 +1971,59 @@ class ConfigGeneratorV2 {
         ...(config['outbounds'] as List),
         ...extraOutbounds,
       ];
+    }
+    if (tunClosesIpv6 &&
+        directTag != _customDirectTag &&
+        directTag != custom.primaryOutboundTag) {
+      final outbounds = config['outbounds'] as List;
+      for (var i = 0; i < outbounds.length; i++) {
+        final o = outbounds[i];
+        if (o is Map &&
+            o['tag'] == directTag &&
+            o['protocol']?.toString().toLowerCase() == 'freedom') {
+          final outbound = <String, dynamic>{...o.cast<String, dynamic>()};
+          String? streamKey;
+          for (final k in outbound.keys) {
+            if (CoreConfigGuard.foldGoAsciiKey(k) == 'streamsettings') {
+              streamKey = k;
+              break;
+            }
+          }
+          final targetStreamKey = streamKey ?? 'streamSettings';
+          final rawStream = streamKey == null ? null : outbound[streamKey];
+          final stream = rawStream is Map
+              ? <String, dynamic>{
+                  for (final kv in rawStream.entries)
+                    kv.key.toString(): kv.value,
+                }
+              : <String, dynamic>{};
+          String? sockoptKey;
+          for (final k in stream.keys) {
+            if (CoreConfigGuard.foldGoAsciiKey(k) == 'sockopt') {
+              sockoptKey = k;
+              break;
+            }
+          }
+          final targetSockoptKey = sockoptKey ?? 'sockopt';
+          final rawSockopt = sockoptKey == null ? null : stream[sockoptKey];
+          final sockopt = rawSockopt is Map
+              ? <String, dynamic>{
+                  for (final kv in rawSockopt.entries)
+                    kv.key.toString(): kv.value,
+                }
+              : <String, dynamic>{};
+          final strategyKey = _findFoldedKey(sockopt, 'domainstrategy');
+          final existingStrategy = strategyKey == null
+              ? ''
+              : (sockopt[strategyKey]?.toString().trim() ?? '');
+          if (existingStrategy.isEmpty) {
+            sockopt[strategyKey ?? 'domainStrategy'] = 'ForceIPv4';
+            stream[targetSockoptKey] = sockopt;
+            outbound[targetStreamKey] = stream;
+            outbounds[i] = outbound;
+          }
+        }
+      }
     }
     if (tunClosesIpv6 && interceptDns) {
       final outbounds = config['outbounds'] as List;
@@ -3424,9 +3494,12 @@ class ConfigGeneratorV2 {
       {
         'protocol': 'freedom',
         'tag': 'direct',
-        if (core.concurrentDial)
+        if (core.concurrentDial || (tunClosesIpv6 && !isPingMode))
           'streamSettings': {
-            'sockopt': {'happyEyeballs': _happyEyeballs(core)},
+            'sockopt': {
+              if (tunClosesIpv6 && !isPingMode) 'domainStrategy': 'ForceIPv4',
+              if (core.concurrentDial) 'happyEyeballs': _happyEyeballs(core),
+            },
           },
       },
       {'protocol': 'blackhole', 'tag': 'block'},

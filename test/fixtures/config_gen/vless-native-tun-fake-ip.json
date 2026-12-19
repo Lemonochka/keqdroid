@@ -210,7 +210,12 @@
     },
     {
       "protocol": "freedom",
-      "tag": "direct"
+      "tag": "direct",
+      "streamSettings": {
+        "sockopt": {
+          "domainStrategy": "ForceIPv4"
+        }
+      }
     },
     {
       "protocol": "blackhole",
