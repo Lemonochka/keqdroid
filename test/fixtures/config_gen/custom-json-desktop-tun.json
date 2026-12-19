@@ -157,12 +157,19 @@
     "queryStrategy": "UseIPv4"
   },
   "routing": {
+    "domainStrategy": "IPIfNonMatch",
     "rules": [
       {
         "type": "field",
         "ruleTag": "tun-dns",
         "inboundTag": [
           "tun-in"
+        ],
+        "ip": [
+          "172.19.0.1/32",
+          "172.19.0.2/32",
+          "fdfe:dcba:9876::1/128",
+          "fdfe:dcba:9876::2/128"
         ],
         "port": "53",
         "network": "tcp,udp",
@@ -191,6 +198,16 @@
           "steam.exe"
         ],
         "outboundTag": "keq-direct"
+      },
+      {
+        "type": "field",
+        "ruleTag": "tun-dns-any",
+        "inboundTag": [
+          "tun-in"
+        ],
+        "port": "53",
+        "network": "tcp,udp",
+        "outboundTag": "keq-dns-out"
       },
       {
         "type": "field",
@@ -285,7 +302,10 @@
       {
         "type": "field",
         "ruleTag": "final",
-        "network": "tcp,udp",
+        "ip": [
+          "0.0.0.0/0",
+          "::/0"
+        ],
         "outboundTag": "proxy"
       }
     ]

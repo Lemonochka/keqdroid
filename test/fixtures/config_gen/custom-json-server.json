@@ -116,6 +116,7 @@
     "queryStrategy": "UseIPv4"
   },
   "routing": {
+    "domainStrategy": "IPIfNonMatch",
     "rules": [
       {
         "type": "field",
@@ -208,7 +209,10 @@
       {
         "type": "field",
         "ruleTag": "final",
-        "network": "tcp,udp",
+        "ip": [
+          "0.0.0.0/0",
+          "::/0"
+        ],
         "outboundTag": "proxy"
       }
     ]

@@ -16,6 +16,7 @@ import 'exit_ip_probe.dart';
 import 'fake_ip.dart';
 import 'geo_asset_index.dart';
 import 'hysteria_uri.dart';
+import 'idn_punycode.dart';
 import 'mieru_uri.dart';
 import 'mihomo_dns_policy.dart';
 import 'owner_guard.dart';
@@ -179,8 +180,15 @@ class MihomoConfigGen {
         ? routingMode
         : AppRoutingMode.allProxy;
 
-    // fake-ip держится на перехвате DNS из tun-блока, без своего туннеля подменный адрес некому вернуть
-    final fakeIp = settings.fakeIp && tun != null;
+    final splitDesktopTun =
+        processRules &&
+        effectiveRoutingMode != AppRoutingMode.allProxy &&
+        managedProcessNames.any((n) => n.trim().isNotEmpty);
+
+    // fake-ip держится на перехвате DNS из tun-блока, без своего туннеля подменный адрес некому вернуть;
+    // при desktop split tunneling отключаем fake-ip, иначе исключённые приложения получают 198.18.x.x
+    // через системный DNS, что ломает прямой выход для неснифаемых протоколов и кэширующих IP программ
+    final fakeIp = settings.fakeIp && tun != null && !splitDesktopTun;
 
     final authored = CustomClashConfig.tryParse(input);
     final parsedClash = geoIndex == null
@@ -205,6 +213,7 @@ class MihomoConfigGen {
         appProcessName: appProcessName,
         processRules: processRules,
         fakeIp: fakeIp,
+        hijackAnyDns: !splitDesktopTun,
         windows: windows,
         macos: isMacos,
         ruleLists: ruleLists,
@@ -275,7 +284,7 @@ class MihomoConfigGen {
         ruleLists: ruleLists,
         appRoutes: appRules,
       ),
-      if (tun != null) 'tun': buildTun(tun),
+      if (tun != null) 'tun': buildTun(tun, hijackAnyDns: !splitDesktopTun),
       if (settings.lanSharing) 'listeners': buildLanListeners(settings),
       if (settings.lanSharing || appRules.isNotEmpty)
         'sub-rules': {
@@ -330,8 +339,9 @@ class MihomoConfigGen {
   // поэтому готовность туннеля проверяем по имени, а не по адресу
 
   static Map<String, dynamic> buildTun(
-    MihomoTunOptions tun,
-  ) => <String, dynamic>{
+    MihomoTunOptions tun, {
+    bool hijackAnyDns = true,
+  }) => <String, dynamic>{
     'enable': true,
     if (tun.device != null && tun.device!.isNotEmpty) 'device': tun.device,
     'stack': tun.stack,
@@ -345,7 +355,10 @@ class MihomoConfigGen {
     if (tun.ipv6 == TunSettings.ipv6Bypass) 'inet6-address': const <String>[],
     if (tun.ipv6 == TunSettings.ipv6Vpn)
       'inet6-address': const [kTunInterfaceIpv6Prefix],
-    'dns-hijack': const ['any:53'],
+    // mihomo/listener/sing_tun/server.go always hijacks the virtual TUN DNS
+    // IP (e.g. 198.18.0.2:53); omitting any:53 during desktop split tunneling
+    // lets excluded apps reach custom/corporate DNS directly via process rules.
+    'dns-hijack': hijackAnyDns ? const ['any:53'] : const <String>[],
   };
 
   static Map<String, dynamic> _buildCustom(
@@ -363,6 +376,7 @@ class MihomoConfigGen {
     String appProcessName = '',
     bool processRules = false,
     bool fakeIp = false,
+    bool hijackAnyDns = true,
     bool? windows,
     bool macos = false,
     RuleListDomains ruleLists = RuleListDomains.none,
@@ -471,7 +485,7 @@ class MihomoConfigGen {
         if (settings.xrayCore.udpPerAddress) udpPerExitKey: true,
         if (ownerGuard != OwnerGuard.off) ownerGuardKey: ownerGuard.name,
         if (tun?.closesIpv6 ?? false) closeTunIpv6Key: true,
-        if (tun != null) 'tun': buildTun(tun),
+        if (tun != null) 'tun': buildTun(tun, hijackAnyDns: hijackAnyDns),
         if (settings.lanSharing) 'listeners': buildLanListeners(settings),
         // наборы автора остаются: его правила на них ссылаются
         if (settings.lanSharing || appRoutes.isNotEmpty)
@@ -2488,6 +2502,8 @@ class MihomoConfigGen {
     '203.0.113.0/24',
   ];
 
+  static const _privateRangesV6 = ['::1/128', 'fc00::/7', 'fe80::/10'];
+
   // порядок как в xray-генераторе: блок, сам сервер, обход, приватные сети, прокси, финал
   static List<String> buildRules(
     AppSettings settings, {
@@ -2904,12 +2920,13 @@ class MihomoConfigGen {
       final target = _appRouteTarget(route, proxyTarget);
       final body = _appRouteBody(route, target, suffix);
       if (body.isNotEmpty) {
-        sets[route.tag] =
+        final needBodyQuic =
             quicBlocked &&
-                route.forAllApps &&
-                route.ownOrder &&
-                target == proxyTarget &&
-                _routeCatchesUdp443(route)
+            route.forAllApps &&
+            (route.ownOrder || strategy == 'IPIfNonMatch') &&
+            target == proxyTarget &&
+            _routeCatchesUdp443(route);
+        sets[route.tag] = needBodyQuic
             ? [
                 for (final r in body) ...[_quicRejectRule(r, target), r],
               ]
@@ -2917,7 +2934,17 @@ class MihomoConfigGen {
       }
       final tail = _ipRules(route.entries, target, '');
       if (strategy == 'IPIfNonMatch' && tail.isNotEmpty) {
-        sets[_appRouteIpSet(route)] = tail;
+        final needTailQuic =
+            quicBlocked &&
+            route.forAllApps &&
+            route.ownOrder &&
+            target == proxyTarget &&
+            _routeCatchesUdp443(route);
+        sets[_appRouteIpSet(route)] = needTailQuic
+            ? [
+                for (final r in tail) ...[_quicRejectRule(r, target), r],
+              ]
+            : tail;
       }
     }
     return sets;
@@ -3046,21 +3073,49 @@ class MihomoConfigGen {
     }
     if (blockedOnly) return rules;
 
+    bool entriesHavePrivateIp(String raw) => splitGeoipTokens(
+      splitDomainsAndIps(_parseRuleList(raw)).ips,
+    ).plainIps.any(ipOverlapsPrivateRanges);
+
+    bool routeHasPrivateIp(RouteAppRules r) =>
+        !r.allTraffic && entriesHavePrivateIp(r.entries);
+
     // приватные сети резолва не получают; при маршрутах приложений они стоят раньше них, потому что весь трафик
-    // на сервер не должен увозить роутер с принтером
+    // на сервер не должен увозить роутер с принтером, но явные приватные IP маршрута приложения приоритетнее
     final privateRanges = [
       for (final range in _privateRanges) 'IP-CIDR,$range,DIRECT,no-resolve',
+      for (final range in _privateRangesV6) 'IP-CIDR6,$range,DIRECT,no-resolve',
     ];
+    final deferPrivateRanges =
+        entriesHavePrivateIp(settings.proxyRules) ||
+        routeServers.any((s) => entriesHavePrivateIp(s.entries)) ||
+        placed.any(
+          (r) => r.target != RouteTarget.direct && routeHasPrivateIp(r),
+        );
     if (appOther.isNotEmpty) {
-      rules
-        ..addAll(privateRanges)
-        ..addAll(appRules(appOther));
+      final appOtherPrivate = [
+        for (final r in appOther)
+          if (r.target != RouteTarget.direct && routeHasPrivateIp(r)) r,
+      ];
+      final appOtherRest = [
+        for (final r in appOther)
+          if (!appOtherPrivate.contains(r)) r,
+      ];
+      if (appOtherPrivate.isNotEmpty) {
+        rules.addAll(appRules(appOtherPrivate));
+      }
+      if (appOtherRest.isNotEmpty) {
+        if (!deferPrivateRanges) rules.addAll(privateRanges);
+        rules.addAll(appRules(appOtherRest));
+      }
     }
     rules.addAll(appRules(protoDirect));
     addGroup(settings.directRules, 'DIRECT', directListSet, ruleLists.direct);
-    if (appOther.isEmpty) rules.addAll(privateRanges);
+    if (appOther.isEmpty && !deferPrivateRanges) rules.addAll(privateRanges);
     final quicBlocked =
         blockQuic && settings.finalOutbound == AppSettings.finalOutboundProxy;
+    final deferQuicBlock =
+        quicBlocked && (strategy == 'IPIfNonMatch' || deferPrivateRanges);
     for (final route in placed) {
       final target = _appRouteTarget(route, proxyTarget);
       if (_inline(route)) {
@@ -3097,11 +3152,40 @@ class MihomoConfigGen {
         server.listDomains,
       );
     }
-    if (quicBlocked) {
+    if (quicBlocked && !deferQuicBlock) {
       rules.add(visionQuicRejectRule);
     }
-    rules.addAll(appRules(protoVpn));
-    addGroup(settings.proxyRules, proxyTarget, proxyListSet, ruleLists.proxy);
+    if (deferQuicBlock) {
+      for (final route in protoVpn) {
+        final own = appRules([route]);
+        if (route.allTraffic && _routeCatchesUdp443(route)) {
+          for (final r in own) {
+            rules.add(_quicRejectRule(r, proxyTarget));
+          }
+        }
+        rules.addAll(own);
+      }
+      final beforeProxyLen = rules.length;
+      addGroup(settings.proxyRules, proxyTarget, proxyListSet, ruleLists.proxy);
+      if (rules.length > beforeProxyLen) {
+        final proxyFirstPass = rules.sublist(beforeProxyLen);
+        rules.removeRange(beforeProxyLen, rules.length);
+        for (final r in proxyFirstPass) {
+          rules
+            ..add(_quicRejectRule(r, proxyTarget))
+            ..add(r);
+        }
+      }
+    } else {
+      rules.addAll(appRules(protoVpn));
+      addGroup(settings.proxyRules, proxyTarget, proxyListSet, ruleLists.proxy);
+    }
+    if (deferPrivateRanges) {
+      rules.addAll(privateRanges);
+    }
+    if (deferQuicBlock && strategy != 'IPIfNonMatch') {
+      rules.add(visionQuicRejectRule);
+    }
 
     if (strategy == 'IPIfNonMatch') {
       // хвост с резолвом у маршрутов приложений своими наборами, за тем же условием
@@ -3121,9 +3205,17 @@ class MihomoConfigGen {
       rules.addAll(_ipRules(settings.directRules, 'DIRECT', ''));
       for (final route in placed) {
         if (_inline(route)) {
-          rules.addAll(
-            _ipRules(route.entries, _appRouteTarget(route, proxyTarget), ''),
-          );
+          final target = _appRouteTarget(route, proxyTarget);
+          final ipRules = _ipRules(route.entries, target, '');
+          if (quicBlocked && target == proxyTarget) {
+            for (final r in ipRules) {
+              rules
+                ..add(_quicRejectRule(r, target))
+                ..add(r);
+            }
+          } else {
+            rules.addAll(ipRules);
+          }
         } else {
           ipTail([route]);
         }
@@ -3131,6 +3223,9 @@ class MihomoConfigGen {
       ipTail(protoServer);
       for (final server in routeServers) {
         rules.addAll(_ipRules(server.entries, server.tag, ''));
+      }
+      if (deferQuicBlock) {
+        rules.add(visionQuicRejectRule);
       }
       ipTail(protoVpn);
       rules.addAll(_ipRules(settings.proxyRules, proxyTarget, ''));
@@ -3174,7 +3269,8 @@ class MihomoConfigGen {
     final geo = splitGeoipTokens(splitDomainsAndIps(_parseRuleList(raw)).ips);
     return [
       for (final code in geo.geoipCodes) 'GEOIP,$code,$target$suffix',
-      for (final ip in geo.plainIps) 'IP-CIDR,${_cidr(ip)},$target$suffix',
+      for (final ip in geo.plainIps)
+        if (normalizeIpOrCidr(ip) != null) 'IP-CIDR,${_cidr(ip)},$target$suffix',
     ];
   }
 
@@ -3202,16 +3298,29 @@ class MihomoConfigGen {
     final v = raw.trim();
     if (v.isEmpty) return null;
     final lower = v.toLowerCase();
+    final ext = parseExtGeoToken(v);
+    if (ext != null) {
+      if (!ext.isIp &&
+          !ext.negated &&
+          ext.file.toLowerCase() == 'geosite.dat') {
+        return 'GEOSITE,${ext.code}';
+      }
+      return null;
+    }
     if (lower.startsWith('geosite:')) {
       final body = v.substring('geosite:'.length).trim();
       return body.isEmpty ? null : 'GEOSITE,$body';
     }
+    if (lower.startsWith('keyword:')) {
+      final body = v.substring('keyword:'.length).trim();
+      return body.isEmpty ? null : 'DOMAIN-KEYWORD,$body';
+    }
     if (lower.startsWith('full:')) {
-      final body = v.substring('full:'.length).trim();
+      final body = encodeDomainToAscii(v.substring('full:'.length).trim());
       return body.isEmpty ? null : 'DOMAIN,$body';
     }
     if (lower.startsWith('domain:')) {
-      final body = v.substring('domain:'.length).trim();
+      final body = encodeDomainToAscii(v.substring('domain:'.length).trim());
       return body.isEmpty ? null : 'DOMAIN-SUFFIX,$body';
     }
     if (lower.startsWith('regexp:')) {
@@ -3224,6 +3333,7 @@ class MihomoConfigGen {
     while (body.startsWith('*.') || body.startsWith('.')) {
       body = body.startsWith('*.') ? body.substring(2) : body.substring(1);
     }
+    body = encodeDomainToAscii(body);
     if (body.isEmpty ||
         body.replaceAll('*', '').replaceAll('.', '').isEmpty) {
       return null;

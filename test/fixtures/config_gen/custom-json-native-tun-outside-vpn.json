@@ -161,10 +161,14 @@
       {
         "type": "field",
         "ruleTag": "final",
-        "network": "tcp,udp",
+        "ip": [
+          "0.0.0.0/0",
+          "::/0"
+        ],
         "outboundTag": "proxy"
       }
-    ]
+    ],
+    "domainStrategy": "IPIfNonMatch"
   },
   "log": {
     "loglevel": "warning"
