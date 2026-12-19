@@ -208,6 +208,17 @@
       },
       {
         "type": "field",
+        "inboundTag": [
+          "tun-in"
+        ],
+        "ip": [
+          "::/0"
+        ],
+        "outboundTag": "block",
+        "ruleTag": "tun-ipv6"
+      },
+      {
+        "type": "field",
         "ip": [
           "169.254.0.0/16",
           "224.0.0.0/4",
@@ -291,17 +302,6 @@
         ],
         "outboundTag": "proxy",
         "ruleTag": "proxy-domains"
-      },
-      {
-        "type": "field",
-        "inboundTag": [
-          "tun-in"
-        ],
-        "ip": [
-          "::/0"
-        ],
-        "outboundTag": "block",
-        "ruleTag": "tun-ipv6"
       },
       {
         "type": "field",

@@ -156,13 +156,31 @@ void main() {
     expect(rule['outboundTag'], 'direct');
   });
 
-  test('IPv6 закрывается перед final и только из TUN', () {
+  test('IPv6 закрывается выше маршрутов и приватных диапазонов, но после DNS и сплита', () {
     final rules = _rules(
       _config(
-        const DesktopTunOptions(windows: true, mtu: 9000, captureIpv6: true),
+        const DesktopTunOptions(
+          windows: true,
+          mtu: 9000,
+          captureIpv6: true,
+          routingMode: AppRoutingMode.allExceptSelected,
+          managedProcessNames: ['steam.exe'],
+        ),
+        settings: const AppSettings(directRules: 'ru'),
       ),
     );
-    final ipv6 = rules[rules.length - 2];
+    final dnsIdx = rules.indexWhere((r) => r['ruleTag'] == 'tun-dns');
+    final ownIdx = rules.indexWhere((r) => r['ruleTag'] == 'tun-own');
+    final exclIdx = rules.indexWhere((r) => r['ruleTag'] == 'tun-excluded');
+    final ipv6Idx = rules.indexWhere((r) => r['ruleTag'] == 'tun-ipv6');
+    final directIdx = rules.indexWhere((r) => r['ruleTag'] == 'direct-domains');
+    final privateIdx = rules.indexWhere((r) => r['ruleTag'] == 'direct-private');
+    expect(ipv6Idx, greaterThan(dnsIdx));
+    expect(ipv6Idx, greaterThan(ownIdx));
+    expect(ipv6Idx, greaterThan(exclIdx));
+    expect(ipv6Idx, lessThan(directIdx));
+    expect(ipv6Idx, lessThan(privateIdx));
+    final ipv6 = rules[ipv6Idx];
     expect(
       ipv6['ruleTag'],
       'tun-ipv6',
@@ -347,6 +365,51 @@ void main() {
       '0.0.0.0/0',
       '::/0',
     ]);
+  });
+
+  test('авторский ruleTag tun-ipv6 переименовывается и не перехватывает системный сброс', () {
+    final config = _config(
+      const DesktopTunOptions(windows: true, mtu: 9000, captureIpv6: true),
+      input: jsonEncode({
+        'outbounds': [
+          {
+            'tag': 'auto-5',
+            'protocol': 'vless',
+            'settings': {
+              'address': '198.51.100.43',
+              'port': 443,
+              'id': '00000000-0000-4000-8000-000000000000',
+              'encryption': 'none',
+            },
+          },
+        ],
+        'routing': {
+          'rules': [
+            {
+              'type': 'field',
+              'ruleTag': 'tun-ipv6',
+              'ip': ['198.51.100.99/32'],
+              'outboundTag': 'auto-5',
+            },
+          ],
+        },
+      }),
+    );
+    final rules = _rules(config);
+    final matches = rules.where((r) => r['ruleTag'] == 'tun-ipv6').toList();
+    expect(matches, hasLength(1));
+    expect(matches.single['outboundTag'], 'keq-block');
+    expect(
+      rules.any(
+        (r) =>
+            r['ruleTag'] == 'author-tun-ipv6' && r['outboundTag'] == 'auto-5',
+      ),
+      isTrue,
+    );
+    expect(
+      rules.indexWhere((r) => r['ruleTag'] == 'tun-ipv6'),
+      lessThan(rules.indexWhere((r) => r['ruleTag'] == 'author-tun-ipv6')),
+    );
   });
 
   group('IPv6 через VPN', () {

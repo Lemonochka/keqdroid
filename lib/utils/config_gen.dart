@@ -1773,6 +1773,7 @@ class ConfigGeneratorV2 {
             desktopTun,
             dnsOutTag: interceptDns ? dnsOutTag : null,
             directTag: directTag,
+            blockTag: blockTag ?? _customBlockTag,
             rule: customRule,
           );
     final appendRules = <Map<String, dynamic>>[
@@ -3060,6 +3061,7 @@ class ConfigGeneratorV2 {
           desktopTun,
           dnsOutTag: 'dns-out',
           directTag: 'direct',
+          blockTag: 'block',
           rule: rule,
         ),
       );
@@ -3473,6 +3475,7 @@ class ConfigGeneratorV2 {
     DesktopTunOptions tun, {
     required String? dnsOutTag,
     required String directTag,
+    required String blockTag,
     required Map<String, dynamic> Function(
       String tag,
       Map<String, dynamic> fields,
@@ -3489,6 +3492,9 @@ class ConfigGeneratorV2 {
       tun.managedProcessNames,
       macos: tun.macos,
     );
+    final unnamedSelection =
+        tun.routingMode == AppRoutingMode.onlySelected &&
+        tun.managedProcessNames.every((name) => name.trim().isEmpty);
     return [
       if (dnsOutTag != null)
         fromTun('tun-dns', {
@@ -3524,6 +3530,14 @@ class ConfigGeneratorV2 {
           }),
           AppRoutingMode.allProxy => null,
         },
+      // ставим сразу после DNS, своих и исключённых процессов, но выше direct/private/авторских правил:
+      // TCP режет патч до рукопожатия, а UDP IPv6 иначе ушёл бы по более раннему правилу
+      if (tun.captureIpv6 && !tun.passIpv6 && !unnamedSelection)
+        rule('tun-ipv6', {
+          'inboundTag': [_tunInboundTag],
+          'ip': ['::/0'],
+          'outboundTag': blockTag,
+        }),
     ];
   }
 
@@ -3541,14 +3555,6 @@ class ConfigGeneratorV2 {
         tun.routingMode == AppRoutingMode.onlySelected &&
         tun.managedProcessNames.every((name) => name.trim().isEmpty);
     return [
-      // по тегу tun-ipv6 ядро отвечает сбросом ещё до рукопожатия (tool/patches/xray-tun-refuse-before-handshake.patch),
-      // без этого браузер видел обрыв и на IPv4 не откатывал, жалоба 19.11
-      if (tun.captureIpv6 && !tun.passIpv6)
-        rule('tun-ipv6', {
-          'inboundTag': [_tunInboundTag],
-          'ip': ['::/0'],
-          'outboundTag': blockTag,
-        }),
       // только выбранные без единого имени: всё без правила напрямую, как у mihomo
       if (unnamedSelection)
         rule('tun-unselected', {
