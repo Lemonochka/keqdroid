@@ -19,7 +19,9 @@ List<String> processNamesForSplit({
   required Set<String> excludePackages,
   bool? windows,
 }) {
-  final ids = <String>{...includePackages, ...excludePackages};
+  // Match routingModeFromSplit precedence: when includePackages is non-empty
+  // (onlySelected), never mix excludePackages into the active process list.
+  final ids = includePackages.isNotEmpty ? includePackages : excludePackages;
   return ids
       .map(
         (id) => isProcessPathEntry(id)
