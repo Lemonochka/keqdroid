@@ -53,6 +53,94 @@ const Set<String> kBasePrivateRanges = {
   'fe80::/10',
 };
 
+({List<int> bytes, int prefix})? _parseCidrBytes(String raw) {
+  final normalized = normalizeIpOrCidr(raw);
+  if (normalized == null) return null;
+  final slash = normalized.indexOf('/');
+  final ipPart = slash < 0 ? normalized : normalized.substring(0, slash);
+  final addr = InternetAddress.tryParse(ipPart);
+  if (addr == null) return null;
+  final bytes = addr.rawAddress;
+  final maxBits = bytes.length * 8;
+  final prefix = slash < 0
+      ? maxBits
+      : int.tryParse(normalized.substring(slash + 1)) ?? -1;
+  if (prefix < 0 || prefix > maxBits) return null;
+  return (bytes: bytes, prefix: prefix);
+}
+
+bool _cidrsOverlap(
+  ({List<int> bytes, int prefix}) a,
+  ({List<int> bytes, int prefix}) b,
+) {
+  if (a.bytes.length != b.bytes.length) return false;
+  final minPrefix = a.prefix < b.prefix ? a.prefix : b.prefix;
+  final fullBytes = minPrefix ~/ 8;
+  for (var i = 0; i < fullBytes; i++) {
+    if (a.bytes[i] != b.bytes[i]) return false;
+  }
+  final remBits = minPrefix % 8;
+  if (remBits > 0) {
+    final mask = (0xFF << (8 - remBits)) & 0xFF;
+    if ((a.bytes[fullBytes] & mask) != (b.bytes[fullBytes] & mask)) {
+      return false;
+    }
+  }
+  return true;
+}
+
+final List<({List<int> bytes, int prefix})> _parsedPrivateRanges = [
+  for (final r in kBasePrivateRanges) ?_parseCidrBytes(r),
+];
+
+bool ipOverlapsPrivateRanges(String raw) {
+  final parsed = _parseCidrBytes(raw);
+  if (parsed == null) return false;
+  // Catch-all 0.0.0.0/0 or ::/0 is not a deliberate private-subnet override.
+  if (parsed.prefix == 0) return false;
+  for (final priv in _parsedPrivateRanges) {
+    if (_cidrsOverlap(parsed, priv)) return true;
+  }
+  return false;
+}
+
+({String prefix, String file, String code, bool negated, bool isIp})?
+parseExtGeoToken(String raw) {
+  var v = raw.trim();
+  if (v.isEmpty) return null;
+  var negated = false;
+  while (v.startsWith('!')) {
+    negated = !negated;
+    v = v.substring(1).trimLeft();
+  }
+  final lower = v.toLowerCase();
+  String? prefix;
+  for (final p in const ['ext-ip:', 'ext-domain:', 'ext-site:', 'ext:']) {
+    if (lower.startsWith(p)) {
+      prefix = p;
+      break;
+    }
+  }
+  if (prefix == null) return null;
+  final body = v.substring(prefix.length);
+  final colon = body.indexOf(':');
+  if (colon <= 0) return null;
+  final file = body.substring(0, colon).trim();
+  final code = body.substring(colon + 1).trim();
+  if (file.isEmpty || code.isEmpty) return null;
+  final lowerFile = file.toLowerCase();
+  final isIp =
+      prefix == 'ext-ip:' ||
+      (prefix == 'ext:' && lowerFile == 'geoip.dat');
+  return (
+    prefix: prefix,
+    file: file,
+    code: code,
+    negated: negated,
+    isIp: isIp,
+  );
+}
+
 ({List<String> domains, List<String> ips}) splitDomainsAndIps(
   List<String> entries,
 ) {
@@ -64,6 +152,15 @@ const Set<String> kBasePrivateRanges = {
     final lower = v.toLowerCase();
     if (lower.startsWith('geoip:')) {
       ips.add(v);
+      continue;
+    }
+    final ext = parseExtGeoToken(v);
+    if (ext != null) {
+      if (ext.isIp) {
+        ips.add(v);
+      } else {
+        domains.add(v);
+      }
       continue;
     }
     final normalizedIp = normalizeIpOrCidr(v);
@@ -92,6 +189,17 @@ const Set<String> kBasePrivateRanges = {
     if (lower.startsWith('geoip:')) {
       final code = v.substring('geoip:'.length).trim();
       if (code.isNotEmpty) geoipCodes.add(code);
+      continue;
+    }
+    final ext = parseExtGeoToken(v);
+    if (ext != null && ext.isIp) {
+      if (!ext.negated &&
+          ext.file.toLowerCase() == 'geoip.dat' &&
+          !ext.code.startsWith('!')) {
+        geoipCodes.add(ext.code);
+      } else {
+        plainIps.add(v);
+      }
       continue;
     }
     plainIps.add(v);

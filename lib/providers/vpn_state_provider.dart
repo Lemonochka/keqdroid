@@ -588,14 +588,20 @@ class VpnStateNotifier extends AsyncNotifier<VpnState> {
   }
 
   Future<List<RouteAppRules>> _prepareAppRoutes(
-    List<RouteAppRules> routes,
-  ) async {
+    List<RouteAppRules> routes, {
+    bool resolveMacosBundles = false,
+  }) async {
     if (routes.isEmpty) return routes;
     final index = await GeoAssetService.index();
     final out = <RouteAppRules>[];
     for (final route in routes) {
       final p = await _prepareRouteEntries(route.entries, index);
-      out.add(route.copyWith(entries: p.entries, listDomains: p.listDomains));
+      final apps = resolveMacosBundles && route.apps.isNotEmpty
+          ? MacosAppBundle.resolveBundleAliases(route.apps, isMacOS: true)
+          : route.apps;
+      out.add(
+        route.copyWith(apps: apps, entries: p.entries, listDomains: p.listDomains),
+      );
     }
     return out;
   }
@@ -958,6 +964,7 @@ class VpnStateNotifier extends AsyncNotifier<VpnState> {
       if (appsRun)
         ...await _prepareAppRoutes(
           routeAppRules(routes: routes, outbounds: routeServers),
+          resolveMacosBundles: host.isMacOS,
         ),
       ...await _prepareAppRoutes(
         routeProtocolRules(routes: routes, outbounds: routeServers),
@@ -999,12 +1006,15 @@ class VpnStateNotifier extends AsyncNotifier<VpnState> {
       includePackages: split.includePackages,
       excludePackages: split.excludePackages,
     );
-    final processNames = desktop
+    final rawProcessNames = desktop
         ? processNamesForSplit(
             includePackages: split.includePackages,
             excludePackages: split.excludePackages,
           )
         : const <String>[];
+    final processNames = host.isMacOS
+        ? MacosAppBundle.resolveBundleAliases(rawProcessNames, isMacOS: true)
+        : rawProcessNames;
 
     var connectionMode = TunnelSessionBuilder.resolveMode(
       settings,

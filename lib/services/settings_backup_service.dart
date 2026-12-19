@@ -545,7 +545,12 @@ class SettingsBackupService {
     }
 
     if (excludePackages != null && includePackages != null) {
-      await storage.setExcludePackages(excludePackages);
+      // Split tunneling modes are mutually exclusive; keep includePackages
+      // precedence (matching routingModeFromSplit) if a backup contains both.
+      final effectiveExclude = includePackages.isNotEmpty
+          ? const <String>[]
+          : excludePackages;
+      await storage.setExcludePackages(effectiveExclude);
       await storage.setIncludePackages(includePackages);
     }
     if (parsedSubscriptions != null) {

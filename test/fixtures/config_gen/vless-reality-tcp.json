@@ -219,10 +219,14 @@
       },
       {
         "type": "field",
-        "network": "udp",
-        "port": "443",
+        "domain": [
+          "domain:proxy.example",
+          "geosite:google"
+        ],
         "outboundTag": "block",
-        "ruleTag": "block-quic"
+        "ruleTag": "proxy-domains-quic",
+        "network": "udp",
+        "port": "443"
       },
       {
         "type": "field",
@@ -232,6 +236,17 @@
         ],
         "outboundTag": "proxy",
         "ruleTag": "proxy-domains"
+      },
+      {
+        "type": "field",
+        "network": "udp",
+        "port": "443",
+        "ip": [
+          "0.0.0.0/0",
+          "::/0"
+        ],
+        "outboundTag": "block",
+        "ruleTag": "block-quic"
       },
       {
         "type": "field",

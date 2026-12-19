@@ -53,6 +53,12 @@ void main() {
     );
   });
 
+  test('разный токен keqdroid-geodata не срывает горячий релоад', () {
+    final a = {..._config(), 'keqdroid-geodata': 'token-a'};
+    final b = {..._config(server: 'b.example.com'), 'keqdroid-geodata': 'token-b'};
+    expect(sameTunnelShell(_session(a), _session(b)), isTrue);
+  });
+
   test('другой TUN или слушатель DNS требуют переподключения', () {
     expect(
       sameTunnelShell(_session(_config()), _session(_config(mtu: 1500))),

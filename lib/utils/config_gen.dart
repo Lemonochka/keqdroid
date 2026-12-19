@@ -15,6 +15,7 @@ import '../utils/exit_ip_probe.dart';
 import '../utils/fake_ip.dart';
 import '../utils/geo_asset_index.dart';
 import '../utils/hysteria_uri.dart';
+import '../utils/idn_punycode.dart';
 import '../utils/owner_guard.dart';
 import '../utils/proxy_chain.dart';
 import '../utils/proxy_link.dart';
@@ -132,6 +133,7 @@ class ConfigGeneratorV2 {
           addUnique('$entry Helper (Renderer)');
           addUnique('$entry Helper (GPU)');
           addUnique('$entry Helper (Plugin)');
+          addUnique('$entry Helper (Network)');
         }
       }
     }
@@ -1260,11 +1262,32 @@ class ConfigGeneratorV2 {
         if (pattern.isNotEmpty) out.add('regexp:$pattern');
         continue;
       }
+      final ext = parseExtGeoToken(trimmed);
+      if (ext != null) {
+        if (ext.isIp) continue;
+        final bang = ext.negated ? '!' : '';
+        if (!ext.negated && ext.file.toLowerCase() == 'geosite.dat') {
+          out.add('geosite:${ext.code.toLowerCase()}');
+        } else {
+          out.add('$bang${ext.prefix}${ext.file}:${ext.code}');
+        }
+        continue;
+      }
+      if (c.startsWith('keyword:')) {
+        final body = c.substring('keyword:'.length).trim();
+        if (body.isNotEmpty && !body.contains('[') && !body.contains(']')) {
+          out.add('keyword:$body');
+        }
+        continue;
+      }
       if (c.startsWith('domain:') ||
           c.startsWith('full:') ||
           c.startsWith('geosite:')) {
         final colon = c.indexOf(':');
-        final body = c.substring(colon + 1).trim();
+        final rawBody = c.substring(colon + 1).trim();
+        final body = c.startsWith('geosite:')
+            ? rawBody
+            : encodeDomainToAscii(rawBody);
         if (body.isNotEmpty &&
             !body.contains('[') &&
             !body.contains(']') &&
@@ -1279,6 +1302,7 @@ class ConfigGeneratorV2 {
       while (body.startsWith('*.') || body.startsWith('.')) {
         body = body.startsWith('*.') ? body.substring(2) : body.substring(1);
       }
+      body = encodeDomainToAscii(body);
       if (body.isEmpty ||
           body.replaceAll('*', '').replaceAll('.', '').isEmpty) {
         continue;
@@ -1523,7 +1547,11 @@ class ConfigGeneratorV2 {
         ? settings.xrayCore.copyWith(dnsQueryStrategy: 'UseIP')
         : settings.xrayCore;
     final bootstrapDomains = <String>{
-      for (final addr in [custom.address, ...allServerAddresses])
+      for (final addr in [
+        custom.address,
+        ...allServerAddresses,
+        for (final r in routeServers) r.address,
+      ])
         if (addr.trim().replaceAll(RegExp(r'\.+$'), '') case final host
             when host.isNotEmpty &&
                 host.toLowerCase() != 'localhost' &&
@@ -1661,11 +1689,40 @@ class ConfigGeneratorV2 {
         },
     ];
 
-    // при авторском IPIfNonMatch ловушка любая сеть отменила бы его же правила по адресу для соединений по домену, см. _wrapConfig
+    List<String> userPlainIps(String raw) =>
+        splitGeoipTokens(splitDomainsAndIps(_parseRuleList(raw)).ips).plainIps;
+    final hasUserIpRules =
+        userPlainIps(
+          settings.directRules,
+        ).any((ip) => !kBasePrivateRanges.contains(ip.trim())) ||
+        userPlainIps(settings.proxyRules).isNotEmpty ||
+        userPlainIps(settings.blockedRules).isNotEmpty ||
+        routeServers.any((r) => _routeServerMatch(r).ips.isNotEmpty) ||
+        appRoutes.any(
+          (r) => _entriesMatch(
+            r.entries,
+            const [],
+          ).ips.any((ip) => !_presetPrivate(r, ip)),
+        );
+
+    // при IPIfNonMatch ловушка любая сеть отменила бы правила по адресу для соединений по домену, см. _wrapConfig
     final authorRouting = custom.json['routing'];
-    final resolvesForIpRules =
-        authorRouting is Map &&
-        authorRouting['domainStrategy'] == 'IPIfNonMatch';
+    final authorStrategy = authorRouting is Map
+        ? authorRouting['domainStrategy']?.toString().trim() ?? ''
+        : '';
+    final userStrategy = settings.xrayCore.routingDomainStrategy;
+    final String? routingDomainStrategyOverride;
+    if (userStrategy != 'AsIs') {
+      routingDomainStrategyOverride = userStrategy;
+    } else if (hasUserIpRules &&
+        (authorStrategy.isEmpty || authorStrategy == 'AsIs')) {
+      routingDomainStrategyOverride = 'IPIfNonMatch';
+    } else {
+      routingDomainStrategyOverride = null;
+    }
+    final effectiveRoutingStrategy =
+        routingDomainStrategyOverride ?? authorStrategy;
+    final resolvesForIpRules = effectiveRoutingStrategy == 'IPIfNonMatch';
     Map<String, dynamic> customRule(String tag, Map<String, dynamic> fields) =>
         {'type': 'field', 'ruleTag': tag, ...fields};
     final desktopHead = desktopTun == null
@@ -1752,6 +1809,7 @@ class ConfigGeneratorV2 {
         ),
       ]),
       appendRules: viaProviderExit(appendRules),
+      routingDomainStrategy: routingDomainStrategyOverride,
       geoIndex: geoIndex,
       domainStrategy: (hasBootstrapDns || customSessionHosts.isNotEmpty)
           ? _dialStrategy(dnsCore)
@@ -1923,14 +1981,39 @@ class ConfigGeneratorV2 {
     rules
       ..addAll(_appRouteRules(appBlock, appTarget, rule, macos: macos))
       ..addAll(protocol(RouteTarget.block));
+    bool routeHasPrivateIp(RouteAppRules r) {
+      if (r.allTraffic) return false;
+      final ips = splitGeoipTokens(
+        splitDomainsAndIps(_parseRuleList(r.entries)).ips,
+      ).plainIps;
+      return ips.any(ipOverlapsPrivateRanges);
+    }
+
     if (appOther.isNotEmpty) {
-      rules.add(
-        rule('app-private', {
-          'ip': [...kBasePrivateRanges],
-          'outboundTag': directTag,
-        }),
-      );
-      rules.addAll(_appRouteRules(appOther, appTarget, rule, macos: macos));
+      final appOtherPrivate = [
+        for (final r in appOther)
+          if (r.target != RouteTarget.direct && routeHasPrivateIp(r)) r,
+      ];
+      final appOtherRest = [
+        for (final r in appOther)
+          if (!appOtherPrivate.contains(r)) r,
+      ];
+      if (appOtherPrivate.isNotEmpty) {
+        rules.addAll(
+          _appRouteRules(appOtherPrivate, appTarget, rule, macos: macos),
+        );
+      }
+      if (appOtherRest.isNotEmpty) {
+        rules.add(
+          rule('app-private', {
+            'ip': [...kBasePrivateRanges],
+            'outboundTag': directTag,
+          }),
+        );
+        rules.addAll(
+          _appRouteRules(appOtherRest, appTarget, rule, macos: macos),
+        );
+      }
     }
     rules.addAll(protocol(RouteTarget.direct));
     addGroup(settings.directRules, directTag, 'user-direct');
@@ -3095,15 +3178,40 @@ class ConfigGeneratorV2 {
       }
       addChainHopDirectRules();
       rules.addAll(_routeServerDirectRules(routes, 'direct', rule));
-      // весь трафик на сервер не должен увозить туда роутер и принтер
+      bool routeHasPrivateIp(RouteAppRules r) {
+        if (r.allTraffic) return false;
+        final ips = splitGeoipTokens(
+          splitDomainsAndIps(_parseRuleList(r.entries)).ips,
+        ).plainIps;
+        return ips.any(ipOverlapsPrivateRanges);
+      }
+
+      // весь трафик на сервер не должен увозить туда роутер и принтер, но явные приватные IP маршрута приложения приоритетнее
       if (appOther.isNotEmpty) {
-        rules.add(
-          rule('app-private', {
-            'ip': [...kBasePrivateRanges],
-            'outboundTag': 'direct',
-          }),
-        );
-        rules.addAll(_appRouteRules(appOther, appTarget, rule, macos: macos));
+        final appOtherPrivate = [
+          for (final r in appOther)
+            if (r.target != RouteTarget.direct && routeHasPrivateIp(r)) r,
+        ];
+        final appOtherRest = [
+          for (final r in appOther)
+            if (!appOtherPrivate.contains(r)) r,
+        ];
+        if (appOtherPrivate.isNotEmpty) {
+          rules.addAll(
+            _appRouteRules(appOtherPrivate, appTarget, rule, macos: macos),
+          );
+        }
+        if (appOtherRest.isNotEmpty) {
+          rules.add(
+            rule('app-private', {
+              'ip': [...kBasePrivateRanges],
+              'outboundTag': 'direct',
+            }),
+          );
+          rules.addAll(
+            _appRouteRules(appOtherRest, appTarget, rule, macos: macos),
+          );
+        }
       }
       rules.addAll(protocol(RouteTarget.direct));
       if (directDomains.isNotEmpty) {
@@ -3122,12 +3230,32 @@ class ConfigGeneratorV2 {
           }),
         );
       }
-      rules.add(
-        rule('direct-private', {
-          'ip': [...extraDirectIps, ...kBasePrivateRanges],
-          'outboundTag': 'direct',
-        }),
-      );
+      final deferPrivateRanges =
+          proxyIps.any(ipOverlapsPrivateRanges) ||
+          routes.any(
+            (s) => splitGeoipTokens(
+              splitDomainsAndIps(_parseRuleList(s.entries)).ips,
+            ).plainIps.any(ipOverlapsPrivateRanges),
+          ) ||
+          placed.any(
+            (r) => r.target != RouteTarget.direct && routeHasPrivateIp(r),
+          );
+      if (!deferPrivateRanges) {
+        rules.add(
+          rule('direct-private', {
+            'ip': [...extraDirectIps, ...kBasePrivateRanges],
+            'outboundTag': 'direct',
+          }),
+        );
+      } else if (extraDirectIps.isNotEmpty) {
+        rules.add(
+          rule('direct-ips', {
+            'ip': extraDirectIps,
+            'outboundTag': 'direct',
+          }),
+        );
+      }
+      final resolvesForIpRules = effectiveDomainStrategy == 'IPIfNonMatch';
       final quicBlocked =
           settings.finalOutbound == AppSettings.finalOutboundProxy &&
           _visionRejectsQuic(proxyOutbounds);
@@ -3144,8 +3272,11 @@ class ConfigGeneratorV2 {
         ..addAll(protocol(RouteTarget.server))
         ..addAll(_routeServerRules(routes, rule));
       // vision отвергает UDP/443 только после полного TCP+TLS до сервера, и каждый повтор QUIC стоил рукопожатия;
-      // только при глобальном прокси, вариант -udp443 не трогаем
-      if (quicBlocked) {
+      // только при глобальном прокси, вариант -udp443 не трогаем.
+      // при IPIfNonMatch или отложенном direct-private безусловный block-quic до proxy/final перекрыл бы
+      // 2-й проход DNS-резолва для direct/route-server IP-правил или локальный QUIC к приватным сетям.
+      final deferQuicBlock = quicBlocked && (resolvesForIpRules || deferPrivateRanges);
+      if (quicBlocked && !deferQuicBlock) {
         rules.add(
           rule('block-quic', {
             'network': 'udp',
@@ -3154,25 +3285,68 @@ class ConfigGeneratorV2 {
           }),
         );
       }
-      rules.addAll(protocol(RouteTarget.vpn));
+      final vpnProtoRules = protocol(RouteTarget.vpn);
+      if (deferQuicBlock) {
+        rules.addAll([for (final r in vpnProtoRules) ?_quicBlock(r)]);
+      }
+      rules.addAll(vpnProtoRules);
       if (proxyDomains.isNotEmpty) {
+        final proxyDomainsRule = rule('proxy-domains', {
+          'domain': proxyDomains,
+          'outboundTag': 'proxy',
+        });
+        if (deferQuicBlock) {
+          if (_quicBlock(proxyDomainsRule) case final q?) rules.add(q);
+        }
+        rules.add(proxyDomainsRule);
+      }
+      if (deferQuicBlock && !deferPrivateRanges) {
         rules.add(
-          rule('proxy-domains', {
-            'domain': proxyDomains,
-            'outboundTag': 'proxy',
+          rule('block-quic', {
+            'network': 'udp',
+            'port': '443',
+            if (resolvesForIpRules) 'ip': ['0.0.0.0/0', '::/0'],
+            'outboundTag': 'block',
           }),
         );
       }
       if (proxyGeoip.isNotEmpty) {
-        rules.add(
-          rule('proxy-geoip', {
-            'ip': proxyGeoip.map((c) => 'geoip:$c').toList(),
-            'outboundTag': 'proxy',
-          }),
-        );
+        final proxyGeoipRule = rule('proxy-geoip', {
+          'ip': proxyGeoip.map((c) => 'geoip:$c').toList(),
+          'outboundTag': 'proxy',
+        });
+        if (deferQuicBlock && deferPrivateRanges) {
+          if (_quicBlock(proxyGeoipRule) case final q?) rules.add(q);
+        }
+        rules.add(proxyGeoipRule);
       }
       if (proxyIps.isNotEmpty) {
-        rules.add(rule('proxy-ips', {'ip': proxyIps, 'outboundTag': 'proxy'}));
+        final proxyIpsRule = rule('proxy-ips', {
+          'ip': proxyIps,
+          'outboundTag': 'proxy',
+        });
+        if (deferQuicBlock && deferPrivateRanges) {
+          if (_quicBlock(proxyIpsRule) case final q?) rules.add(q);
+        }
+        rules.add(proxyIpsRule);
+      }
+      if (deferPrivateRanges) {
+        rules.add(
+          rule('direct-private', {
+            'ip': [...kBasePrivateRanges],
+            'outboundTag': 'direct',
+          }),
+        );
+        if (deferQuicBlock) {
+          rules.add(
+            rule('block-quic', {
+              'network': 'udp',
+              'port': '443',
+              if (resolvesForIpRules) 'ip': ['0.0.0.0/0', '::/0'],
+              'outboundTag': 'block',
+            }),
+          );
+        }
       }
     }
 
@@ -3340,9 +3514,22 @@ class ConfigGeneratorV2 {
       tun.managedProcessNames,
       macos: tun.macos,
     );
+    final splitByProcess =
+        selected.isNotEmpty && tun.routingMode != AppRoutingMode.allProxy;
     return [
       if (dnsOutTag != null)
         fromTun('tun-dns', {
+          // When split tunneling is active, hijack only virtual TUN DNS IPs
+          // before process bypass rules so system DNS (e.g. mDNSResponder)
+          // stays reachable while excluded apps talking directly to custom or
+          // corporate DNS servers (10.x:53, 192.168.x:53, 8.8.8.8:53) bypass TUN DNS.
+          if (splitByProcess)
+            'ip': const [
+              '172.19.0.1/32',
+              '172.19.0.2/32',
+              'fdfe:dcba:9876::1/128',
+              'fdfe:dcba:9876::2/128',
+            ],
           'port': '53',
           'network': 'tcp,udp',
           'outboundTag': dnsOutTag,
@@ -3375,6 +3562,12 @@ class ConfigGeneratorV2 {
           }),
           AppRoutingMode.allProxy => null,
         },
+      if (dnsOutTag != null && splitByProcess)
+        fromTun('tun-dns-any', {
+          'port': '53',
+          'network': 'tcp,udp',
+          'outboundTag': dnsOutTag,
+        }),
     ];
   }
 

@@ -171,6 +171,12 @@
         "inboundTag": [
           "tun-in"
         ],
+        "ip": [
+          "172.19.0.1/32",
+          "172.19.0.2/32",
+          "fdfe:dcba:9876::1/128",
+          "fdfe:dcba:9876::2/128"
+        ],
         "port": "53",
         "network": "tcp,udp",
         "outboundTag": "dns-out",
@@ -200,6 +206,16 @@
         ],
         "outboundTag": "direct",
         "ruleTag": "tun-unselected"
+      },
+      {
+        "type": "field",
+        "inboundTag": [
+          "tun-in"
+        ],
+        "port": "53",
+        "network": "tcp,udp",
+        "outboundTag": "dns-out",
+        "ruleTag": "tun-dns-any"
       },
       {
         "type": "field",

@@ -26,10 +26,10 @@ as sing-box looked those up only in debug mode. Not on Android, where the app
 asks the VPN service for connection owners.
 diff --git a/app/dispatcher/conn_process.go b/app/dispatcher/conn_process.go
 new file mode 100644
-index 0000000..592b864
+index 0000000..9c69399
 --- /dev/null
 +++ b/app/dispatcher/conn_process.go
-@@ -0,0 +1,55 @@
+@@ -0,0 +1,61 @@
 +package dispatcher
 +
 +import (
@@ -57,29 +57,35 @@ index 0000000..592b864
 +	if inbound == nil || inbound.Source.Address == nil || !inbound.Source.Address.Family().IsIP() {
 +		return ""
 +	}
++	dstIP := ""
++	var dstPort uint16
 +	switch inbound.Name {
 +	case "tun":
++		target := ob.OriginalTarget
++		if target.Address == nil || !target.Address.Family().IsIP() {
++			target = destination
++		}
++		if target.Address != nil && target.Address.Family().IsIP() {
++			dstIP = target.Address.IP().String()
++			dstPort = uint16(target.Port)
++		}
 +	case "socks", "http":
 +		if !inbound.Source.Address.IP().IsLoopback() || d.ohm.GetHandler(processLogTag) == nil {
 +			return ""
 +		}
++		if inbound.Local.Address != nil && inbound.Local.Address.Family().IsIP() && inbound.Local.Port != 0 {
++			dstIP = inbound.Local.Address.IP().String()
++			dstPort = uint16(inbound.Local.Port)
++		}
 +	default:
 +		return ""
-+	}
-+	target := ob.OriginalTarget
-+	if target.Address == nil || !target.Address.Family().IsIP() {
-+		target = destination
-+	}
-+	dstIP := ""
-+	if target.Address != nil && target.Address.Family().IsIP() {
-+		dstIP = target.Address.IP().String()
 +	}
 +	network := "tcp"
 +	if destination.Network == net.Network_UDP {
 +		network = "udp"
 +	}
 +	_, _, path, err := net.FindProcessCached(network, inbound.Source.Address.IP().String(),
-+		uint16(inbound.Source.Port), dstIP, uint16(target.Port))
++		uint16(inbound.Source.Port), dstIP, dstPort)
 +	if err != nil {
 +		return ""
 +	}
@@ -98,7 +104,7 @@ index cae9735..ecfe41d 100644
  			if inTag == "" {
  				accessMessage.Detour = tag
 diff --git a/app/router/condition.go b/app/router/condition.go
-index 99ab6eb..06cc5fb 100644
+index 99ab6eb..6afccd5 100644
 --- a/app/router/condition.go
 +++ b/app/router/condition.go
 @@ -296,6 +296,10 @@ type ProcessNameMatcher struct {
@@ -210,7 +216,7 @@ index 99ab6eb..06cc5fb 100644
  	}
  
  	srcPort := uint16(ctx.GetSourcePort())
-@@ -354,7 +425,7 @@ func (m *ProcessNameMatcher) Apply(ctx routing.Context) bool {
+@@ -354,49 +425,60 @@ func (m *ProcessNameMatcher) Apply(ctx routing.Context) bool {
  	case net.Network_UDP:
  		network = "udp"
  	default:
@@ -219,7 +225,32 @@ index 99ab6eb..06cc5fb 100644
  	}
  
  	var dstIP string
-@@ -373,30 +444,14 @@ func (m *ProcessNameMatcher) Apply(ctx routing.Context) bool {
+ 	var dstPort uint16 = 0
+ 
+-	// do not use resolved IP because Android process lookup needs original dst ip
+-	resolvableContext, ok := ctx.(*dns.ResolvableContext)
+-	if ok && len(resolvableContext.Context.GetTargetIPs()) > 0 {
+-		dstIP = resolvableContext.Context.GetTargetIPs()[0].String()
+-		dstPort = uint16(resolvableContext.Context.GetTargetPort())
++	// Never trigger DNS resolution through ResolvableContext for process lookup:
++	// a freshly resolved IP does not match the socket's actual peer (e.g. local
++	// SOCKS/HTTP proxy listener, FakeIP, or CDN IP rotation), which prevents
++	// exact matching on Darwin and causes full process-table scans / ambiguity.
++	if ip, port, ok := proxyInboundLocalIP(ctx); ok {
++		dstIP = ip
++		dstPort = port
+ 	} else if ip, port, ok := originalTargetIP(ctx); ok {
+ 		dstIP = ip
+ 		dstPort = port
+-	} else if len(ctx.GetTargetIPs()) > 0 {
+-		dstIP = ctx.GetTargetIPs()[0].String()
++	} else if resolvableContext, ok := ctx.(*dns.ResolvableContext); ok {
++		if ips := resolvableContext.Context.GetTargetIPs(); len(ips) > 0 {
++			dstIP = ips[0].String()
++			dstPort = uint16(resolvableContext.Context.GetTargetPort())
++		}
++	} else if ips := ctx.GetTargetIPs(); len(ips) > 0 {
++		dstIP = ips[0].String()
  		dstPort = uint16(ctx.GetTargetPort())
  	}
  
@@ -235,30 +266,46 @@ index 99ab6eb..06cc5fb 100644
 -		if pid == os.Getpid() {
 -			return true
 -		}
--	}
++		return 0, "", "", false
+ 	}
 -	if slices.Contains(m.ProcessNames, name) {
 -		return true
--	}
++	return pid, trimExe(name), absPath, true
++}
++
++// proxyInboundLocalIP returns the local listener address for SOCKS/HTTP proxy
++// inbounds, which is the actual remote endpoint of the client's local socket.
++func proxyInboundLocalIP(ctx routing.Context) (string, uint16, bool) {
++	if resolvable, ok := ctx.(*dns.ResolvableContext); ok {
++		ctx = resolvable.Context
+ 	}
 -	if slices.Contains(m.AbsPaths, absPath) {
 -		return true
--	}
++	sctx, ok := ctx.(*routing_session.Context)
++	if !ok || sctx.Inbound == nil {
++		return "", 0, false
+ 	}
 -	for _, f := range m.Folders {
 -		if strings.HasPrefix(absPath, f) {
 -			return true
--		}
-+		return 0, "", "", false
++	switch sctx.Inbound.Name {
++	case "socks", "http":
++		local := sctx.Inbound.Local
++		if local.Address != nil && local.Address.Family().IsIP() && local.Port != 0 {
++			return local.Address.IP().String(), uint16(local.Port), true
+ 		}
  	}
 -	return false
-+	return pid, trimExe(name), absPath, true
++	return "", 0, false
  }
  
  // originalTargetIP is the address the connection was opened to, before
 diff --git a/app/router/condition_process_test.go b/app/router/condition_process_test.go
 new file mode 100644
-index 0000000..e152a8c
+index 0000000..c506bc8
 --- /dev/null
 +++ b/app/router/condition_process_test.go
-@@ -0,0 +1,98 @@
+@@ -0,0 +1,152 @@
 +//go:build windows || linux || darwin
 +
 +package router_test
@@ -273,6 +320,8 @@ index 0000000..e152a8c
 +	. "github.com/xtls/xray-core/app/router"
 +	"github.com/xtls/xray-core/common/net"
 +	"github.com/xtls/xray-core/common/session"
++	"github.com/xtls/xray-core/features/dns"
++	routing_dns "github.com/xtls/xray-core/features/routing/dns"
 +	routing_session "github.com/xtls/xray-core/features/routing/session"
 +)
 +
@@ -353,8 +402,60 @@ index 0000000..e152a8c
 +		t.Fatal("the name in another case did not match")
 +	}
 +	exe, _ := os.Executable()
++	if resolved, err := filepath.EvalSymlinks(exe); err == nil {
++		exe = resolved
++	}
 +	if !NewProcessNameMatcher([]string{strings.ToUpper(filepath.ToSlash(exe))}).Apply(ctx) {
 +		t.Fatal("the path in another case did not match")
++	}
++}
++
++type panicOnLookupDNS struct {
++	dns.Client
++	calls int
++}
++
++func (f *panicOnLookupDNS) LookupIP(domain string, option dns.IPOption) ([]net.IP, uint32, error) {
++	f.calls++
++	return []net.IP{net.ParseAddress("203.0.113.10").IP()}, 60, nil
++}
++
++func TestProcessLookupSkipsResolvableDNSAndUsesProxyLocal(t *testing.T) {
++	base := selfConnContext(t)
++	self := selfName(t)
++
++	// Domain target inside ResolvableContext must not trigger DNS resolution
++	// or pass a mismatched DNS IP into FindProcessCached.
++	domainCtx := &routing_session.Context{
++		Inbound: base.Inbound,
++		Outbound: &session.Outbound{
++			Target: net.TCPDestination(net.DomainAddress("example.com"), 443),
++		},
++	}
++	fakeDNS := &panicOnLookupDNS{}
++	resolvable := routing_dns.ContextWithDNSClient(domainCtx, fakeDNS)
++	if !NewProcessNameMatcher([]string{self}).Apply(resolvable) {
++		t.Fatal("domain target inside ResolvableContext did not match self process")
++	}
++	if fakeDNS.calls != 0 {
++		t.Fatalf("process lookup triggered %d DNS lookups, want 0", fakeDNS.calls)
++	}
++
++	// SOCKS/HTTP proxy connections open their local socket to Inbound.Local,
++	// not to the remote Outbound.OriginalTarget behind the proxy.
++	socksCtx := &routing_session.Context{
++		Inbound: &session.Inbound{
++			Name:   "socks",
++			Source: base.Inbound.Source,
++			Local:  base.Outbound.Target,
++		},
++		Outbound: &session.Outbound{
++			OriginalTarget: net.TCPDestination(net.ParseAddress("198.51.100.1"), 443),
++			Target:         net.TCPDestination(net.DomainAddress("example.com"), 443),
++		},
++	}
++	if !NewProcessNameMatcher([]string{self}).Apply(socksCtx) {
++		t.Fatal("socks proxy context did not match self process via Inbound.Local")
 +	}
 +}
 diff --git a/app/router/condition_trim_exe_test.go b/app/router/condition_trim_exe_test.go
@@ -418,7 +519,7 @@ index 204212d..bd92523 100644
  
 diff --git a/common/net/find_process_cached.go b/common/net/find_process_cached.go
 new file mode 100644
-index 0000000..ee0b808
+index 0000000..64ea97d
 --- /dev/null
 +++ b/common/net/find_process_cached.go
 @@ -0,0 +1,66 @@
@@ -490,7 +591,7 @@ index 0000000..ee0b808
 +}
 diff --git a/common/net/find_process_cached_test.go b/common/net/find_process_cached_test.go
 new file mode 100644
-index 0000000..f4055e9
+index 0000000..9a4f58f
 --- /dev/null
 +++ b/common/net/find_process_cached_test.go
 @@ -0,0 +1,44 @@

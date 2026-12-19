@@ -73,6 +73,14 @@ void main() {
           ),
           ['firefox'],
         );
+        expect(
+          processNamesForSplit(
+            includePackages: {'firefox.exe'},
+            excludePackages: {'steam.exe'},
+            windows: false,
+          ),
+          ['firefox'],
+        );
       },
     );
 

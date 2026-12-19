@@ -415,7 +415,7 @@ resolver #2
       );
     });
 
-    test('injectXrayPhysicalDns replaces localhost entries and adds bootstrap direct rule', () {
+    test('injectXrayPhysicalDns prepends physical DNS and retains localhost as trailing fallback with finalQuery', () {
       final input = jsonEncode({
         'dns': {
           'servers': [
@@ -431,6 +431,7 @@ resolver #2
               'skipFallback': true,
               'finalQuery': true,
             },
+            'localhost',
           ],
         },
         'outbounds': [
@@ -449,17 +450,36 @@ resolver #2
                 MacosTunnelBackend.injectXrayPhysicalDns(input, [
                   '172.19.0.1',
                   '192.168.1.1',
+                  '77.88.8.8',
                 ]),
               )
               as Map<String, dynamic>;
 
       final servers = (out['dns'] as Map)['servers'] as List;
-      expect(servers, hasLength(3));
+      // Group 1 (2 static + localhost), proxy DoH, Group 2 (2 static + localhost), String localhost (2 static + localhost)
+      expect(servers, hasLength(10));
       expect((servers[0] as Map)['address'], '192.168.1.1');
       expect((servers[0] as Map)['tag'], XrayCoreSettings.bootstrapDnsTag);
       expect((servers[0] as Map)['domains'], ['domain:ru', 'domain:yandex.ru']);
-      expect((servers[2] as Map)['address'], '192.168.1.1');
-      expect((servers[2] as Map)['finalQuery'], isTrue);
+      expect((servers[1] as Map)['address'], '77.88.8.8');
+      expect((servers[2] as Map)['address'], 'localhost');
+      expect((servers[2] as Map)['domains'], ['domain:ru', 'domain:yandex.ru']);
+
+      expect((servers[3] as Map)['address'], 'https://1.1.1.1/dns-query');
+
+      // finalQuery must be removed from preceding static entries and kept only on the trailing localhost
+      expect((servers[4] as Map)['address'], '192.168.1.1');
+      expect((servers[4] as Map).containsKey('finalQuery'), isFalse);
+      expect((servers[5] as Map)['address'], '77.88.8.8');
+      expect((servers[5] as Map).containsKey('finalQuery'), isFalse);
+      expect((servers[6] as Map)['address'], 'localhost');
+      expect((servers[6] as Map)['finalQuery'], isTrue);
+      expect((servers[6] as Map)['skipFallback'], isTrue);
+
+      // Bare string 'localhost' also keeps trailing 'localhost' fallback
+      expect((servers[7] as Map)['address'], '192.168.1.1');
+      expect((servers[8] as Map)['address'], '77.88.8.8');
+      expect(servers[9], 'localhost');
 
       final rules = (out['routing'] as Map)['rules'] as List;
       expect((rules.first as Map)['inboundTag'], [
@@ -576,6 +596,33 @@ resolver #2
         contains('/applications/google chrome.app'),
       );
       expect(ps.standaloneProcesses.map((p) => p.name), ['launchd', 'node']);
+    });
+
+    test('scanAppDirectories discovers nested and symlinked .app bundles without descending into .app internals', () async {
+      if (Platform.isWindows) return;
+      final tmp = Directory.systemTemp.createTempSync('keq_scan_apps_');
+      addTearDown(() => tmp.deleteSync(recursive: true));
+
+      Directory(
+        '${tmp.path}/Top.app/Contents/Helpers/InnerHelper.app',
+      ).createSync(recursive: true);
+      Directory(
+        '${tmp.path}/JetBrains Toolbox/PyCharm.app/Contents/MacOS',
+      ).createSync(recursive: true);
+      Directory(
+        '${tmp.path}/Deep/Sub/TooDeep.app',
+      ).createSync(recursive: true);
+      final targetApp = Directory('${tmp.path}/.store/Linked.app')
+        ..createSync(recursive: true);
+      Link('${tmp.path}/Linked.app').createSync(targetApp.path);
+
+      final found = await MacosTunnelBackend.scanAppDirectories([
+        (path: tmp.path, isSystem: false),
+      ]);
+      final names = found.map((e) => e['appName'] as String).toSet();
+      expect(names, containsAll(['Top', 'PyCharm', 'Linked']));
+      expect(names, isNot(contains('InnerHelper')));
+      expect(names, isNot(contains('TooDeep')));
     });
 
     test('splitEntryMatches treats .app, .app/, Contents/MacOS/Foo and Foo as equivalent case-insensitively', () {
