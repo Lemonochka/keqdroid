@@ -314,13 +314,17 @@ class StorageService {
 
   Future<List<ServerItem>> applyIpv6Probe(
     Map<String, bool> results,
-    DateTime checkedAt,
-  ) => _serial(() async {
+    DateTime checkedAt, {
+    Map<String, String>? expectedConfigs,
+  }) => _serial(() async {
     final servers = _readServersSync();
     var changed = false;
     final out = servers.map((s) {
       final hasIpv6 = results[s.id];
       if (hasIpv6 == null) return s;
+      if (expectedConfigs != null && expectedConfigs[s.id] != s.config) {
+        return s;
+      }
       changed = true;
       return s.copyWith(ipv6Exit: hasIpv6, ipv6CheckedAt: checkedAt);
     }).toList();

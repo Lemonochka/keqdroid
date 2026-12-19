@@ -8,6 +8,7 @@ import '../models/app_settings.dart';
 import '../models/tun_settings.dart';
 import '../models/xray_core_settings.dart';
 import '../platform/windows_cert_trust.dart';
+import '../services/tunnel_session_builder.dart';
 import '../tunnel/connection_mode.dart';
 import 'config_gen.dart';
 import 'local_vpn_proxy.dart';
@@ -80,11 +81,25 @@ class DohLookup {
     return clean;
   }
 
-  static bool _allowsIpv6(AppSettings? settings) =>
-      settings == null ||
-      (settings.connectionModeEnum == ConnectionMode.tun &&
-          settings.tun.ipv6 == TunSettings.ipv6Vpn) ||
-      settings.xrayCore.dnsQueryStrategy != 'UseIPv4';
+  @visibleForTesting
+  static bool allowsIpv6(AppSettings? settings, {bool? isAndroid}) {
+    if (settings == null) return true;
+    final android = isAndroid ?? Platform.isAndroid;
+    final mode = TunnelSessionBuilder.resolveMode(
+      settings,
+      isAndroid: android,
+    );
+    if (mode == ConnectionMode.tun) {
+      if (settings.tun.ipv6 == TunSettings.ipv6Close ||
+          (android && settings.tun.ipv6 == TunSettings.ipv6Bypass)) {
+        return false;
+      }
+      if (settings.tun.ipv6 == TunSettings.ipv6Vpn) return true;
+    }
+    return settings.xrayCore.dnsQueryStrategy != 'UseIPv4';
+  }
+
+  static bool _allowsIpv6(AppSettings? settings) => allowsIpv6(settings);
 
   static Future<String?> resolveServerAddress(
     String host, {
@@ -195,6 +210,9 @@ class DohLookup {
           ? systemLookup(trimmed)
           : InternetAddress.lookup(
               trimmed,
+              type: allowIpv6
+                  ? InternetAddressType.any
+                  : InternetAddressType.IPv4,
             ).timeout(const Duration(seconds: 3)));
       for (final item in addresses) {
         if (ConfigGeneratorV2.isUsableResolvedServerIpv4(item.address)) {
