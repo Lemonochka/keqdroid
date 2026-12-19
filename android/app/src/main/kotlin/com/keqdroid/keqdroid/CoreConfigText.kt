@@ -78,9 +78,35 @@ internal fun xrayConfigWithTunMtu(text: String): String {
 }
 
 // IPv6 у интерфейса только если Dart пустил его через VPN; адрес лежит в конфиге, чтобы плитка и перезапуск
-// подняли интерфейс так же, а без адреса Android сам закрывает IPv6 (VpnService.Builder.allowFamily)
+// подняли интерфейс так же. Без адреса/маршрута и allowFamily(AF_INET6) Android сам закрывает IPv6 для VPN
+internal fun configAllowsIpv6(root: JSONObject): Boolean {
+    if (root.optBoolean("keqdroid-tun-close-ipv6", false)) return false
+    if (root.has("ipv6") && (root.isNull("ipv6") || !root.optBoolean("ipv6", false))) return false
+    val dns = root.optJSONObject("dns")
+    if (dns != null && dns.has("ipv6") && (dns.isNull("ipv6") || !dns.optBoolean("ipv6", false))) {
+        return false
+    }
+    return true
+}
+
 internal fun tunIpv6Of(text: String, mihomo: Boolean): Pair<String, Int>? {
     val root = JSONObject(text)
+    if (mihomo) {
+        if (root.optBoolean("keqdroid-tun-close-ipv6", false) ||
+            (root.has("ipv6") && (root.isNull("ipv6") || !root.optBoolean("ipv6", false)))
+        ) {
+            return null
+        }
+    } else {
+        val dns = root.optJSONObject("dns")
+        val queryStrategy = dns?.optString("queryStrategy", "")?.trim()?.lowercase()
+        val rules = root.optJSONObject("routing")?.optJSONArray("rules")
+        val closesIpv6 = (0 until (rules?.length() ?: 0)).any { idx ->
+            val r = rules?.optJSONObject(idx) ?: return@any false
+            r.optString("ruleTag") == "tun-ipv6"
+        }
+        if (closesIpv6 && queryStrategy == "useipv4") return null
+    }
     val addresses = if (mihomo) {
         root.optJSONObject("tun")?.optJSONArray("inet6-address")
     } else {
@@ -189,6 +215,7 @@ internal fun usablePhysicalDnsServer(raw: String?): String? {
         }
         if (b0 == 0x20 && b1 == 0x01 && b2 == 0x00 && b3 == 0x02 && b4 == 0x00 && b5 == 0x00) return null
         if (b0 == 0xfc && b1 == 0x00 && (b2 and 0xc0) == 0) return null
+        if (b0 == 0xfd && b1 == 0xfe && b2 == 0xdc && b3 == 0xba && b4 == 0x98 && b5 == 0x76) return null
         return "[${trimmed.lowercase()}]"
     }
     return null
@@ -204,10 +231,21 @@ internal fun mihomoConfigWithPhysicalDns(text: String, physicalDns: List<String>
     val root = runCatching { JSONObject(text) }.getOrNull() ?: return text
     val dns = root.optJSONObject("dns") ?: return text
     val usable = physicalDns.mapNotNull(::usablePhysicalDnsServer).distinct()
+    val ipv6Allowed = configAllowsIpv6(root)
+    val usableV4 = usable.filterNot { it.startsWith("[") }
+    val generalServers = if (ipv6Allowed) usable else usableV4
+    // для разрешения адреса самого прокси-сервера сохраняем IPv6 fallback на IPv6-only/NAT64 сетях
+    val bootstrapServers = if (ipv6Allowed || usableV4.isNotEmpty()) generalServers else usable
     var changed = false
 
     // parseNameServerPolicy принимает и строку, и массив; при отсутствии безопасного физического DNS строку не удаляем, иначе запрос уйдёт в чужой резолвер
-    fun rewrite(obj: JSONObject, key: String, directSuffix: Boolean, scalar: Boolean = false) {
+    fun rewrite(
+        obj: JSONObject,
+        key: String,
+        directSuffix: Boolean,
+        scalar: Boolean = false,
+        servers: List<String> = generalServers,
+    ) {
         fun directSystem(value: Any?): Boolean = value == "system" || value == "system://" ||
             value == "system://#DIRECT" || value == "dhcp://system"
         // transform() в ядре отбрасывает селектор прокси у system-клиента, поэтому system://#VPN нельзя молча превращать в DIRECT
@@ -218,12 +256,12 @@ internal fun mihomoConfigWithPhysicalDns(text: String, physicalDns: List<String>
             else -> if (scalar && system(value)) listOf(value) else return
         }
         if (current.none(::system)) return
-        val usableGroup = usable.isNotEmpty() && current.none { system(it) && !directSystem(it) }
+        val usableGroup = servers.isNotEmpty() && current.none { system(it) && !directSystem(it) }
         val out = LinkedHashSet<Any?>()
         for (entry in current) {
             if (system(entry)) {
                 if (usableGroup) {
-                    for (ip in usable) out.add(if (directSuffix) "$ip#DIRECT" else ip)
+                    for (ip in servers) out.add(if (directSuffix) "$ip#DIRECT" else ip)
                 }
             } else if (usableGroup || (entry is String &&
                     entry.substringBefore("://").lowercase() in setOf("https", "tls", "quic", "rcode") &&
@@ -237,14 +275,23 @@ internal fun mihomoConfigWithPhysicalDns(text: String, physicalDns: List<String>
         changed = true
     }
 
-    rewrite(dns, "nameserver", directSuffix = true)
-    rewrite(dns, "fallback", directSuffix = true)
-    rewrite(dns, "proxy-server-nameserver", directSuffix = false)
-    rewrite(dns, "direct-nameserver", directSuffix = false)
+    rewrite(dns, "nameserver", directSuffix = true, servers = generalServers)
+    rewrite(dns, "fallback", directSuffix = true, servers = generalServers)
+    rewrite(dns, "proxy-server-nameserver", directSuffix = false, servers = bootstrapServers)
+    rewrite(dns, "direct-nameserver", directSuffix = false, servers = generalServers)
     for (section in listOf("nameserver-policy", "proxy-server-nameserver-policy")) {
         val policy = dns.optJSONObject(section) ?: continue
+        val isBootstrap = section == "proxy-server-nameserver-policy"
         val keys = policy.keys().asSequence().filterIsInstance<String>().toList()
-        for (key in keys) rewrite(policy, key, directSuffix = section == "nameserver-policy", scalar = true)
+        for (key in keys) {
+            rewrite(
+                policy,
+                key,
+                directSuffix = !isBootstrap,
+                scalar = true,
+                servers = if (isBootstrap) bootstrapServers else generalServers,
+            )
+        }
     }
     if (!changed) return text
     root.put("dns", dns)

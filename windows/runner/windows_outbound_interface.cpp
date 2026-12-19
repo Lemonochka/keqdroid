@@ -134,11 +134,17 @@ std::wstring FindTunBypassInterface(uint32_t tun_index, bool mihomo_rule) {
           !connected) {
         continue;
       }
-    } else if (!ReadIpInterface(route.InterfaceLuid, AF_INET, &if_metric,
-                                &connected) &&
-               !ReadIpInterface(route.InterfaceLuid, AF_INET6, &if_metric,
-                                &connected)) {
-      continue;
+    } else {
+      if (ifrow.Type == IF_TYPE_SOFTWARE_LOOPBACK ||
+          std::wcsncmp(ifrow.Alias, L"tun-keqdis", 10) == 0) {
+        continue;
+      }
+      if (!ReadIpInterface(route.InterfaceLuid, AF_INET, &if_metric,
+                           &connected) &&
+          !ReadIpInterface(route.InterfaceLuid, AF_INET6, &if_metric,
+                           &connected)) {
+        continue;
+      }
     }
 
     const ULONG metric = route.Metric + if_metric;
