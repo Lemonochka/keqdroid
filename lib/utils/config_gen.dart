@@ -48,6 +48,12 @@ class ConfigGeneratorV2 {
     final tunPassesIpv6 =
         (nativeTunInbound && desktopTun == null && nativeTunIpv6) ||
         (desktopTun != null && desktopTun.captureIpv6 && desktopTun.passIpv6);
+    final tunClosesIpv6 =
+        (nativeTunInbound && desktopTun == null && !nativeTunIpv6) ||
+        (desktopTun != null &&
+            !tunPassesIpv6 &&
+            (desktopTun.captureIpv6 ||
+                settings.tun.ipv6 == TunSettings.ipv6Close));
     final config = _buildXrayConfig(
       input,
       settings,
@@ -69,6 +75,7 @@ class ConfigGeneratorV2 {
       _resolveTargetsAtExits(
         config,
         ipv6: desktopTun?.passIpv6 == true || nativeTunIpv6,
+        strictIpv4: tunClosesIpv6,
       );
     }
     CoreGeodataToken.attachToXrayConfig(
@@ -143,6 +150,7 @@ class ConfigGeneratorV2 {
   static void _resolveTargetsAtExits(
     Map<String, dynamic> config, {
     required bool ipv6,
+    bool strictIpv4 = false,
   }) {
     final outbounds = config['outbounds'];
     if (outbounds is! List) return;
@@ -165,7 +173,9 @@ class ConfigGeneratorV2 {
       }
       final own = o['targetStrategy'];
       if (own is String && own.isNotEmpty) continue;
-      o['targetStrategy'] = ipv6 ? 'UseIP' : 'UseIPv4';
+      o['targetStrategy'] = ipv6
+          ? 'UseIP'
+          : (strictIpv4 ? 'ForceIPv4' : 'UseIPv4');
     }
   }
 
@@ -475,6 +485,13 @@ class ConfigGeneratorV2 {
         (pc != null ? pc.macos : (Platform.isMacOS && !nativeTunInbound));
     final tunInbound = nativeTunInbound || pc != null;
     final passesIpv6 = pingSocksPort == null && tunPassesIpv6;
+    final closesIpv6 =
+        pingSocksPort == null &&
+        tunInbound &&
+        !passesIpv6 &&
+        (pc == null ||
+            pc.captureIpv6 ||
+            settings.tun.ipv6 == TunSettings.ipv6Close);
     final guard = pingSocksPort == null && nativeTunInbound && pc == null
         ? ownerGuard
         : OwnerGuard.off;
@@ -497,6 +514,7 @@ class ConfigGeneratorV2 {
         localInboundsNoAuth: localInboundsNoAuth,
         nativeTunInbound: tunInbound,
         tunPassesIpv6: passesIpv6,
+        tunClosesIpv6: closesIpv6,
         desktopTun: pc,
         macos: isMacos,
         routeServers: routeServers,
@@ -523,6 +541,7 @@ class ConfigGeneratorV2 {
         localInboundsNoAuth: localInboundsNoAuth,
         nativeTunInbound: tunInbound,
         tunPassesIpv6: passesIpv6,
+        tunClosesIpv6: closesIpv6,
         desktopTun: pc,
         macos: isMacos,
         geoIndex: geoIndex,
@@ -547,6 +566,7 @@ class ConfigGeneratorV2 {
         localInboundsNoAuth: localInboundsNoAuth,
         nativeTunInbound: tunInbound,
         tunPassesIpv6: passesIpv6,
+        tunClosesIpv6: closesIpv6,
         desktopTun: pc,
         macos: isMacos,
         routeServers: routeServers,
@@ -765,6 +785,7 @@ class ConfigGeneratorV2 {
     bool localInboundsNoAuth = false,
     bool nativeTunInbound = false,
     bool tunPassesIpv6 = false,
+    bool tunClosesIpv6 = false,
     DesktopTunOptions? desktopTun,
     bool macos = false,
     List<RouteServerOutbound> routeServers = const [],
@@ -813,6 +834,7 @@ class ConfigGeneratorV2 {
       localInboundsNoAuth: localInboundsNoAuth,
       nativeTunInbound: nativeTunInbound,
       tunPassesIpv6: tunPassesIpv6,
+      tunClosesIpv6: tunClosesIpv6,
       desktopTun: pcOrNull(desktopTun, pingSocksPort),
       macos: macos,
       routeServers: routeServers,
@@ -1309,12 +1331,14 @@ class ConfigGeneratorV2 {
   };
 
   // nonIPQuery ядро объявило к удалению, а удалённые поля роняют конфиг; без правил вышел бы пустой ответ вместо REFUSED
-  static Map<String, dynamic> _dnsOutboundSettings() => {
-    'rules': [
-      {'action': 'hijack', 'qType': '1,28'},
-      {'action': 'return', 'rCode': 5},
-    ],
-  };
+  static Map<String, dynamic> _dnsOutboundSettings({bool blockIpv6 = false}) =>
+      {
+        'rules': [
+          if (blockIpv6) {'action': 'return', 'qType': '28', 'rCode': 0},
+          {'action': 'hijack', 'qType': blockIpv6 ? '1' : '1,28'},
+          {'action': 'return', 'rCode': 5},
+        ],
+      };
 
   static bool _fakeDnsApplies(
     AppSettings settings, {
@@ -1325,21 +1349,103 @@ class ConfigGeneratorV2 {
   static List<Map<String, dynamic>> _fakeDnsPool(
     Map<String, dynamic> dns, {
     required bool allowIpv6,
-  }) => switch (dns['queryStrategy']?.toString().toLowerCase()) {
-    'useipv4' => [
-      {'ipPool': kFakeIpRange, 'poolSize': 65535},
-    ],
-    'useipv6' => [
-      {'ipPool': kFakeIpv6Range, 'poolSize': 65535},
-    ],
-    _ when !allowIpv6 => [
-      {'ipPool': kFakeIpRange, 'poolSize': 65535},
-    ],
-    _ => [
-      {'ipPool': kFakeIpRange, 'poolSize': 32768},
-      {'ipPool': kFakeIpv6Range, 'poolSize': 32768},
-    ],
-  };
+  }) {
+    if (!allowIpv6) {
+      return [
+        {'ipPool': kFakeIpRange, 'poolSize': 65535},
+      ];
+    }
+    return switch (dns['queryStrategy']?.toString().toLowerCase()) {
+      'useipv4' => [
+        {'ipPool': kFakeIpRange, 'poolSize': 65535},
+      ],
+      'useipv6' => [
+        {'ipPool': kFakeIpv6Range, 'poolSize': 65535},
+      ],
+      _ => [
+        {'ipPool': kFakeIpRange, 'poolSize': 32768},
+        {'ipPool': kFakeIpv6Range, 'poolSize': 32768},
+      ],
+    };
+  }
+
+  static void _stripIpv6FakeDnsPools(Map<String, dynamic> config) {
+    bool hasIpv6Pool(Object? entry) {
+      if (entry is! Map) return false;
+      for (final kv in entry.entries) {
+        if (CoreConfigGuard.foldGoAsciiKey('${kv.key}') == 'ippool' &&
+            (kv.value?.toString() ?? '').contains(':')) {
+          return true;
+        }
+      }
+      return false;
+    }
+
+    for (final key in const ['fakedns', 'fakeDns']) {
+      final raw = config[key];
+      if (raw is Map) {
+        if (hasIpv6Pool(raw)) {
+          config[key] = [
+            {'ipPool': kFakeIpRange, 'poolSize': 65535},
+          ];
+        }
+      } else if (raw is List) {
+        final kept = <Object?>[
+          for (final entry in raw)
+            if (!hasIpv6Pool(entry)) entry,
+        ];
+        config[key] = kept.isEmpty
+            ? [
+                {'ipPool': kFakeIpRange, 'poolSize': 65535},
+              ]
+            : kept;
+      }
+    }
+  }
+
+  static Map<String, dynamic> _mergeDnsOutboundBlockIpv6(Object? existing) {
+    if (existing is! Map) return _dnsOutboundSettings(blockIpv6: true);
+    final merged = <String, dynamic>{...existing.cast<String, dynamic>()};
+    final rawRules = merged['rules'];
+    if (rawRules is! List || rawRules.isEmpty) {
+      return {...merged, ..._dnsOutboundSettings(blockIpv6: true)};
+    }
+    final first = rawRules.first;
+    final hasLeadingBlock =
+        first is Map &&
+        first['action']?.toString().toLowerCase() == 'return' &&
+        first['qType']?.toString().trim() == '28' &&
+        first['rCode'] == 0 &&
+        first.keys.every((k) {
+          final folded = CoreConfigGuard.foldGoAsciiKey(k.toString());
+          return folded == 'action' || folded == 'qtype' || folded == 'rcode';
+        });
+    final nextRules = <Object?>[
+      if (!hasLeadingBlock) {'action': 'return', 'qType': '28', 'rCode': 0},
+    ];
+    for (final rule in rawRules) {
+      if (rule is! Map) {
+        nextRules.add(rule);
+        continue;
+      }
+      final r = <String, dynamic>{...rule.cast<String, dynamic>()};
+      final qTypeRaw = r['qType']?.toString();
+      if (r['action']?.toString().toLowerCase() == 'hijack' &&
+          qTypeRaw != null &&
+          qTypeRaw.isNotEmpty) {
+        final types = qTypeRaw
+            .split(',')
+            .map((s) => s.trim())
+            .where((s) => s.isNotEmpty && s != '28')
+            .toList();
+        if (types.isEmpty) continue;
+        r['qType'] = types.join(',');
+      }
+      nextRules.add(r);
+    }
+    merged['rules'] = nextRules;
+    return merged;
+  }
 
   // без снифера подменный адрес так и уехал бы на сервер, поэтому тут он включён и при выключенном в настройках
   static Map<String, dynamic> _fakeDnsSniffing(XrayCoreSettings core) {
@@ -1406,6 +1512,7 @@ class ConfigGeneratorV2 {
     bool localInboundsNoAuth = false,
     bool nativeTunInbound = false,
     bool tunPassesIpv6 = false,
+    bool tunClosesIpv6 = false,
     DesktopTunOptions? desktopTun,
     bool macos = false,
     GeoAssetIndex? geoIndex,
@@ -1521,7 +1628,9 @@ class ConfigGeneratorV2 {
     final dnsCore =
         tunPassesIpv6 && settings.xrayCore.dnsQueryStrategy == 'UseIPv4'
         ? settings.xrayCore.copyWith(dnsQueryStrategy: 'UseIP')
-        : settings.xrayCore;
+        : (tunClosesIpv6 && settings.xrayCore.dnsQueryStrategy != 'UseIPv4'
+              ? settings.xrayCore.copyWith(dnsQueryStrategy: 'UseIPv4')
+              : settings.xrayCore);
     final bootstrapDomains = <String>{
       for (final addr in [custom.address, ...allServerAddresses])
         if (addr.trim().replaceAll(RegExp(r'\.+$'), '') case final host
@@ -1674,6 +1783,7 @@ class ConfigGeneratorV2 {
             desktopTun,
             dnsOutTag: interceptDns ? dnsOutTag : null,
             directTag: directTag,
+            blockTag: blockTag ?? _customBlockTag,
             rule: customRule,
           );
     final appendRules = <Map<String, dynamic>>[
@@ -1772,6 +1882,38 @@ class ConfigGeneratorV2 {
         config['fakedns'] = _fakeDnsPool(fakeDnsMap, allowIpv6: tunPassesIpv6);
       }
     }
+    if (tunClosesIpv6) {
+      final dns = config['dns'];
+      if (dns is Map) {
+        final updatedDns = <String, dynamic>{
+          ...dns.cast<String, dynamic>(),
+          'queryStrategy': 'UseIPv4',
+        };
+        final servers = updatedDns['servers'];
+        if (servers is List) {
+          updatedDns['servers'] = [
+            for (final s in servers)
+              if (s is Map &&
+                  s.keys.any(
+                    (k) =>
+                        CoreConfigGuard.foldGoAsciiKey('$k') == 'querystrategy',
+                  ))
+                <String, dynamic>{
+                  for (final kv in s.entries)
+                    '${kv.key}':
+                        CoreConfigGuard.foldGoAsciiKey('${kv.key}') ==
+                            'querystrategy'
+                        ? 'UseIPv4'
+                        : kv.value,
+                }
+              else
+                s,
+          ];
+        }
+        config['dns'] = updatedDns;
+      }
+      _stripIpv6FakeDnsPools(config);
+    }
 
     // только аутбаунды, на которые ссылаются правила: несуществующий тег роняет весь конфиг
     final extraOutbounds = <Map<String, dynamic>>[
@@ -1779,12 +1921,19 @@ class ConfigGeneratorV2 {
       if (usedTags.contains(_customBlockTag))
         {'protocol': 'blackhole', 'tag': _customBlockTag},
       if (usedTags.contains(_customDirectTag))
-        {'protocol': 'freedom', 'tag': _customDirectTag},
+        {
+          'protocol': 'freedom',
+          'tag': _customDirectTag,
+          if (tunClosesIpv6)
+            'streamSettings': {
+              'sockopt': {'domainStrategy': 'ForceIPv4'},
+            },
+        },
       if (usedTags.contains(_customDnsTag))
         {
           'protocol': 'dns',
           'tag': _customDnsTag,
-          'settings': _dnsOutboundSettings(),
+          'settings': _dnsOutboundSettings(blockIpv6: tunClosesIpv6),
         },
       if (settings.xrayCore.udpPerAddress) _udpPerExitMark(),
     ];
@@ -1793,6 +1942,75 @@ class ConfigGeneratorV2 {
         ...(config['outbounds'] as List),
         ...extraOutbounds,
       ];
+    }
+    if (tunClosesIpv6 &&
+        directTag != _customDirectTag &&
+        directTag != custom.primaryOutboundTag) {
+      final outbounds = config['outbounds'] as List;
+      for (var i = 0; i < outbounds.length; i++) {
+        final o = outbounds[i];
+        if (o is Map &&
+            o['tag'] == directTag &&
+            o['protocol']?.toString().toLowerCase() == 'freedom') {
+          final outbound = <String, dynamic>{...o.cast<String, dynamic>()};
+          String? streamKey;
+          for (final k in outbound.keys) {
+            if (CoreConfigGuard.foldGoAsciiKey(k) == 'streamsettings') {
+              streamKey = k;
+              break;
+            }
+          }
+          final targetStreamKey = streamKey ?? 'streamSettings';
+          final rawStream = streamKey == null ? null : outbound[streamKey];
+          final stream = rawStream is Map
+              ? <String, dynamic>{
+                  for (final kv in rawStream.entries)
+                    kv.key.toString(): kv.value,
+                }
+              : <String, dynamic>{};
+          String? sockoptKey;
+          for (final k in stream.keys) {
+            if (CoreConfigGuard.foldGoAsciiKey(k) == 'sockopt') {
+              sockoptKey = k;
+              break;
+            }
+          }
+          final targetSockoptKey = sockoptKey ?? 'sockopt';
+          final rawSockopt = sockoptKey == null ? null : stream[sockoptKey];
+          final sockopt = rawSockopt is Map
+              ? <String, dynamic>{
+                  for (final kv in rawSockopt.entries)
+                    kv.key.toString(): kv.value,
+                }
+              : <String, dynamic>{};
+          final hasStrategy = sockopt.entries.any(
+            (kv) =>
+                CoreConfigGuard.foldGoAsciiKey(kv.key) == 'domainstrategy' &&
+                (kv.value?.toString().trim() ?? '').isNotEmpty,
+          );
+          if (!hasStrategy) {
+            sockopt['domainStrategy'] = 'ForceIPv4';
+            stream[targetSockoptKey] = sockopt;
+            outbound[targetStreamKey] = stream;
+            outbounds[i] = outbound;
+          }
+        }
+      }
+    }
+    if (tunClosesIpv6 && interceptDns) {
+      final outbounds = config['outbounds'] as List;
+      for (var i = 0; i < outbounds.length; i++) {
+        final o = outbounds[i];
+        if (o is Map &&
+            o['tag'] == dnsOutTag &&
+            o['tag'] != _customDnsTag &&
+            o['protocol']?.toString().toLowerCase() == 'dns') {
+          outbounds[i] = <String, dynamic>{
+            ...o.cast<String, dynamic>(),
+            'settings': _mergeDnsOutboundBlockIpv6(o['settings']),
+          };
+        }
+      }
     }
     if (resolvesForIpRules) {
       final outbounds = [...config['outbounds'] as List];
@@ -2749,6 +2967,7 @@ class ConfigGeneratorV2 {
     bool localInboundsNoAuth = false,
     bool nativeTunInbound = false,
     bool tunPassesIpv6 = false,
+    bool tunClosesIpv6 = false,
     DesktopTunOptions? desktopTun,
     bool macos = false,
     List<RouteServerOutbound> routeServers = const [],
@@ -2845,7 +3064,9 @@ class ConfigGeneratorV2 {
 
     final dnsCore = tunPassesIpv6 && core.dnsQueryStrategy == 'UseIPv4'
         ? core.copyWith(dnsQueryStrategy: 'UseIP')
-        : core;
+        : (tunClosesIpv6 && core.dnsQueryStrategy != 'UseIPv4'
+              ? core.copyWith(dnsQueryStrategy: 'UseIPv4')
+              : core);
     final resolvedHosts =
         originalServerAddress.trim().isNotEmpty &&
             !_isIpLiteral(originalServerAddress) &&
@@ -2911,6 +3132,7 @@ class ConfigGeneratorV2 {
           desktopTun,
           dnsOutTag: 'dns-out',
           directTag: 'direct',
+          blockTag: 'block',
           rule: rule,
         ),
       );
@@ -3240,9 +3462,12 @@ class ConfigGeneratorV2 {
       {
         'protocol': 'freedom',
         'tag': 'direct',
-        if (core.concurrentDial)
+        if (core.concurrentDial || (tunClosesIpv6 && !isPingMode))
           'streamSettings': {
-            'sockopt': {'happyEyeballs': _happyEyeballs(core)},
+            'sockopt': {
+              if (tunClosesIpv6 && !isPingMode) 'domainStrategy': 'ForceIPv4',
+              if (core.concurrentDial) 'happyEyeballs': _happyEyeballs(core),
+            },
           },
       },
       {'protocol': 'blackhole', 'tag': 'block'},
@@ -3252,7 +3477,7 @@ class ConfigGeneratorV2 {
         {
           'protocol': 'dns',
           'tag': 'dns-out',
-          'settings': _dnsOutboundSettings(),
+          'settings': _dnsOutboundSettings(blockIpv6: tunClosesIpv6),
         },
       if (!isPingMode && core.udpPerAddress) _udpPerExitMark(),
     ];
@@ -3324,6 +3549,7 @@ class ConfigGeneratorV2 {
     DesktopTunOptions tun, {
     required String? dnsOutTag,
     required String directTag,
+    required String blockTag,
     required Map<String, dynamic> Function(
       String tag,
       Map<String, dynamic> fields,
@@ -3340,6 +3566,9 @@ class ConfigGeneratorV2 {
       tun.managedProcessNames,
       macos: tun.macos,
     );
+    final unnamedSelection =
+        tun.routingMode == AppRoutingMode.onlySelected &&
+        tun.managedProcessNames.every((name) => name.trim().isEmpty);
     return [
       if (dnsOutTag != null)
         fromTun('tun-dns', {
@@ -3375,6 +3604,14 @@ class ConfigGeneratorV2 {
           }),
           AppRoutingMode.allProxy => null,
         },
+      // ставим сразу после DNS, своих и исключённых процессов, но выше direct/private/авторских правил:
+      // TCP режет патч до рукопожатия, а UDP IPv6 иначе ушёл бы по более раннему правилу
+      if (tun.captureIpv6 && !tun.passIpv6 && !unnamedSelection)
+        rule('tun-ipv6', {
+          'inboundTag': [_tunInboundTag],
+          'ip': ['::/0'],
+          'outboundTag': blockTag,
+        }),
     ];
   }
 
@@ -3392,14 +3629,6 @@ class ConfigGeneratorV2 {
         tun.routingMode == AppRoutingMode.onlySelected &&
         tun.managedProcessNames.every((name) => name.trim().isEmpty);
     return [
-      // по тегу tun-ipv6 ядро отвечает сбросом ещё до рукопожатия (tool/patches/xray-tun-refuse-before-handshake.patch),
-      // без этого браузер видел обрыв и на IPv4 не откатывал, жалоба 19.11
-      if (tun.captureIpv6 && !tun.passIpv6)
-        rule('tun-ipv6', {
-          'inboundTag': [_tunInboundTag],
-          'ip': ['::/0'],
-          'outboundTag': blockTag,
-        }),
       // только выбранные без единого имени: всё без правила напрямую, как у mihomo
       if (unnamedSelection)
         rule('tun-unselected', {

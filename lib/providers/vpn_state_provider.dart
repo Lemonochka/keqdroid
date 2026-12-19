@@ -26,6 +26,7 @@ class VpnStateNotifier extends AsyncNotifier<VpnState> {
   bool _cancelRequested = false;
   // сервер выбрали посреди подключения или смены: раньше просьбу теряли, и на экране был новый, а туннель на старом
   bool _followSelection = false;
+  bool _followConfigReconnect = false;
   // тело connect до возврата. _connectInFlight снимает уже событие ядра, и новая попытка шла поверх отменённой
   Future<void>? _attempt;
   // нажатия подключить, отменить, отключить: ждущий очереди connect уступает более позднему
@@ -641,18 +642,25 @@ class VpnStateNotifier extends AsyncNotifier<VpnState> {
     if (!_followSelection || _serverSwitchInProgress || _attempt != null) {
       return;
     }
+    final configChanged = _followConfigReconnect;
     _followSelection = false;
+    _followConfigReconnect = false;
     if (state.value?.status != VpnStatus.connected) return;
     final picked = ref.read(serversProvider).activeServerId;
-    if (picked == null || picked == _live?.serverId) return;
+    if (picked == null) return;
+    if (!configChanged && picked == _live?.serverId) return;
     AppLogger.instance.info(
-      'A server was picked while connecting, moving the tunnel to it',
+      configChanged && picked == _live?.serverId
+          ? 'Settings changed while connecting, reconnecting the tunnel'
+          : 'A server was picked while connecting, moving the tunnel to it',
     );
     try {
       await reconnectToActiveServer();
     } catch (e, st) {
       AppLogger.instance.warn(
-        'Moving to the server picked while connecting failed',
+        configChanged && picked == _live?.serverId
+            ? 'Reconnecting after settings change failed'
+            : 'Moving to the server picked while connecting failed',
         error: e,
         stackTrace: st,
       );
@@ -1179,19 +1187,28 @@ class VpnStateNotifier extends AsyncNotifier<VpnState> {
     final strictRoute = settings.tun.strictRoute;
     // IPv6-адрес на TUN при выключенном в системе IPv6 роняет ядро; строгий маршрут на Linux закрывал IPv6
     // без маршрута (sing-tun, unreachable), теперь так же: захват и блок
-    final captureIpv6 =
+    final desktopTunIpv6Check =
         desktop &&
         tunSession &&
         (settings.tun.ipv6 != TunSettings.ipv6Bypass ||
-            (host.isLinux && strictRoute)) &&
-        await hostHasGlobalIpv6(
-          excludeInterfaceName: desktopTunInterfaceName(),
-        );
+            (host.isLinux && strictRoute));
+    final hasGlobalIpv6 = desktopTunIpv6Check
+        ? await hostHasGlobalIpv6(
+            excludeInterfaceName: desktopTunInterfaceName(),
+          )
+        : false;
     final ipv6ViaVpn =
         tunSession &&
         settings.tun.ipv6 == TunSettings.ipv6Vpn &&
         server.ipv6Exit == true &&
-        (!desktop || captureIpv6);
+        (!desktop || hasGlobalIpv6);
+    final captureIpv6 =
+        desktopTunIpv6Check &&
+        (hasGlobalIpv6 ||
+            (!ipv6ViaVpn &&
+                await hostHasIpv6Stack(
+                  excludeInterfaceName: desktopTunInterfaceName(),
+                )));
     if (!idleSnapshot && tunSession && settings.tun.ipv6 == TunSettings.ipv6Vpn) {
       AppLogger.instance.info(switch ((ipv6ViaVpn, server.ipv6Exit)) {
         (true, _) => 'IPv6 goes through the server: its check found IPv6.',
@@ -1404,6 +1421,7 @@ class VpnStateNotifier extends AsyncNotifier<VpnState> {
   Future<void> cancelConnect() async {
     _intent++;
     _followSelection = false;
+    _followConfigReconnect = false;
     _namesFallback.stop();
     if (!_connectInFlight) {
       await disconnect();
@@ -1430,6 +1448,7 @@ class VpnStateNotifier extends AsyncNotifier<VpnState> {
     _intent++;
     _pinsRunId++;
     _followSelection = false;
+    _followConfigReconnect = false;
     final prevMode = state.value?.activeMode ?? _live?.request.mode;
     _live = null;
     _namesFallback.stop();
@@ -1522,6 +1541,31 @@ class VpnStateNotifier extends AsyncNotifier<VpnState> {
     }
     if (!ref.mounted) return;
     await _followSelectionIfMoved();
+  }
+
+  Future<void> reconnectForTunSettingChange(AppSettings nextSettings) async {
+    if (_serverSwitchInProgress || _connectInFlight || _attempt != null) {
+      final mode =
+          state.value?.activeMode ??
+          _live?.request.mode ??
+          TunnelSessionBuilder.resolveMode(nextSettings);
+      if (mode == ConnectionMode.tun) {
+        _followSelection = true;
+        _followConfigReconnect = true;
+      }
+      return;
+    }
+    final resolvedVpn = state.value ?? await future;
+    if (!ref.mounted) return;
+    final status = resolvedVpn.status;
+    final mode =
+        resolvedVpn.activeMode ??
+        _live?.request.mode ??
+        TunnelSessionBuilder.resolveMode(nextSettings);
+    if (mode == ConnectionMode.tun &&
+        (status == VpnStatus.connected || status == VpnStatus.connecting)) {
+      await reconnectToActiveServer();
+    }
   }
 
   // туннель не снимается, и на время смены трафику некуда уйти мимо него; всё, что задаёт сам туннель

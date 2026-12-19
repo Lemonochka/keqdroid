@@ -1457,8 +1457,29 @@ List<Widget> _ipv6Choice(
       groupValue: !desktop && tun.ipv6 == TunSettings.ipv6Bypass
           ? TunSettings.ipv6Close
           : tun.ipv6,
-      onChanged: (v) {
-        if (v != null) _saveXrayTun(ref, settings, tun.copyWith(ipv6: v));
+      onChanged: (v) async {
+        final latestSettings =
+            ref.read(settingsNotifierProvider).value ?? settings;
+        final latestTun = latestSettings.tun;
+        final effectiveCurrent =
+            !desktop && latestTun.ipv6 == TunSettings.ipv6Bypass
+            ? TunSettings.ipv6Close
+            : latestTun.ipv6;
+        if (v == null || v == effectiveCurrent) return;
+        final vpnNotifier = ref.read(vpnStateProvider.notifier);
+        final nextSettings = latestSettings.copyWith(
+          tun: latestTun.copyWith(ipv6: v),
+        );
+        await _saveXrayTun(ref, latestSettings, nextSettings.tun);
+        try {
+          await vpnNotifier.reconnectForTunSettingChange(nextSettings);
+        } catch (e) {
+          if (context.mounted) {
+            AppSnack.of(
+              context,
+            ).showSnackBar(SnackBar(content: Text(friendlyError(e, context))));
+          }
+        }
       },
       child: Column(
         children: [

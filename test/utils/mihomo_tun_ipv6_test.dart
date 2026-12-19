@@ -73,7 +73,18 @@ void main() {
 
       final rules = _rules(config);
       expect(rules.last, startsWith('MATCH,'));
-      expect(rules[rules.length - 2], MihomoConfigGen.closedTunIpv6Rule);
+      final tunReject = rules.indexOf(MihomoConfigGen.closedTunIpv6Rule);
+      final loopbackDirect = rules.indexOf(
+        MihomoConfigGen.closedLoopbackIpv6Rule,
+      );
+      final anyReject = rules.indexOf(MihomoConfigGen.closedAnyIpv6Rule);
+      final serverDirect = rules.indexOf(
+        'IP-CIDR,198.51.100.41/32,DIRECT,no-resolve',
+      );
+      expect(tunReject, greaterThan(serverDirect));
+      expect(loopbackDirect, tunReject + 1);
+      expect(anyReject, tunReject + 2);
+      expect(anyReject, lessThan(rules.length - 1));
       expect(
         MihomoConfigGen.closedTunIpv6Rule,
         'AND,((IN-TYPE,TUN),(IP-CIDR6,::/0,no-resolve)),REJECT',
@@ -92,7 +103,64 @@ void main() {
       );
       final rules = _rules(own);
       expect(rules.last, startsWith('MATCH,'));
-      expect(rules[rules.length - 2], MihomoConfigGen.closedTunIpv6Rule);
+      expect(rules, contains(MihomoConfigGen.closedTunIpv6Rule));
+      expect(
+        rules.indexOf(MihomoConfigGen.closedTunIpv6Rule),
+        lessThan(rules.indexOf('MATCH,Proxy')),
+      );
+      final keptRules = _rules(kept);
+      expect(
+        keptRules.indexOf(MihomoConfigGen.closedTunIpv6Rule),
+        lessThan(keptRules.indexOf('DOMAIN-SUFFIX,author.example,DIRECT')),
+      );
+      expect(
+        keptRules.indexOf(MihomoConfigGen.closedAnyIpv6Rule),
+        lessThan(keptRules.indexOf('DOMAIN-SUFFIX,author.example,DIRECT')),
+      );
+    });
+
+    test('LAN правила закрывают IPv6 без DIRECT к ::1 до проверки источника', () {
+      final lanRules = MihomoConfigGen.buildLanRules(closeIpv6: true);
+      expect(lanRules.first, MihomoConfigGen.closedAnyIpv6Rule);
+      expect(lanRules, isNot(contains(MihomoConfigGen.closedLoopbackIpv6Rule)));
+      expect(
+        lanRules.any((r) => r.startsWith('SRC-IP-CIDR,')),
+        isTrue,
+      );
+      expect(lanRules.last, 'MATCH,REJECT');
+    });
+
+    test('close режим режет dns.ipv6 и fake-ip-range6 даже при UseIP и в готовом Clash конфиге', () {
+      final config = _build(_pc(TunSettings.ipv6Close), strategy: 'UseIP');
+      expect(config['ipv6'], isTrue);
+      expect((config['dns'] as Map)['ipv6'], isFalse);
+
+      const clashWithDnsV6 = '''
+mode: rule
+dns:
+  enable: true
+  ipv6: true
+  fake-ip-range6: fdfe:dcba:9876::/64
+  nameserver:
+    - https://1.1.1.1/dns-query
+proxies:
+  - name: "NL"
+    type: trojan
+    server: 198.51.100.23
+    port: 443
+    password: password
+    sni: nl.example
+proxy-groups:
+  - name: "Proxy"
+    type: select
+    proxies: ["NL"]
+rules:
+  - MATCH,Proxy
+''';
+      final custom = _build(_pc(TunSettings.ipv6Close), input: clashWithDnsV6);
+      final dns = (custom['dns'] as Map).cast<String, dynamic>();
+      expect(dns['ipv6'], isFalse);
+      expect(dns.containsKey('fake-ip-range6'), isFalse);
     });
   });
 
@@ -121,6 +189,21 @@ void main() {
         strategy: 'UseIP',
       );
       expect(_tun(config)['inet6-address'], [kTunInterfaceIpv6Prefix]);
+    });
+
+    test('на Android без IPv6 ядро отключает ipv6, dns.ipv6 и inet6-address даже при UseIP', () {
+      final config = _build(
+        const MihomoTunOptions(
+          fromFileDescriptor: true,
+          stack: TunSettings.stackGvisor,
+          autoRoute: false,
+          ipv6: null,
+        ),
+        strategy: 'UseIP',
+      );
+      expect(config['ipv6'], isFalse);
+      expect((config['dns'] as Map)['ipv6'], isFalse);
+      expect(_tun(config)['inet6-address'], isEmpty);
     });
   });
 

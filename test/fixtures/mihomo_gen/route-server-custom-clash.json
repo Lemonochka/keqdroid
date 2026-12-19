@@ -71,6 +71,7 @@
     "stack": "gvisor",
     "auto-route": false,
     "auto-detect-interface": false,
+    "inet6-address": [],
     "dns-hijack": [
       "any:53"
     ]

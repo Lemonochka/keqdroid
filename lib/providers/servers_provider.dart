@@ -189,7 +189,11 @@ class ServersNotifier extends Notifier<ServersState> {
     for (final chain in chains) {
       final refreshed = chain.chainConfig!.refreshed(live);
       if (identical(refreshed, chain.chainConfig)) continue;
-      final updated = chain.copyWith(config: refreshed.encode());
+      final updated = chain.copyWith(
+        config: refreshed.encode(),
+        ipv6Exit: null,
+        ipv6CheckedAt: null,
+      );
       try {
         await storage.upsertServer(updated);
       } catch (e, st) {
@@ -249,7 +253,12 @@ class ServersNotifier extends Notifier<ServersState> {
       return server;
     }
 
-    await _updateServer(id, (s) => s.copyWith(config: config));
+    await _updateServer(
+      id,
+      (s) => s.config == config
+          ? s
+          : s.copyWith(config: config, ipv6Exit: null, ipv6CheckedAt: null),
+    );
     return state.servers.firstWhere((s) => s.id == id);
   }
 
@@ -377,6 +386,8 @@ class ServersNotifier extends Notifier<ServersState> {
         configOverridden:
             s.type == ServerItemType.subscription &&
             (s.configOverridden || config != s.config),
+        ipv6Exit: config == s.config ? s.ipv6Exit : null,
+        ipv6CheckedAt: config == s.config ? s.ipv6CheckedAt : null,
       ),
     );
   }
@@ -950,7 +961,11 @@ class ServersNotifier extends Notifier<ServersState> {
         ),
       );
       if (probed.isEmpty || !ref.mounted) return;
-      final merged = await storage.applyIpv6Probe(probed, DateTime.now());
+      final merged = await storage.applyIpv6Probe(
+        probed,
+        DateTime.now(),
+        expectedConfigs: {for (final s in due) s.id: s.config},
+      );
       if (!ref.mounted) return;
       state = state.copyWith(servers: _preserveUnflushedAutoSkip(merged));
       final carrying = probed.values.where((v) => v).length;

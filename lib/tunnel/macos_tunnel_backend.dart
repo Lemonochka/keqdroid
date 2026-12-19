@@ -725,13 +725,19 @@ class MacosTunnelBackend
     if (dns is! Map) return xrayConfig;
     final servers = dns['servers'];
     if (servers is! List) return xrayConfig;
+    final ipv6Allowed =
+        dns['queryStrategy']?.toString().trim().toLowerCase() != 'useipv4';
+    final effectiveUsable = ipv6Allowed
+        ? usable
+        : usable.where((ip) => !ip.startsWith('[')).toList();
 
     var changed = false;
     var needsBootstrapRule = false;
     final rewritten = <Object?>[];
     for (final entry in servers) {
       if (entry is String && entry.trim().toLowerCase() == 'localhost') {
-        for (final ip in usable) {
+        final target = effectiveUsable.isNotEmpty ? effectiveUsable : usable;
+        for (final ip in target) {
           rewritten.add({
             'address': ip,
             'tag': XrayCoreSettings.bootstrapDnsTag,
@@ -745,10 +751,18 @@ class MacosTunnelBackend
         final tag = (rawTag != null && rawTag.isNotEmpty)
             ? rawTag
             : XrayCoreSettings.bootstrapDnsTag;
-        if (tag == XrayCoreSettings.bootstrapDnsTag) {
+        final isBootstrap = tag == XrayCoreSettings.bootstrapDnsTag;
+        if (isBootstrap) {
           needsBootstrapRule = true;
         }
-        for (final ip in usable) {
+        final target = (effectiveUsable.isNotEmpty || !isBootstrap)
+            ? effectiveUsable
+            : usable;
+        if (target.isEmpty) {
+          rewritten.add(entry);
+          continue;
+        }
+        for (final ip in target) {
           rewritten.add(<String, Object?>{
             ...entry.cast<String, Object?>(),
             'address': ip,
@@ -843,6 +857,16 @@ class MacosTunnelBackend
     final rawDns = decoded['dns'];
     if (rawDns is! Map) return mihomoConfig;
     final dns = Map<String, Object?>.from(rawDns.cast());
+    final ipv6Allowed =
+        decoded['keqdroid-tun-close-ipv6'] != true &&
+        decoded['ipv6'] != false &&
+        dns['ipv6'] != false;
+    final usableV4 = usable.where((ip) => !ip.startsWith('[')).toList();
+    final generalServers = ipv6Allowed ? usable : usableV4;
+    // keep IPv6 fallback for proxy-server bootstrap on IPv6-only/NAT64 networks
+    final bootstrapServers = (ipv6Allowed || usableV4.isNotEmpty)
+        ? generalServers
+        : usable;
     var changed = false;
 
     bool isSystemToken(String s) {
@@ -850,14 +874,18 @@ class MacosTunnelBackend
       return v == 'system' || v == 'system://' || v == 'dhcp://system';
     }
 
-    List<String>? rewriteList(Object? rawList, {required bool directSuffix}) {
+    List<String>? rewriteList(
+      Object? rawList, {
+      required bool directSuffix,
+      required List<String> servers,
+    }) {
       if (rawList is! List) return null;
       final out = <String>[];
       var listChanged = false;
       for (final item in rawList) {
         if (item is! String || item.isEmpty) continue;
         if (isSystemToken(item)) {
-          for (final ip in usable) {
+          for (final ip in servers) {
             final formatted = directSuffix ? '$ip#DIRECT' : ip;
             if (!out.contains(formatted)) out.add(formatted);
           }
@@ -867,42 +895,52 @@ class MacosTunnelBackend
         }
       }
       if (!listChanged) return null;
+      if (out.isEmpty) out.add('rcode://server_failure');
       changed = true;
       return out;
     }
 
-    for (final (key, directSuffix) in const [
-      ('nameserver', true),
-      ('fallback', true),
-      ('default-nameserver', false),
-      ('proxy-server-nameserver', false),
-      ('direct-nameserver', false),
+    for (final (key, directSuffix, isBootstrap) in const [
+      ('nameserver', true, false),
+      ('fallback', true, false),
+      ('default-nameserver', false, true),
+      ('proxy-server-nameserver', false, true),
+      ('direct-nameserver', false, false),
     ]) {
-      final next = rewriteList(dns[key], directSuffix: directSuffix);
+      final next = rewriteList(
+        dns[key],
+        directSuffix: directSuffix,
+        servers: isBootstrap ? bootstrapServers : generalServers,
+      );
       if (next != null) dns[key] = next;
     }
 
-    for (final (policyKey, directSuffix) in const [
-      ('nameserver-policy', true),
-      ('proxy-server-nameserver-policy', false),
+    for (final (policyKey, directSuffix, isBootstrap) in const [
+      ('nameserver-policy', true, false),
+      ('proxy-server-nameserver-policy', false, true),
     ]) {
       final rawPolicy = dns[policyKey];
       if (rawPolicy is! Map) continue;
       final policy = Map<String, Object?>.from(rawPolicy.cast());
+      final servers = isBootstrap ? bootstrapServers : generalServers;
       var policyChanged = false;
       for (final entry in rawPolicy.entries) {
         final k = '${entry.key}';
         final val = entry.value;
         if (val is List) {
-          final next = rewriteList(val, directSuffix: directSuffix);
+          final next = rewriteList(
+            val,
+            directSuffix: directSuffix,
+            servers: servers,
+          );
           if (next != null) {
             policy[k] = next;
             policyChanged = true;
           }
         } else if (val is String && isSystemToken(val)) {
-          policy[k] = [
-            for (final ip in usable) directSuffix ? '$ip#DIRECT' : ip,
-          ];
+          policy[k] = servers.isEmpty
+              ? <String>['rcode://server_failure']
+              : [for (final ip in servers) directSuffix ? '$ip#DIRECT' : ip];
           changed = true;
           policyChanged = true;
         }

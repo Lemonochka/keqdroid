@@ -178,6 +178,101 @@ void main() {
       ];
       expect(ruleTags, containsAll(['dns-out-tun', 'dns-out']));
     });
+
+    test('закрытый IPv6 в TUN сбрасывает queryStrategy автора в UseIPv4 и убирает IPv6-пул FakeDNS', () {
+      final c = _gen(
+        jsonEncode({
+          'dns': {
+            'queryStrategy': 'UseIP',
+            'servers': [
+              'fakedns',
+              {'address': '1.1.1.1', 'queryStrategy': 'UseIPv6'},
+            ],
+          },
+          'fakedns': [
+            {'ipPool': kFakeIpRange, 'poolSize': 32768},
+            {'ippool': kFakeIpv6Range, 'poolSize': 32768},
+          ],
+          'outbounds': [
+            {
+              'tag': 'proxy',
+              'protocol': 'freedom',
+              'settings': <String, dynamic>{},
+            },
+            {
+              'tag': 'author-dns',
+              'protocol': 'dns',
+              'settings': {
+                'network': 'tcp',
+                'rules': [
+                  {'action': 'hijack', 'qType': '1,28'},
+                  {'action': 'return', 'rCode': 5},
+                ],
+              },
+            },
+          ],
+        }),
+        const AppSettings(fakeIp: false),
+      );
+      expect((c['dns'] as Map)['queryStrategy'], 'UseIPv4');
+      final srv = ((c['dns'] as Map)['servers'] as List)[1] as Map;
+      expect(srv['queryStrategy'], 'UseIPv4');
+      expect(c['fakedns'], [
+        {'ipPool': kFakeIpRange, 'poolSize': 32768},
+      ]);
+      final dnsOut = (c['outbounds'] as List)
+          .cast<Map<String, dynamic>>()
+          .firstWhere((o) => o['protocol'] == 'dns');
+      expect((dnsOut['settings'] as Map)['network'], 'tcp');
+      expect((dnsOut['settings'] as Map)['rules'], [
+        {'action': 'return', 'qType': '28', 'rCode': 0},
+        {'action': 'hijack', 'qType': '1'},
+        {'action': 'return', 'rCode': 5},
+      ]);
+    });
+
+    test('условное авторское правило AAAA не подавляет общий запрет', () {
+      final c = _gen(
+        jsonEncode({
+          'outbounds': [
+            {
+              'tag': 'proxy',
+              'protocol': 'freedom',
+              'settings': <String, dynamic>{},
+            },
+            {
+              'tag': 'author-dns',
+              'protocol': 'dns',
+              'settings': {
+                'rules': [
+                  {
+                    'action': 'return',
+                    'qType': '28',
+                    'rCode': 0,
+                    'domain': ['only.example'],
+                  },
+                  {'action': 'direct'},
+                ],
+              },
+            },
+          ],
+        }),
+        const AppSettings(fakeIp: false),
+      );
+      final dnsOut = (c['outbounds'] as List)
+          .cast<Map<String, dynamic>>()
+          .firstWhere((o) => o['protocol'] == 'dns');
+      expect((dnsOut['settings'] as Map)['rules'], [
+        {'action': 'return', 'qType': '28', 'rCode': 0},
+        {
+          'action': 'return',
+          'qType': '28',
+          'rCode': 0,
+          'domain': ['only.example'],
+        },
+        {'action': 'direct'},
+      ]);
+    });
   });
 
   test('двойной стек с IPv6 через туннель добавляет пул 2001:2::/48', () {
@@ -207,7 +302,7 @@ void main() {
       {'ipPool': '2001:2::/48', 'poolSize': 32768},
     ]);
 
-    final v6Only = _gen(
+    final v6OnlyClosed = _gen(
       _link,
       const AppSettings(fakeIp: true).copyWith(
         xrayCore: const AppSettings().xrayCore.copyWith(
@@ -215,7 +310,20 @@ void main() {
         ),
       ),
     );
-    expect(v6Only['fakedns'], [
+    expect(v6OnlyClosed['fakedns'], [
+      {'ipPool': kFakeIpRange, 'poolSize': 65535},
+    ]);
+
+    final v6OnlyOpen = _gen(
+      _link,
+      const AppSettings(fakeIp: true).copyWith(
+        xrayCore: const AppSettings().xrayCore.copyWith(
+          dnsQueryStrategy: 'UseIPv6',
+        ),
+      ),
+      nativeTunIpv6: true,
+    );
+    expect(v6OnlyOpen['fakedns'], [
       {'ipPool': '2001:2::/48', 'poolSize': 65535},
     ]);
   });
