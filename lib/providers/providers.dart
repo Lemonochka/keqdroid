@@ -68,6 +68,7 @@ import '../utils/doh_lookup.dart';
 import '../utils/host_ipv6.dart';
 import '../utils/process_name_utils.dart';
 import '../utils/local_vpn_proxy.dart' show localProxyCredentialsSync;
+import '../utils/macos_app_bundle.dart';
 import '../utils/mihomo_api_session.dart';
 import '../utils/mihomo_config_gen.dart';
 import '../utils/off_ui_isolate.dart';

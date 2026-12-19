@@ -24,6 +24,71 @@ abstract final class MacosAppBundle {
     return null;
   }
 
+  static String? _resolveCanonicalPathSync(String path) {
+    try {
+      if (FileSystemEntity.isLinkSync(path)) {
+        return Link(path).resolveSymbolicLinksSync();
+      }
+      if (Directory(path).existsSync()) {
+        return Directory(path).resolveSymbolicLinksSync();
+      }
+    } catch (_) {}
+    return null;
+  }
+
+  // Symlinked and Cryptex-mounted bundles (e.g. /Applications/Safari.app ->
+  // /System/Volumes/Preboot/Cryptexes/App/System/Applications/Safari.app,
+  // JetBrains Toolbox, Setapp, Nix) report their resolved target path from
+  // proc_pidpath(), so process rules must include the canonical .app root too.
+  static String? canonicalBundlePathSync(
+    String raw, {
+    String? Function(String path)? resolveCanonicalPath,
+  }) {
+    final root = bundleRootPath(raw);
+    if (root == null) return null;
+    final resolved = (resolveCanonicalPath ?? _resolveCanonicalPathSync)(root);
+    if (resolved == null || resolved.isEmpty) return null;
+    return bundleRootPath(resolved);
+  }
+
+  static List<String> resolveBundleAliases(
+    Iterable<String> entries, {
+    bool? isMacOS,
+    String? Function(String path)? resolveCanonicalPath,
+  }) {
+    if (!(isMacOS ?? Platform.isMacOS)) return List<String>.of(entries);
+    final out = <String>[];
+    final seenBundleLower = <String>{};
+    final seenExact = <String>{};
+
+    void addEntry(String value) {
+      final trimmed = value.trim();
+      if (trimmed.isEmpty) return;
+      final bundle = bundleRootPath(trimmed);
+      if (bundle != null) {
+        if (seenBundleLower.add(bundle.toLowerCase())) {
+          out.add(trimmed);
+        }
+      } else if (seenExact.add(trimmed)) {
+        out.add(trimmed);
+      }
+    }
+
+    for (final raw in entries) {
+      addEntry(raw);
+      final root = bundleRootPath(raw);
+      if (root == null) continue;
+      final canonical = canonicalBundlePathSync(
+        root,
+        resolveCanonicalPath: resolveCanonicalPath,
+      );
+      if (canonical != null && canonical.toLowerCase() != root.toLowerCase()) {
+        addEntry(canonical);
+      }
+    }
+    return out;
+  }
+
   static Future<String> resolveProcessPath(
     String raw, {
     bool? isMacOS,

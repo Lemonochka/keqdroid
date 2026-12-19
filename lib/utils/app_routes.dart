@@ -52,20 +52,23 @@ class RouteAppRules {
 
   bool get hasProtocol => network != RouteNetwork.any || ports.isNotEmpty;
 
-  RouteAppRules copyWith({String? entries, List<String>? listDomains}) =>
-      RouteAppRules(
-        tag: tag,
-        apps: apps,
-        target: target,
-        serverTag: serverTag,
-        allTraffic: allTraffic,
-        entries: entries ?? this.entries,
-        listDomains: listDomains ?? this.listDomains,
-        network: network,
-        ports: ports,
-        ownOrder: ownOrder,
-        routeId: routeId,
-      );
+  RouteAppRules copyWith({
+    List<String>? apps,
+    String? entries,
+    List<String>? listDomains,
+  }) => RouteAppRules(
+    tag: tag,
+    apps: apps ?? this.apps,
+    target: target,
+    serverTag: serverTag,
+    allTraffic: allTraffic,
+    entries: entries ?? this.entries,
+    listDomains: listDomains ?? this.listDomains,
+    network: network,
+    ports: ports,
+    ownOrder: ownOrder,
+    routeId: routeId,
+  );
 }
 
 // маршрут всех приложений, который едет своим правилом, а не в трёх списках: с протоколом, а при своём

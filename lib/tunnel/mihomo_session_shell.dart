@@ -12,6 +12,9 @@ const _perServerKeys = {
   'rule-providers',
   'sub-rules',
   'hosts',
+  // Release builds attach a per-build signed geodata token; ignoring it here
+  // keeps in-place Mihomo hot-reload working across server/route switches.
+  'keqdroid-geodata',
 };
 
 // серверы DNS и политики по доменам ядро меняет на ходу, а слушатель и подмена адресов принадлежат туннелю
