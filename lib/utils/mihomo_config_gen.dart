@@ -69,6 +69,8 @@ class MihomoTunOptions {
 
   bool get closesIpv6 => ipv6 == TunSettings.ipv6Close;
 
+  bool get closesIpv6Dns => closesIpv6 || (fromFileDescriptor && !passesIpv6);
+
   bool get autoDetectInterface => autoRoute;
 }
 
@@ -251,7 +253,11 @@ class MihomoConfigGen {
         localInboundsNoAuth: localInboundsNoAuth,
         apiPort: apiPort,
         apiSecret: apiSecret,
-        tunIpv6: tun?.takesIpv6 ?? false,
+        tunIpv6: (tun != null && tun.fromFileDescriptor && !tun.passesIpv6)
+            ? false
+            : (tun?.takesIpv6 ?? false),
+        forceDisableIpv6:
+            tun != null && tun.fromFileDescriptor && !tun.passesIpv6,
       ),
       'mode': 'rule',
       'log-level': _logLevel(settings.xrayCore.logLevel),
@@ -272,6 +278,7 @@ class MihomoConfigGen {
         tunIpv6: tun?.passesIpv6 ?? false,
         systemDirectFallback: systemDirectFallback,
         androidTun: tun?.fromFileDescriptor ?? false,
+        closeIpv6Dns: tun?.closesIpv6Dns ?? false,
         ruleLists: ruleLists,
         appRoutes: appRules,
       ),
@@ -342,7 +349,9 @@ class MihomoConfigGen {
     if (tun.macos && tun.autoRoute) 'dns-mode': 'hijack',
     if (tun.strictRoute) 'strict-route': true,
     // пустой список сильнее умолчания ядра, адрес по нему же ставит VpnService на Android
-    if (tun.ipv6 == TunSettings.ipv6Bypass) 'inet6-address': const <String>[],
+    if (tun.ipv6 == TunSettings.ipv6Bypass ||
+        (tun.fromFileDescriptor && !tun.passesIpv6))
+      'inet6-address': const <String>[],
     if (tun.ipv6 == TunSettings.ipv6Vpn)
       'inet6-address': const [kTunInterfaceIpv6Prefix],
     'dns-hijack': const ['any:53'],
@@ -381,7 +390,11 @@ class MihomoConfigGen {
         localInboundsNoAuth: localInboundsNoAuth,
         apiPort: apiPort,
         apiSecret: apiSecret,
-        tunIpv6: tun?.takesIpv6 ?? false,
+        tunIpv6: (tun != null && tun.fromFileDescriptor && !tun.passesIpv6)
+            ? false
+            : (tun?.takesIpv6 ?? false),
+        forceDisableIpv6:
+            tun != null && tun.fromFileDescriptor && !tun.passesIpv6,
       ),
       sniffer: buildSniffer(settings.xrayCore),
       logLevel: _logLevel(settings.xrayCore.logLevel),
@@ -392,11 +405,13 @@ class MihomoConfigGen {
         tunIpv6: tun?.passesIpv6 ?? false,
         systemDirectFallback: systemDirectFallback,
         androidTun: tun?.fromFileDescriptor ?? false,
+        closeIpv6Dns: tun?.closesIpv6Dns ?? false,
         ruleLists: ruleLists,
         appRoutes: appRoutes,
         provider: clash,
       ),
       ownDns: settings.ignoreProviderDns,
+      forceDisableDnsIpv6: tun?.closesIpv6Dns ?? false,
       // правила по процессам раньше авторских: так пользователь решает за свою машину
       prependRules: [
         ?outsideVpnRule(ownerGuard),
@@ -499,6 +514,7 @@ class MihomoConfigGen {
     int? apiPort,
     String apiSecret = '',
     bool tunIpv6 = false,
+    bool forceDisableIpv6 = false,
   }) {
     final creds = Socks5Credentials();
     return <String, dynamic>{
@@ -509,7 +525,9 @@ class MihomoConfigGen {
       'allow-lan': false,
       // глобальный ipv6: false режет AAAA независимо от dns.ipv6, поэтому берём из той же стратегии;
       // он же даёт TUN адрес IPv6 (config.go parseIPV6), а AAAA тогда режет dns.ipv6
-      'ipv6': settings.xrayCore.dnsQueryStrategy != 'UseIPv4' || tunIpv6,
+      'ipv6':
+          !forceDisableIpv6 &&
+          (settings.xrayCore.dnsQueryStrategy != 'UseIPv4' || tunIpv6),
       // глобальная авторизация на socks-port, LAN-листенеры из-под неё выведены своим users
       if (!localInboundsNoAuth)
         'authentication': ['${creds.username}:${creds.password}'],
@@ -726,6 +744,7 @@ class MihomoConfigGen {
     List<RouteAppRules> appRoutes = const [],
     CustomClashConfig? provider,
     bool androidTun = false,
+    bool closeIpv6Dns = false,
   }) {
     final core = settings.xrayCore;
     final servers = dnsServers(core);
@@ -796,7 +815,7 @@ class MihomoConfigGen {
 
     return <String, dynamic>{
       'enable': true,
-      'ipv6': tunIpv6 || core.dnsQueryStrategy != 'UseIPv4',
+      'ipv6': !closeIpv6Dns && (tunIpv6 || core.dnsQueryStrategy != 'UseIPv4'),
       'enhanced-mode': fakeIp ? 'fake-ip' : 'normal',
       if (fakeIp) ...{
         // из него же ядро берёт адрес своего tun-интерфейса, а его мы пускаем мимо туннеля

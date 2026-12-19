@@ -94,6 +94,39 @@ void main() {
       expect(rules.last, startsWith('MATCH,'));
       expect(rules[rules.length - 2], MihomoConfigGen.closedTunIpv6Rule);
     });
+
+    test('close режим режет dns.ipv6 и fake-ip-range6 даже при UseIP и в готовом Clash конфиге', () {
+      final config = _build(_pc(TunSettings.ipv6Close), strategy: 'UseIP');
+      expect(config['ipv6'], isTrue);
+      expect((config['dns'] as Map)['ipv6'], isFalse);
+
+      const clashWithDnsV6 = '''
+mode: rule
+dns:
+  enable: true
+  ipv6: true
+  fake-ip-range6: fdfe:dcba:9876::/64
+  nameserver:
+    - https://1.1.1.1/dns-query
+proxies:
+  - name: "NL"
+    type: trojan
+    server: 198.51.100.23
+    port: 443
+    password: password
+    sni: nl.example
+proxy-groups:
+  - name: "Proxy"
+    type: select
+    proxies: ["NL"]
+rules:
+  - MATCH,Proxy
+''';
+      final custom = _build(_pc(TunSettings.ipv6Close), input: clashWithDnsV6);
+      final dns = (custom['dns'] as Map).cast<String, dynamic>();
+      expect(dns['ipv6'], isFalse);
+      expect(dns.containsKey('fake-ip-range6'), isFalse);
+    });
   });
 
   group('через VPN', () {
@@ -121,6 +154,21 @@ void main() {
         strategy: 'UseIP',
       );
       expect(_tun(config)['inet6-address'], [kTunInterfaceIpv6Prefix]);
+    });
+
+    test('на Android без IPv6 ядро отключает ipv6, dns.ipv6 и inet6-address даже при UseIP', () {
+      final config = _build(
+        const MihomoTunOptions(
+          fromFileDescriptor: true,
+          stack: TunSettings.stackGvisor,
+          autoRoute: false,
+          ipv6: null,
+        ),
+        strategy: 'UseIP',
+      );
+      expect(config['ipv6'], isFalse);
+      expect((config['dns'] as Map)['ipv6'], isFalse);
+      expect(_tun(config)['inet6-address'], isEmpty);
     });
   });
 
