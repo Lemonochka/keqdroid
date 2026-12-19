@@ -47,7 +47,13 @@ src_prepare() {
 
 src_install() {
 	insinto /opt/keqdroid
-	doins -r data lib geoip.dat geosite.dat
+	doins -r data lib
+	local dat
+	for dat in geoip.dat geosite.dat ; do
+		if [[ -f "${dat}" ]] ; then
+			doins "${dat}"
+		fi
+	done
 	exeinto /opt/keqdroid
 	doexe keqdroid mihomo xray
 	dosym -r /opt/keqdroid/keqdroid /usr/bin/keqdroid
