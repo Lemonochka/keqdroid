@@ -1299,9 +1299,27 @@ class CustomXrayConfig {
       final routing = Map<String, dynamic>.from(
         (out['routing'] as Map?)?.cast<String, dynamic>() ?? const {},
       );
+      final guardsTunIpv6 = prependRules.any((r) => r['ruleTag'] == 'tun-ipv6');
+      bool hasTunIpv6Tag(Map<String, dynamic> r) => r.entries.any(
+        (kv) =>
+            CoreConfigGuard.foldGoAsciiKey(kv.key) == 'ruletag' &&
+            kv.value == 'tun-ipv6',
+      );
+      Map<String, dynamic> renameTunIpv6Tag(Map<String, dynamic> r) => {
+        for (final kv in r.entries)
+          kv.key:
+              CoreConfigGuard.foldGoAsciiKey(kv.key) == 'ruletag' &&
+                  kv.value == 'tun-ipv6'
+              ? 'author-tun-ipv6'
+              : kv.value,
+      };
+      final authorRules = <Map<String, dynamic>>[
+        for (final r in _rulesOf(routing) ?? const <Map<String, dynamic>>[])
+          if (guardsTunIpv6 && hasTunIpv6Tag(r)) renameTunIpv6Tag(r) else r,
+      ];
       routing['rules'] = <Map<String, dynamic>>[
         ...prependRules,
-        ...?_rulesOf(routing),
+        ...authorRules,
         ...appendRules,
       ];
       out['routing'] = routing;

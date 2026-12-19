@@ -73,7 +73,18 @@ void main() {
 
       final rules = _rules(config);
       expect(rules.last, startsWith('MATCH,'));
-      expect(rules[rules.length - 2], MihomoConfigGen.closedTunIpv6Rule);
+      final tunReject = rules.indexOf(MihomoConfigGen.closedTunIpv6Rule);
+      final loopbackDirect = rules.indexOf(
+        MihomoConfigGen.closedLoopbackIpv6Rule,
+      );
+      final anyReject = rules.indexOf(MihomoConfigGen.closedAnyIpv6Rule);
+      final serverDirect = rules.indexOf(
+        'IP-CIDR,198.51.100.41/32,DIRECT,no-resolve',
+      );
+      expect(tunReject, greaterThan(serverDirect));
+      expect(loopbackDirect, tunReject + 1);
+      expect(anyReject, tunReject + 2);
+      expect(anyReject, lessThan(rules.length - 1));
       expect(
         MihomoConfigGen.closedTunIpv6Rule,
         'AND,((IN-TYPE,TUN),(IP-CIDR6,::/0,no-resolve)),REJECT',
@@ -92,7 +103,31 @@ void main() {
       );
       final rules = _rules(own);
       expect(rules.last, startsWith('MATCH,'));
-      expect(rules[rules.length - 2], MihomoConfigGen.closedTunIpv6Rule);
+      expect(rules, contains(MihomoConfigGen.closedTunIpv6Rule));
+      expect(
+        rules.indexOf(MihomoConfigGen.closedTunIpv6Rule),
+        lessThan(rules.indexOf('MATCH,Proxy')),
+      );
+      final keptRules = _rules(kept);
+      expect(
+        keptRules.indexOf(MihomoConfigGen.closedTunIpv6Rule),
+        lessThan(keptRules.indexOf('DOMAIN-SUFFIX,author.example,DIRECT')),
+      );
+      expect(
+        keptRules.indexOf(MihomoConfigGen.closedAnyIpv6Rule),
+        lessThan(keptRules.indexOf('DOMAIN-SUFFIX,author.example,DIRECT')),
+      );
+    });
+
+    test('LAN правила закрывают IPv6 без DIRECT к ::1 до проверки источника', () {
+      final lanRules = MihomoConfigGen.buildLanRules(closeIpv6: true);
+      expect(lanRules.first, MihomoConfigGen.closedAnyIpv6Rule);
+      expect(lanRules, isNot(contains(MihomoConfigGen.closedLoopbackIpv6Rule)));
+      expect(
+        lanRules.any((r) => r.startsWith('SRC-IP-CIDR,')),
+        isTrue,
+      );
+      expect(lanRules.last, 'MATCH,REJECT');
     });
 
     test('close режим режет dns.ipv6 и fake-ip-range6 даже при UseIP и в готовом Clash конфиге', () {

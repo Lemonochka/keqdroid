@@ -286,7 +286,8 @@ class MihomoConfigGen {
       if (settings.lanSharing) 'listeners': buildLanListeners(settings),
       if (settings.lanSharing || appRules.isNotEmpty)
         'sub-rules': {
-          if (settings.lanSharing) lanRuleSet: buildLanRules(),
+          if (settings.lanSharing)
+            lanRuleSet: buildLanRules(closeIpv6: tun?.closesIpv6 ?? false),
           ...buildAppRouteSubRules(
             settings,
             appRules,
@@ -431,6 +432,11 @@ class MihomoConfigGen {
         ...routeServerDirectRules(routeServers),
         if (tun != null)
           'IP-CIDR,${clash.tunRange(ownDns: settings.ignoreProviderDns) ?? tunInterfaceRange},DIRECT,no-resolve',
+        if (tun?.closesIpv6 ?? false) ...[
+          closedTunIpv6Rule,
+          closedLoopbackIpv6Rule,
+          closedAnyIpv6Rule,
+        ],
       ],
       appendRules: [
         ...buildUserRules(
@@ -441,7 +447,6 @@ class MihomoConfigGen {
           appRoutes: appRoutes,
           macos: macos,
         ),
-        if (tun?.closesIpv6 ?? false) closedTunIpv6Rule,
         // без финального MATCH несовпавший пакет в режиме rule молча уходит в DIRECT (tunnel.go:709)
         if (settings.ignoreProviderRules || !clash.hasMatchRule)
           'MATCH,${_customFinalTarget(settings, clash, routingMode, managedProcessNames)}',
@@ -493,7 +498,10 @@ class MihomoConfigGen {
           'sub-rules': {
             if (authorSubRules is Map) ...authorSubRules,
             if (settings.lanSharing)
-              lanRuleSet: buildLanRules(target: clash.primaryTarget),
+              lanRuleSet: buildLanRules(
+                target: clash.primaryTarget,
+                closeIpv6: tun?.closesIpv6 ?? false,
+              ),
             ...buildAppRouteSubRules(
               settings,
               appRoutes,
@@ -635,7 +643,11 @@ class MihomoConfigGen {
   ];
 
   // в конце MATCH,REJECT: без него несовпавшее уходит в DIRECT, и раздача становится открытым прокси
-  static List<String> buildLanRules({String target = proxyName}) => [
+  static List<String> buildLanRules({
+    String target = proxyName,
+    bool closeIpv6 = false,
+  }) => [
+    if (closeIpv6) closedAnyIpv6Rule,
     for (final range in _lanSourceRanges) 'SRC-IP-CIDR,$range,$target',
     'MATCH,REJECT',
   ];
@@ -2557,6 +2569,11 @@ class MihomoConfigGen {
       ...routeServerDirectRules(routeServers),
       // адрес своего tun-интерфейса мимо туннеля, иначе обращение к нему уйдёт само в себя
       if (tunOwned) 'IP-CIDR,$tunInterfaceRange,DIRECT,no-resolve',
+      if (closeTunIpv6) ...[
+        closedTunIpv6Rule,
+        closedLoopbackIpv6Rule,
+        closedAnyIpv6Rule,
+      ],
       ...buildUserRules(
         settings,
         proxyTarget: proxyTarget,
@@ -2581,7 +2598,6 @@ class MihomoConfigGen {
 
     return [
       ...rules,
-      if (closeTunIpv6) closedTunIpv6Rule,
       'MATCH,$finalTarget',
     ];
   }
@@ -2599,6 +2615,10 @@ class MihomoConfigGen {
 
   static const closedTunIpv6Rule =
       'AND,((IN-TYPE,TUN),(IP-CIDR6,::/0,no-resolve)),REJECT';
+
+  static const closedLoopbackIpv6Rule = 'IP-CIDR6,::1/128,DIRECT,no-resolve';
+
+  static const closedAnyIpv6Rule = 'IP-CIDR6,::/0,REJECT,no-resolve';
 
   static const visionQuicRejectRule =
       'AND,((NETWORK,udp),(DST-PORT,443)),REJECT';
