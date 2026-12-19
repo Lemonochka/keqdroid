@@ -20,7 +20,12 @@
     },
     {
       "protocol": "freedom",
-      "tag": "keq-direct"
+      "tag": "keq-direct",
+      "streamSettings": {
+        "sockopt": {
+          "domainStrategy": "ForceIPv4"
+        }
+      }
     },
     {
       "protocol": "dns",
