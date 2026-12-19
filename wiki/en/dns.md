@@ -122,9 +122,9 @@ In these two fields a plain name matches only the domain itself, subdomains need
 | `UseIP` | IPv4 and IPv6 |
 | `UseIPv6` | IPv6 only |
 
-`PreferIPv4` and `PreferIPv6` exist only on Xray: the core resolves both kinds of addresses but connects over IPv4 (or IPv6) first, and over the other one only if the site has no such addresses. mihomo only has `UseIPv4` and `UseIP`, and on mihomo `UseIPv4` turns IPv6 off completely, not just in DNS.
+`PreferIPv4` and `PreferIPv6` exist only on Xray: the core resolves both kinds of addresses but connects over IPv4 (or IPv6) first, and over the other one only if the site has no such addresses. On mihomo this selector only offers `UseIPv4` and `UseIP`; in Proxy mode (and IPv4-only Android TUN), `UseIPv4` turns off top-level `ipv6`.
 
-In VPN mode the strategy doesn't decide what happens to IPv6 from programs, on either core. Whether it is blocked, goes through the VPN or (on a PC only) around it is chosen under “IPv6” in “Core settings”.
+In VPN mode, how IPv6 from apps is handled is chosen under “IPv6” in “Core settings” (“Block”, “Through the VPN”, or on a PC only “Around the VPN”). When set to “Block” on a PC and an IPv6 TUN route is installed for the session, mihomo captures IPv6 packets (to reset TCP early and reject UDP), while DNS suppresses `AAAA` answers. In Proxy mode or whenever a domain name is forwarded to the server (Fake IP, destination-overriding sniffing, unless Xray `resolveTargets` enforces `ForceIPv4` in closed TUN), the remote server can still reach the site over its own IPv6 egress (for example, Cloudflare WARP), so an IPv6 leak check can report that server’s IPv6 ASN even with IPv6 blocked on the client.
 
 ## Fake IP
 
