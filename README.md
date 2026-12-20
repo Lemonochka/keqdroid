@@ -172,3 +172,5 @@ Questions and discussion: [Telegram chat](https://t.me/keqdroid).
 ## License
 
 keqdroid is licensed under [AGPL-3.0](LICENSE). The bundled cores keep their upstream licenses: Xray-core (MPL-2.0) and mihomo (GPL-3.0).
+
+**This project stands with Belarus  🇧🇾**
