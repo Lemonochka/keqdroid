@@ -1,10 +1,12 @@
 import 'dart:convert';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:keqdroid/models/app_settings.dart';
 import 'package:keqdroid/tunnel/connection_mode.dart';
 import 'package:keqdroid/tunnel/mihomo_session_shell.dart';
 import 'package:keqdroid/tunnel/tunnel_session_request.dart';
 import 'package:keqdroid/tunnel/vpn_backend.dart';
+import 'package:keqdroid/utils/core_geodata_token.dart';
 
 TunnelSessionRequest _session(
   Map<String, dynamic> config, {
@@ -99,5 +101,33 @@ void main() {
       mihomoConfig: 'proxies: [',
     );
     expect(sameTunnelShell(_session(_config()), broken), isFalse);
+  });
+  test('обновление билета геобаз не меняет TUN, а смена MTU меняет', () {
+    Map<String, dynamic> ticketed(String host, {int mtu = 9000}) {
+      final config = _config(server: host, mtu: mtu);
+      CoreGeodataToken.attachToMihomoConfig(
+        config,
+        const AppSettings(),
+        releaseKey: List.generate(32, (i) => i * 7 + 13),
+        isAndroid: false,
+      );
+      expect(config[CoreGeodataToken.mihomoConfigKey], isNotEmpty);
+      return config;
+    }
+
+    final a = ticketed('a.example.com');
+    final b = ticketed('b.example.com');
+    expect(
+      b[CoreGeodataToken.mihomoConfigKey],
+      isNot(a[CoreGeodataToken.mihomoConfigKey]),
+    );
+    expect(sameTunnelShell(_session(a), _session(b)), isTrue);
+    expect(
+      sameTunnelShell(
+        _session(a),
+        _session(ticketed('b.example.com', mtu: 1500)),
+      ),
+      isFalse,
+    );
   });
 }

@@ -2,6 +2,7 @@ import 'dart:convert';
 
 import 'package:flutter/foundation.dart' show listEquals;
 
+import '../utils/core_geodata_token.dart';
 import 'tunnel_session_request.dart';
 
 const _perServerKeys = {
@@ -12,6 +13,8 @@ const _perServerKeys = {
   'rule-providers',
   'sub-rules',
   'hosts',
+  // билет создаётся заново для нового сервера, но в конфиге остаётся
+  CoreGeodataToken.mihomoConfigKey,
 };
 
 // серверы DNS и политики по доменам ядро меняет на ходу, а слушатель и подмена адресов принадлежат туннелю
