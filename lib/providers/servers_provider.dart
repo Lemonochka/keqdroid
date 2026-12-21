@@ -950,7 +950,11 @@ class ServersNotifier extends Notifier<ServersState> {
         ),
       );
       if (probed.isEmpty || !ref.mounted) return;
-      final merged = await storage.applyIpv6Probe(probed, DateTime.now());
+      final merged = await storage.applyIpv6Probe(
+        probed,
+        DateTime.now(),
+        expectedConfigs: {for (final s in due) s.id: s.config},
+      );
       if (!ref.mounted) return;
       state = state.copyWith(servers: _preserveUnflushedAutoSkip(merged));
       final carrying = probed.values.where((v) => v).length;

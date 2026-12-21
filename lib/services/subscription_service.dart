@@ -2294,8 +2294,9 @@ class SubscriptionService {
         if (live.autoSkip != base.autoSkip) {
           item = item.copyWith(autoSkip: live.autoSkip);
         }
-        if (live.ipv6CheckedAt != base.ipv6CheckedAt ||
-            live.ipv6Exit != base.ipv6Exit) {
+        if (item.config == live.config &&
+            (live.ipv6CheckedAt != base.ipv6CheckedAt ||
+                live.ipv6Exit != base.ipv6Exit)) {
           item = item.copyWith(
             ipv6Exit: live.ipv6Exit,
             ipv6CheckedAt: live.ipv6CheckedAt,

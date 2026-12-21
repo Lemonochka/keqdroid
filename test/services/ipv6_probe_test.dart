@@ -171,4 +171,41 @@ void main() {
     expect(back.ipv6Exit, isFalse);
     expect(back.ipv6CheckedAt, now);
   });
+  test(
+    'смена конфигурации сбрасывает проверку IPv6, переименование её сохраняет',
+    () {
+      for (final value in [true, false]) {
+        final original = _server('a', ipv6: value, checkedAt: now);
+        final changed = original.copyWith(
+          config: "${_server('b').config}#other",
+        );
+        expect(changed.ipv6Exit, isNull);
+        expect(changed.ipv6CheckedAt, isNull);
+        final same = original.copyWith(
+          customName: 'renamed',
+          config: original.config,
+        );
+        expect(same.ipv6Exit, value);
+        expect(same.ipv6CheckedAt, now);
+      }
+    },
+  );
+
+  test('applyIpv6Probe пропускает сервер, если config изменился', () async {
+    final storage = await buildStorageService();
+    final a = _server('a');
+    final b = _server('b');
+    await storage.saveServers([a, b]);
+
+    final out = await storage.applyIpv6Probe(
+      {'a': true, 'b': false},
+      now,
+      expectedConfigs: {'a': '${a.config}#old', 'b': b.config},
+    );
+    final byId = {for (final s in out) s.id: s};
+    expect(byId['a']!.ipv6Exit, isNull);
+    expect(byId['a']!.ipv6CheckedAt, isNull);
+    expect(byId['b']!.ipv6Exit, isFalse);
+    expect(byId['b']!.ipv6CheckedAt, now);
+  });
 }

@@ -167,6 +167,7 @@ class ServerItem {
     Object? namesFallbackAt = _sentinel,
   }) {
     final nextConfig = config ?? this.config;
+    final sameConfig = nextConfig == this.config;
     final nextCustomName = customName == _sentinel
         ? this.customName
         : customName as String?;
@@ -189,15 +190,17 @@ class ServerItem {
           ? this.lastPingType
           : lastPingType as String?,
       pingSamples: pingSamples ?? this.pingSamples,
-      ipv6Exit: ipv6Exit == _sentinel ? this.ipv6Exit : ipv6Exit as bool?,
+      ipv6Exit: ipv6Exit == _sentinel
+          ? (sameConfig ? this.ipv6Exit : null)
+          : ipv6Exit as bool?,
       ipv6CheckedAt: ipv6CheckedAt == _sentinel
-          ? this.ipv6CheckedAt
+          ? (sameConfig ? this.ipv6CheckedAt : null)
           : ipv6CheckedAt as DateTime?,
       namesFallbackAt: namesFallbackAt == _sentinel
           ? this.namesFallbackAt
           : namesFallbackAt as DateTime?,
     );
-    if (nextConfig == this.config) {
+    if (sameConfig) {
       copy
         .._cachedDerivedName = _cachedDerivedName
         .._cachedAddress = _cachedAddress
