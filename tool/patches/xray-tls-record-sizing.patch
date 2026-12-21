@@ -1,0 +1,325 @@
+Disable Go's 1208-byte dynamic TLS record sizing on client connections.
+
+Go's crypto/tls (and its forks in refraction-networking/utls and xtls/reality)
+starts every connection with tcpMSSEstimate = 1208 bytes while
+DynamicRecordSizingDisabled is false. In TLS 1.3 that caps the first encrypted
+application record at 1186 bytes of plaintext (TLSCiphertext.length = 1203,
+1208 bytes on the wire) until 128 KiB have been sent.
+
+Real browsers (BoringSSL, NSS) do not use Go's arithmetic progression, and on
+VLESS over REALITY or plain TLS the 1203-byte cap cuts the initial flight at a
+fixed boundary and splits XTLS-Vision padding across two outer TLS records.
+Setting DynamicRecordSizingDisabled across TLS, uTLS, and REALITY configs lets
+each initial write leave in full up to the standard 16 KiB TLS record limit.
+diff --git a/app/dns/nameserver_doh.go b/app/dns/nameserver_doh.go
+index ed7f184..02f156f 100644
+--- a/app/dns/nameserver_doh.go
++++ b/app/dns/nameserver_doh.go
+@@ -99,7 +99,7 @@ func NewDoHNameServer(url *url.URL, dispatcher routing.Dispatcher, h2c bool, dis
+ 					}
+ 				}
+ 				if !h2c {
+-					conn = utls.UClient(conn, &utls.Config{ServerName: url.Hostname()}, utls.HelloChrome_Auto)
++					conn = utls.UClient(conn, &utls.Config{ServerName: url.Hostname(), DynamicRecordSizingDisabled: true}, utls.HelloChrome_Auto)
+ 					if err := conn.(*utls.UConn).HandshakeContext(ctx); err != nil {
+ 						return nil, err
+ 					}
+diff --git a/app/geodata/download.go b/app/geodata/download.go
+index a783931..d214beb 100644
+--- a/app/geodata/download.go
++++ b/app/geodata/download.go
+@@ -102,7 +102,7 @@ func newClient(baseCtx context.Context, dispatcher routing.Dispatcher, outbound
+ 					return nil, err
+ 				}
+ 				host, _, _ := net.SplitHostPort(address)
+-				tlsConn := utls.UClient(conn, &utls.Config{ServerName: host}, utls.HelloChrome_Auto)
++				tlsConn := utls.UClient(conn, &utls.Config{ServerName: host, DynamicRecordSizingDisabled: true}, utls.HelloChrome_Auto)
+ 				handshakeCtx, cancel := context.WithTimeout(ctx, idleTimeout)
+ 				defer cancel()
+ 				if err := tlsConn.HandshakeContext(handshakeCtx); err != nil {
+diff --git a/transport/internet/reality/config.go b/transport/internet/reality/config.go
+index 4e1b625..634864f 100644
+--- a/transport/internet/reality/config.go
++++ b/transport/internet/reality/config.go
+@@ -28,8 +28,9 @@ func (c *Config) GetREALITYConfig() *reality.Config {
+ 		MaxClientVer: c.MaxClientVer,
+ 		MaxTimeDiff:  time.Duration(c.MaxTimeDiff) * time.Millisecond,
+ 
+-		NextProtos:             nil, // should be nil
+-		SessionTicketsDisabled: true,
++		NextProtos:                  nil, // should be nil
++		SessionTicketsDisabled:      true,
++		DynamicRecordSizingDisabled: true,
+ 
+ 		KeyLogWriter: KeyLogWriterFromConfig(c),
+ 	}
+diff --git a/transport/internet/reality/reality.go b/transport/internet/reality/reality.go
+index 4431a17..e5e8aa8 100644
+--- a/transport/internet/reality/reality.go
++++ b/transport/internet/reality/reality.go
+@@ -145,11 +145,12 @@ func UClient(c net.Conn, config *Config, ctx context.Context, dest net.Destinati
+ 		Config: config,
+ 	}
+ 	utlsConfig := &utls.Config{
+-		VerifyPeerCertificate:  uConn.VerifyPeerCertificate,
+-		ServerName:             config.ServerName,
+-		InsecureSkipVerify:     true,
+-		SessionTicketsDisabled: true,
+-		KeyLogWriter:           KeyLogWriterFromConfig(config),
++		VerifyPeerCertificate:       uConn.VerifyPeerCertificate,
++		ServerName:                  config.ServerName,
++		InsecureSkipVerify:          true,
++		SessionTicketsDisabled:      true,
++		DynamicRecordSizingDisabled: true,
++		KeyLogWriter:                KeyLogWriterFromConfig(config),
+ 	}
+ 	if utlsConfig.ServerName == "" {
+ 		utlsConfig.ServerName = dest.Address.String()
+diff --git a/transport/internet/tls/config.go b/transport/internet/tls/config.go
+index 71bd6ce..eb40caa 100644
+--- a/transport/internet/tls/config.go
++++ b/transport/internet/tls/config.go
+@@ -373,9 +373,10 @@ func (c *Config) GetTLSConfig(opts ...Option) *tls.Config {
+ 
+ 	if c == nil {
+ 		return &tls.Config{
+-			ClientSessionCache:     globalSessionCache,
+-			RootCAs:                root,
+-			SessionTicketsDisabled: true,
++			ClientSessionCache:          globalSessionCache,
++			RootCAs:                     root,
++			SessionTicketsDisabled:      true,
++			DynamicRecordSizingDisabled: true,
+ 		}
+ 	}
+ 
+@@ -385,12 +386,13 @@ func (c *Config) GetTLSConfig(opts ...Option) *tls.Config {
+ 		PinnedPeerCertSha256: c.PinnedPeerCertSha256,
+ 	}
+ 	config := &tls.Config{
+-		Rand:                   randCarrier,
+-		ClientSessionCache:     globalSessionCache,
+-		RootCAs:                root,
+-		NextProtos:             slices.Clone(c.NextProtocol),
+-		SessionTicketsDisabled: !c.EnableSessionResumption,
+-		VerifyPeerCertificate:  randCarrier.verifyPeerCert,
++		Rand:                        randCarrier,
++		ClientSessionCache:          globalSessionCache,
++		RootCAs:                     root,
++		NextProtos:                  slices.Clone(c.NextProtocol),
++		SessionTicketsDisabled:      !c.EnableSessionResumption,
++		DynamicRecordSizingDisabled: true,
++		VerifyPeerCertificate:       randCarrier.verifyPeerCert,
+ 	}
+ 	randCarrier.Config = config
+ 	if len(c.VerifyPeerCertByName) > 0 {
+diff --git a/transport/internet/tls/ech.go b/transport/internet/tls/ech.go
+index 171b60b..98c7111 100644
+--- a/transport/internet/tls/ech.go
++++ b/transport/internet/tls/ech.go
+@@ -219,7 +219,7 @@ func dnsQuery(server string, domain string, sockopt *internet.SocketConfig) ([]b
+ 					}
+ 
+ 					if !h2c {
+-						conn = utls.UClient(conn, &utls.Config{ServerName: host}, utls.HelloChrome_Auto)
++						conn = utls.UClient(conn, &utls.Config{ServerName: host, DynamicRecordSizingDisabled: true}, utls.HelloChrome_Auto)
+ 						if err := conn.(*utls.UConn).HandshakeContext(ctx); err != nil {
+ 							return nil, err
+ 						}
+diff --git a/transport/internet/tls/record_sizing_test.go b/transport/internet/tls/record_sizing_test.go
+new file mode 100644
+index 0000000..4536d42
+--- /dev/null
++++ b/transport/internet/tls/record_sizing_test.go
+@@ -0,0 +1,157 @@
++package tls_test
++
++import (
++	"context"
++	"crypto/ecdsa"
++	"crypto/elliptic"
++	"crypto/rand"
++	gotls "crypto/tls"
++	"crypto/x509"
++	"encoding/binary"
++	"io"
++	"math/big"
++	stdnet "net"
++	"slices"
++	"sync"
++	"testing"
++	"time"
++
++	. "github.com/xtls/xray-core/transport/internet/tls"
++)
++
++type recordRecorder struct {
++	stdnet.Conn
++	mu      sync.Mutex
++	capture bool
++	buf     []byte
++	lengths []int
++}
++
++func (r *recordRecorder) start() {
++	r.mu.Lock()
++	r.capture = true
++	r.mu.Unlock()
++}
++
++func (r *recordRecorder) Write(p []byte) (int, error) {
++	n, err := r.Conn.Write(p)
++	r.mu.Lock()
++	if r.capture && n > 0 {
++		r.buf = append(r.buf, p[:n]...)
++		for len(r.buf) >= 5 {
++			bodyLen := int(binary.BigEndian.Uint16(r.buf[3:5]))
++			if len(r.buf) < 5+bodyLen {
++				break
++			}
++			if r.buf[0] == 0x17 {
++				r.lengths = append(r.lengths, bodyLen)
++			}
++			r.buf = r.buf[5+bodyLen:]
++		}
++	}
++	r.mu.Unlock()
++	return n, err
++}
++
++func (r *recordRecorder) seen() []int {
++	r.mu.Lock()
++	defer r.mu.Unlock()
++	return slices.Clone(r.lengths)
++}
++
++func makeSelfSignedServerConfig(t *testing.T) *gotls.Config {
++	t.Helper()
++	priv, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
++	if err != nil {
++		t.Fatal(err)
++	}
++	tmpl := &x509.Certificate{
++		SerialNumber: big.NewInt(1),
++		DNSNames:     []string{"example.com"},
++		NotBefore:    time.Now().Add(-time.Hour),
++		NotAfter:     time.Now().Add(time.Hour),
++		KeyUsage:     x509.KeyUsageDigitalSignature,
++		ExtKeyUsage:  []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
++	}
++	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &priv.PublicKey, priv)
++	if err != nil {
++		t.Fatal(err)
++	}
++	return &gotls.Config{
++		Certificates:           []gotls.Certificate{{Certificate: [][]byte{der}, PrivateKey: priv}},
++		SessionTicketsDisabled: true,
++	}
++}
++
++func TestDynamicRecordSizingDisabledOnClientAndUTLS(t *testing.T) {
++	serverCfg := makeSelfSignedServerConfig(t)
++
++	cases := []struct {
++		name string
++		dial func(stdnet.Conn) Interface
++	}{
++		{
++			name: "go-tls",
++			dial: func(c stdnet.Conn) Interface {
++				cfg := (&Config{ServerName: "example.com"}).GetTLSConfig()
++				cfg.InsecureSkipVerify = true
++				return Client(c, cfg).(Interface)
++			},
++		},
++		{
++			name: "utls-firefox",
++			dial: func(c stdnet.Conn) Interface {
++				cfg := (&Config{ServerName: "example.com"}).GetTLSConfig()
++				cfg.InsecureSkipVerify = true
++				return UClient(c, cfg, GetFingerprint("firefox")).(Interface)
++			},
++		},
++		{
++			name: "utls-chrome-raw-config",
++			dial: func(c stdnet.Conn) Interface {
++				return UClient(c, &gotls.Config{
++					ServerName:         "example.com",
++					InsecureSkipVerify: true,
++				}, GetFingerprint("chrome")).(Interface)
++			},
++		},
++	}
++
++	payload := make([]byte, 2000)
++	want := []int{2017}
++
++	for _, tc := range cases {
++		t.Run(tc.name, func(t *testing.T) {
++			left, right := stdnet.Pipe()
++			defer right.Close()
++
++			done := make(chan error, 1)
++			go func() {
++				srv := gotls.Server(right, serverCfg)
++				if err := srv.Handshake(); err != nil {
++					done <- err
++					return
++				}
++				_, err := io.Copy(io.Discard, srv)
++				done <- err
++			}()
++
++			rec := &recordRecorder{Conn: left}
++			cli := tc.dial(rec)
++			if err := cli.HandshakeContext(context.Background()); err != nil {
++				t.Fatalf("handshake: %v", err)
++			}
++			rec.start()
++			if _, err := cli.Write(payload); err != nil {
++				t.Fatalf("write: %v", err)
++			}
++			got := rec.seen()
++			_ = cli.Close()
++			<-done
++
++			if !slices.Equal(got, want) {
++				t.Fatalf("application record lengths = %v, want %v (must not split at 1203)", got, want)
++			}
++		})
++	}
++}
+diff --git a/transport/internet/tls/tls.go b/transport/internet/tls/tls.go
+index 07c214b..f5cb374 100644
+--- a/transport/internet/tls/tls.go
++++ b/transport/internet/tls/tls.go
+@@ -71,6 +71,12 @@ func (c *Conn) NegotiatedProtocol() string {
+ 
+ // Client initiates a TLS client handshake on the given connection.
+ func Client(c net.Conn, config *tls.Config) net.Conn {
++	if config == nil {
++		config = &tls.Config{DynamicRecordSizingDisabled: true}
++	} else if !config.DynamicRecordSizingDisabled {
++		config = config.Clone()
++		config.DynamicRecordSizingDisabled = true
++	}
+ 	tlsConn := tls.Client(c, config)
+ 	return &Conn{Conn: tlsConn}
+ }
+@@ -182,6 +188,8 @@ func GeneraticUClient(c net.Conn, config *tls.Config) *utls.UConn {
+ }
+ 
+ func copyConfig(c *tls.Config) *utls.Config {
++	// keqdroid: Go's 1208-byte MSS heuristic caps the first record at 1203 bytes,
++	// splitting Vision padding and leaving a client signature real browsers never emit.
+ 	config := &utls.Config{
+ 		Rand:                           c.Rand,
+ 		RootCAs:                        c.RootCAs,
+@@ -191,6 +199,7 @@ func copyConfig(c *tls.Config) *utls.Config {
+ 		KeyLogWriter:                   c.KeyLogWriter,
+ 		EncryptedClientHelloConfigList: c.EncryptedClientHelloConfigList,
+ 		NextProtos:                     c.NextProtos,
++		DynamicRecordSizingDisabled:    true,
+ 	}
+ 	if c.GetClientCertificate != nil {
+ 		config.GetClientCertificate = func(info *utls.CertificateRequestInfo) (*utls.Certificate, error) {

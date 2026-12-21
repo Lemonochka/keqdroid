@@ -8,6 +8,7 @@ This release builds mihomo with Go 1.26.12 and Xray with Go 1.27.5.
 |---|---|---|---|
 | [REALITY client version](#reality-client-version) | mihomo | everywhere | servers with a minimum client version no longer refuse the connection |
 | [Firefox fingerprint](#firefox-fingerprint) | mihomo | everywhere | REALITY with `fp=firefox` works on updated servers |
+| [early TLS record sizes](#early-tls-record-sizes) | both | everywhere | initial TLS and REALITY flights leave intact without Go's fixed 1203-byte split |
 | [who opened the connection](#who-opened-the-connection) | both | Android | per-app routes work |
 | [package list](#package-list) | mihomo | Android | mihomo's TUN starts at all |
 | [apps outside the VPN](#apps-outside-the-vpn) | both | Android | an excluded app can't learn the server address |
@@ -32,6 +33,12 @@ The patch reports the same version as the Xray bundled with the app. This versio
 The old `fp=firefox` profile in mihomo did not offer `X25519MLKEM768`. This could cause a “REALITY authentication failed” error on servers that require that key exchange group.
 
 keqdroid builds mihomo with the Firefox 148 profile, which supports this group.
+
+## Early TLS record sizes
+
+Go's TLS library and its uTLS forks cap the first encrypted record of a connection at 1203 bytes by default (1208 bytes on the wire) and step the limit up across the first 128 KB sent. Real browsers do not emit that sequence, and on VLESS over REALITY or plain TLS the cap cuts the initial client flight at a fixed boundary and splits XTLS-Vision padding across two outer records.
+
+Both cores disable dynamic record sizing so initial writes leave in a single record up to the standard 16 KB TLS limit.
 
 ## Android
 
