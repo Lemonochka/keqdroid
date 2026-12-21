@@ -74,7 +74,7 @@ With the “Route UDP by each destination address” setting, the path is chosen
 TUN on Windows and Linux used to run on sing-box, now it's Xray's own TUN. What sing-box could do had to be added to Xray:
 
 - **Split tunneling.** “Selected only” sends all other programs around the tunnel, and Xray had no way to say “any program except these”. On Windows program names are now compared case-insensitively, otherwise `winword` didn't match `WINWORD.EXE`. The “Connections” screen shows which program opened a connection.
-- **Ping.** With TUN on, any address, even a nonexistent one, answered `ping` in about 1 ms, because the tunnel itself was answering. Now `ping` and `tracert` show the real network.
+- **Ping.** With TUN on, any address, even a nonexistent one, answered `ping` in about 1 ms, because the tunnel itself was answering. Now `ping` and `tracert` show the real network. When IPv6 is set to “Block”, Xray also blocks IPv6 `ping` requests that enter the TUN interface.
 - **UDP timeout.** The “UDP timeout” setting in TUN closes idle UDP sessions. Xray didn't have this.
 - **Shutdown.** On Windows the core stopped so abruptly that it didn't clean up after itself: traces of the tunnel stayed in network settings and the DNS cache. Now the core stops the same way as on Ctrl+C.
 - **Traffic counters.** The app reads them from the core at a local address that any program on the computer can reach. Xray used to expose extra information about itself there, now only the counters.
