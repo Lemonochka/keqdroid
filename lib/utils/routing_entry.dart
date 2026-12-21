@@ -53,6 +53,22 @@ const Set<String> kBasePrivateRanges = {
   'fe80::/10',
 };
 
+// Только подсети внутри LAN и CGNAT. Маршрут 0.0.0.0/0 не должен уводить роутер в VPN.
+bool isExplicitLanIp(String value) {
+  final parts = value.split('/');
+  final ip = InternetAddress.tryParse(parts.first);
+  if (ip == null) return false;
+  final b = ip.rawAddress;
+  final bits = parts.length == 1
+      ? b.length * 8
+      : int.tryParse(parts.last) ?? -1;
+  if (b.length == 16) return bits >= 7 && (b[0] & 0xfe) == 0xfc;
+  return b[0] == 10 && bits >= 8 ||
+      b[0] == 172 && (b[1] & 240) == 16 && bits >= 12 ||
+      b[0] == 192 && b[1] == 168 && bits >= 16 ||
+      b[0] == 100 && (b[1] & 192) == 64 && bits >= 10;
+}
+
 // В TUN доступны только две штатные базы. Пути из подписки ядру не передаём.
 String? normalizeExtGeoRule(String value) {
   final parts = value.toLowerCase().split(':');

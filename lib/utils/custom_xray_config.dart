@@ -1234,6 +1234,7 @@ class CustomXrayConfig {
     bool ownDns = false,
     List<Map<String, dynamic>> prependRules = const [],
     List<Map<String, dynamic>> appendRules = const [],
+    String? routingDomainStrategy,
     GeoAssetIndex? geoIndex,
     String? domainStrategy,
     Set<String>? domainStrategyHosts,
@@ -1295,15 +1296,22 @@ class CustomXrayConfig {
       out['dns'] = _dnsForCore(out['dns'] as Map);
     }
 
-    if (prependRules.isNotEmpty || appendRules.isNotEmpty) {
+    if (prependRules.isNotEmpty ||
+        appendRules.isNotEmpty ||
+        (routingDomainStrategy != null && routingDomainStrategy.isNotEmpty)) {
       final routing = Map<String, dynamic>.from(
         (out['routing'] as Map?)?.cast<String, dynamic>() ?? const {},
       );
-      routing['rules'] = <Map<String, dynamic>>[
-        ...prependRules,
-        ...?_rulesOf(routing),
-        ...appendRules,
-      ];
+      if (routingDomainStrategy != null && routingDomainStrategy.isNotEmpty) {
+        routing['domainStrategy'] = routingDomainStrategy;
+      }
+      if (prependRules.isNotEmpty || appendRules.isNotEmpty) {
+        routing['rules'] = <Map<String, dynamic>>[
+          ...prependRules,
+          ...?_rulesOf(routing),
+          ...appendRules,
+        ];
+      }
       out['routing'] = routing;
     }
 

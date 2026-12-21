@@ -19,7 +19,7 @@ The order is the same on both cores. Routes within one row are checked in the or
 2. **Your server.** The address of your server, of chain hops and of servers used in “Another server” routes always goes direct. Otherwise the connection to the server would go through the server itself.
 3. **Specific apps.** An app's sites and lists are checked first, then all of its traffic. The home network (router, printer) goes direct even earlier, so a rule like “all of this app's traffic through a server” doesn't affect it.
 4. **Direct.** Unless you've changed the order, it's checked before “Via VPN”: if a site is in both routes, it goes direct.
-5. **Local network.** Addresses like 192.168.x.x and 10.x.x.x always go direct, a route can't send them into the VPN.
+5. **Local network.** Local addresses go direct by default. To reach a work network through the VPN or another server, enter its address or subnet, such as `10.20.0.0/16`. Other local addresses, including your router, still go direct.
 6. **Another server.**
 7. **Via VPN.**
 8. **Everything else.** Catches everything that didn't fit above. Where it goes is up to you: through the VPN, direct or blocked.
@@ -73,6 +73,9 @@ Separate entries with commas, spaces or new lines.
 | `.vk.com`, `*.vk.com` | the same |
 | `ru` | everything ending in .ru |
 | `full:vk.com` | only vk.com, no subdomains |
+| `пример.рф` | the domain and its subdomains, including their Punycode spelling |
+| `keyword:tracker` | any domain name containing `tracker` |
+| `ext:geosite.dat:google`, `ext:geoip.dat:de` | entries from the two built-in databases. Other files are ignored |
 | `regexp:…` | names matching a regular expression |
 | `geosite:google` | a ready-made list of a service's domains |
 | `1.2.3.4`, `2001:db8::1` | a single IPv4 or IPv6 address (brackets `[…]` work too) |

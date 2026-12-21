@@ -2836,10 +2836,7 @@ class MihomoConfigGen {
 
   // тип входа проверяется первым, у остальных процесс не ищется вовсе;
   // порты через /, потому что запятая разрезала бы правило на поля (ParseRulePayload)
-  static String _appRouteCondition(
-    RouteAppRules route, {
-    bool macos = false,
-  }) {
+  static String _appRouteCondition(RouteAppRules route, {bool macos = false}) {
     final parts = [
       if (!route.forAllApps) ...[
         'IN-TYPE,TUN',
@@ -2947,12 +2944,13 @@ class MihomoConfigGen {
       final target = _appRouteTarget(route, proxyTarget);
       final body = _appRouteBody(route, target, suffix);
       if (body.isNotEmpty) {
-        sets[route.tag] =
+        final needBodyQuic =
             quicBlocked &&
-                route.forAllApps &&
-                route.ownOrder &&
-                target == proxyTarget &&
-                _routeCatchesUdp443(route)
+            route.forAllApps &&
+            (route.ownOrder || strategy == 'IPIfNonMatch') &&
+            target == proxyTarget &&
+            _routeCatchesUdp443(route);
+        sets[route.tag] = needBodyQuic
             ? [
                 for (final r in body) ...[_quicRejectRule(r, target), r],
               ]
@@ -2960,7 +2958,17 @@ class MihomoConfigGen {
       }
       final tail = _ipRules(route.entries, target, '');
       if (strategy == 'IPIfNonMatch' && tail.isNotEmpty) {
-        sets[_appRouteIpSet(route)] = tail;
+        final needTailQuic =
+            quicBlocked &&
+            route.forAllApps &&
+            route.ownOrder &&
+            target == proxyTarget &&
+            _routeCatchesUdp443(route);
+        sets[_appRouteIpSet(route)] = needTailQuic
+            ? [
+                for (final r in tail) ...[_quicRejectRule(r, target), r],
+              ]
+            : tail;
       }
     }
     return sets;
@@ -3062,17 +3070,25 @@ class MihomoConfigGen {
       String raw,
       String target,
       String listSet,
-      List<String> listed,
-    ) {
+      List<String> listed, {
+      bool guardQuic = false,
+    }) {
+      void add(String r) {
+        if (guardQuic) rules.add(_quicRejectRule(r, proxyTarget));
+        rules.add(r);
+      }
+
       for (final d in splitDomainsAndIps(_parseRuleList(raw)).domains) {
         if (_domainRuleOrNull(d) case final String dr) {
-          rules.add('$dr,$target');
+          add('$dr,$target');
         }
       }
       if (listed.any(_isCleanDomainToken)) {
-        rules.add('RULE-SET,$listSet,$target');
+        add('RULE-SET,$listSet,$target');
       }
-      rules.addAll(_ipRules(raw, target, inPlace));
+      for (final r in _ipRules(raw, target, inPlace)) {
+        add(r);
+      }
     }
 
     // блокировка действует во всех приложениях, и в тех, у кого свой маршрут
@@ -3089,6 +3105,30 @@ class MihomoConfigGen {
     }
     if (blockedOnly) return rules;
 
+    final quicBlocked =
+        blockQuic && settings.finalOutbound == AppSettings.finalOutboundProxy;
+    final deferQuicBlock = quicBlocked && strategy == 'IPIfNonMatch';
+    for (final route in explicitLanRoutes(
+      apps: appRoutes,
+      servers: routeServers,
+      direct: settings.directRules,
+      proxy: settings.proxyRules,
+      parse: _parseRuleList,
+    )) {
+      final target = _appRouteTarget(route, proxyTarget);
+      for (final ip in _parseRuleList(route.entries)) {
+        final match = 'IP-CIDR,${_cidr(ip)}';
+        final r = _inline(route)
+            ? '$match,$target,no-resolve'
+            : 'AND,((${_appRouteCondition(route, macos: macos)}),($match,no-resolve)),$target';
+        if (quicBlocked &&
+            target == proxyTarget &&
+            _routeCatchesUdp443(route)) {
+          rules.add(_quicRejectRule(r, target));
+        }
+        rules.add(r);
+      }
+    }
     // приватные сети резолва не получают; при маршрутах приложений они стоят раньше них, потому что весь трафик
     // на сервер не должен увозить роутер с принтером
     final privateRanges = [
@@ -3102,8 +3142,6 @@ class MihomoConfigGen {
     rules.addAll(appRules(protoDirect));
     addGroup(settings.directRules, 'DIRECT', directListSet, ruleLists.direct);
     if (appOther.isEmpty) rules.addAll(privateRanges);
-    final quicBlocked =
-        blockQuic && settings.finalOutbound == AppSettings.finalOutboundProxy;
     for (final route in placed) {
       final target = _appRouteTarget(route, proxyTarget);
       if (_inline(route)) {
@@ -3140,11 +3178,22 @@ class MihomoConfigGen {
         server.listDomains,
       );
     }
-    if (quicBlocked) {
-      rules.add(visionQuicRejectRule);
+    if (quicBlocked && !deferQuicBlock) rules.add(visionQuicRejectRule);
+    for (final route in protoVpn) {
+      for (final r in appRules([route])) {
+        if (deferQuicBlock && route.allTraffic && _routeCatchesUdp443(route)) {
+          rules.add(_quicRejectRule(r, proxyTarget));
+        }
+        rules.add(r);
+      }
     }
-    rules.addAll(appRules(protoVpn));
-    addGroup(settings.proxyRules, proxyTarget, proxyListSet, ruleLists.proxy);
+    addGroup(
+      settings.proxyRules,
+      proxyTarget,
+      proxyListSet,
+      ruleLists.proxy,
+      guardQuic: deferQuicBlock,
+    );
 
     if (strategy == 'IPIfNonMatch') {
       // хвост с резолвом у маршрутов приложений своими наборами, за тем же условием
@@ -3164,9 +3213,17 @@ class MihomoConfigGen {
       rules.addAll(_ipRules(settings.directRules, 'DIRECT', ''));
       for (final route in placed) {
         if (_inline(route)) {
-          rules.addAll(
-            _ipRules(route.entries, _appRouteTarget(route, proxyTarget), ''),
-          );
+          final target = _appRouteTarget(route, proxyTarget);
+          final ipRules = _ipRules(route.entries, target, '');
+          if (quicBlocked && target == proxyTarget) {
+            for (final r in ipRules) {
+              rules
+                ..add(_quicRejectRule(r, target))
+                ..add(r);
+            }
+          } else {
+            rules.addAll(ipRules);
+          }
         } else {
           ipTail([route]);
         }
@@ -3174,6 +3231,9 @@ class MihomoConfigGen {
       ipTail(protoServer);
       for (final server in routeServers) {
         rules.addAll(_ipRules(server.entries, server.tag, ''));
+      }
+      if (deferQuicBlock) {
+        rules.add(visionQuicRejectRule);
       }
       ipTail(protoVpn);
       rules.addAll(_ipRules(settings.proxyRules, proxyTarget, ''));

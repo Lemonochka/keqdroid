@@ -434,12 +434,14 @@ void main() {
     );
 
     test(
-      'локальная сеть напрямую, даже если маршрут через VPN поднят наверх',
+      'явный приватный IP в поднятом маршруте идёт через VPN, остальная локалка — напрямую',
       () {
         const lan = TrafficRoute(id: 'lan', sites: '192.168.1.5, nas.example');
         final routes = _placed([lan, _ruDirect]);
-        expect(_x(_xray(routes), ip: '192.168.1.5'), 'direct');
-        expect(_m(_mihomo(routes), ip: '192.168.1.5'), 'DIRECT');
+        expect(_x(_xray(routes), ip: '192.168.1.5'), 'proxy');
+        expect(_m(_mihomo(routes), ip: '192.168.1.5'), MihomoConfigGen.proxyName);
+        expect(_x(_xray(routes), ip: '192.168.1.1'), 'direct');
+        expect(_m(_mihomo(routes), ip: '192.168.1.1'), 'DIRECT');
         expect(_x(_xray(routes), host: 'nas.example'), 'proxy');
       },
     );
@@ -540,7 +542,16 @@ void main() {
       expect(_x(c, host: 'example.ru', net: 'udp'), 'block');
       expect(_x(c, host: 'example.ru'), 'proxy');
       expect(_x(c, host: 'vk.ru', net: 'udp'), 'direct');
-      expect(_x(c, host: 'other.example', net: 'udp'), 'block');
+      // при IPIfNonMatch (в _oneVpn есть IP) block-quic срабатывает после 2-го прохода
+      // резолва, чтобы direct IP-правила не отрезались на 1-м проходе
+      expect(
+        _x(c, host: 'cdn.example', resolvesTo: '198.18.9.9', net: 'udp'),
+        'direct',
+      );
+      expect(
+        _x(c, host: 'other.example', resolvesTo: '93.184.216.34', net: 'udp'),
+        'block',
+      );
       // без перетаскивания то же самое делал общий block-quic
       final before = _xray([_oneVpn], active: vision);
       expect(_x(before, host: 'example.ru', net: 'udp'), 'block');

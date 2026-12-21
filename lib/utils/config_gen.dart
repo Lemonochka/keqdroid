@@ -999,6 +999,25 @@ class ConfigGeneratorV2 {
       }(),
   ];
 
+  static List<Map<String, dynamic>> _lanRules(
+    List<RouteAppRules> routes,
+    String Function(RouteAppRules) target,
+    Map<String, dynamic> Function(String, Map<String, dynamic>) rule, {
+    required bool macos,
+    String? rejectQuicTo,
+  }) => [
+    for (final r in _appRouteRules(
+      routes,
+      target,
+      (tag, fields) => rule('lan-$tag', fields),
+      macos: macos,
+    )) ...[
+      if (rejectQuicTo != null && r['outboundTag'] == rejectQuicTo)
+        ?_quicBlock(r),
+      r,
+    ],
+  ];
+
   // процесс в правиле xray проверяет последним и только у совпавших по сайту,
   // поэтому владельца спрашивают не у каждого соединения
   static List<Map<String, dynamic>> _appRouteRules(
@@ -1535,7 +1554,11 @@ class ConfigGeneratorV2 {
         ? settings.xrayCore.copyWith(dnsQueryStrategy: 'UseIP')
         : settings.xrayCore;
     final bootstrapDomains = <String>{
-      for (final addr in [custom.address, ...allServerAddresses])
+      for (final addr in [
+        custom.address,
+        ...allServerAddresses,
+        for (final r in routeServers) r.address,
+      ])
         if (addr.trim().replaceAll(RegExp(r'\.+$'), '') case final host
             when host.isNotEmpty &&
                 host.toLowerCase() != 'localhost' &&
@@ -1673,11 +1696,40 @@ class ConfigGeneratorV2 {
         },
     ];
 
-    // при авторском IPIfNonMatch ловушка любая сеть отменила бы его же правила по адресу для соединений по домену, см. _wrapConfig
+    List<String> userPlainIps(String raw) =>
+        splitGeoipTokens(splitDomainsAndIps(_parseRuleList(raw)).ips).plainIps;
+    final hasUserIpRules =
+        userPlainIps(
+          settings.directRules,
+        ).any((ip) => !kBasePrivateRanges.contains(ip.trim())) ||
+        userPlainIps(settings.proxyRules).isNotEmpty ||
+        userPlainIps(settings.blockedRules).isNotEmpty ||
+        routeServers.any((r) => _routeServerMatch(r).ips.isNotEmpty) ||
+        appRoutes.any(
+          (r) => _entriesMatch(
+            r.entries,
+            const [],
+          ).ips.any((ip) => !_presetPrivate(r, ip)),
+        );
+
+    // при IPIfNonMatch ловушка любая сеть отменила бы правила по адресу для соединений по домену, см. _wrapConfig
     final authorRouting = custom.json['routing'];
-    final resolvesForIpRules =
-        authorRouting is Map &&
-        authorRouting['domainStrategy'] == 'IPIfNonMatch';
+    final authorStrategy = authorRouting is Map
+        ? authorRouting['domainStrategy']?.toString().trim() ?? ''
+        : '';
+    final userStrategy = settings.xrayCore.routingDomainStrategy;
+    final String? routingDomainStrategyOverride;
+    if (userStrategy != 'AsIs') {
+      routingDomainStrategyOverride = userStrategy;
+    } else if (hasUserIpRules &&
+        (authorStrategy.isEmpty || authorStrategy == 'AsIs')) {
+      routingDomainStrategyOverride = 'IPIfNonMatch';
+    } else {
+      routingDomainStrategyOverride = null;
+    }
+    final effectiveRoutingStrategy =
+        routingDomainStrategyOverride ?? authorStrategy;
+    final resolvesForIpRules = effectiveRoutingStrategy == 'IPIfNonMatch';
     Map<String, dynamic> customRule(String tag, Map<String, dynamic> fields) =>
         {'type': 'field', 'ruleTag': tag, ...fields};
     final desktopHead = desktopTun == null
@@ -1764,6 +1816,7 @@ class ConfigGeneratorV2 {
         ),
       ]),
       appendRules: viaProviderExit(appendRules),
+      routingDomainStrategy: routingDomainStrategyOverride,
       geoIndex: geoIndex,
       domainStrategy: (hasBootstrapDns || customSessionHosts.isNotEmpty)
           ? _dialStrategy(dnsCore)
@@ -1936,6 +1989,20 @@ class ConfigGeneratorV2 {
       ..addAll(_appRouteRules(appBlock, appTarget, rule, macos: macos))
       ..addAll(protocol(RouteTarget.block));
     if (appOther.isNotEmpty) {
+      rules.addAll(
+        _lanRules(
+          explicitLanRoutes(
+            apps: appRoutes,
+            servers: routeServers,
+            direct: settings.directRules,
+            proxy: settings.proxyRules,
+            parse: _parseRuleList,
+          ),
+          appTarget,
+          rule,
+          macos: macos,
+        ),
+      );
       rules.add(
         rule('app-private', {
           'ip': [...kBasePrivateRanges],
@@ -3107,6 +3174,24 @@ class ConfigGeneratorV2 {
       }
       addChainHopDirectRules();
       rules.addAll(_routeServerDirectRules(routes, 'direct', rule));
+      final quicBlocked =
+          settings.finalOutbound == AppSettings.finalOutboundProxy &&
+          _visionRejectsQuic(proxyOutbounds);
+      rules.addAll(
+        _lanRules(
+          explicitLanRoutes(
+            apps: apps,
+            servers: routes,
+            direct: settings.directRules,
+            proxy: settings.proxyRules,
+            parse: _parseRuleList,
+          ),
+          appTarget,
+          rule,
+          macos: macos,
+          rejectQuicTo: quicBlocked ? 'proxy' : null,
+        ),
+      );
       // весь трафик на сервер не должен увозить туда роутер и принтер
       if (appOther.isNotEmpty) {
         rules.add(
@@ -3140,9 +3225,6 @@ class ConfigGeneratorV2 {
           'outboundTag': 'direct',
         }),
       );
-      final quicBlocked =
-          settings.finalOutbound == AppSettings.finalOutboundProxy &&
-          _visionRejectsQuic(proxyOutbounds);
       // общий block-quic стоит ниже и этих правил уже не увидит, поэтому QUIC режется у каждого, что ведёт в proxy
       for (final route in placed) {
         final own = _appRouteRules([route], appTarget, rule, macos: macos);
@@ -3157,7 +3239,9 @@ class ConfigGeneratorV2 {
         ..addAll(_routeServerRules(routes, rule));
       // vision отвергает UDP/443 только после полного TCP+TLS до сервера, и каждый повтор QUIC стоил рукопожатия;
       // только при глобальном прокси, вариант -udp443 не трогаем
-      if (quicBlocked) {
+      final resolveFirst =
+          quicBlocked && effectiveDomainStrategy == 'IPIfNonMatch';
+      if (quicBlocked && !resolveFirst) {
         rules.add(
           rule('block-quic', {
             'network': 'udp',
@@ -3166,12 +3250,27 @@ class ConfigGeneratorV2 {
           }),
         );
       }
-      rules.addAll(protocol(RouteTarget.vpn));
-      if (proxyDomains.isNotEmpty) {
-        rules.add(
+      for (final r in [
+        ...protocol(RouteTarget.vpn),
+        if (proxyDomains.isNotEmpty)
           rule('proxy-domains', {
             'domain': proxyDomains,
             'outboundTag': 'proxy',
+          }),
+      ]) {
+        if (resolveFirst) {
+          if (_quicBlock(r) case final q?) rules.add(q);
+        }
+        rules.add(r);
+      }
+      // Без ip блокировка совпадает до второго прохода и отрезает прямой QUIC по адресу.
+      if (resolveFirst) {
+        rules.add(
+          rule('block-quic', {
+            'network': 'udp',
+            'port': '443',
+            'ip': ['0.0.0.0/0', '::/0'],
+            'outboundTag': 'block',
           }),
         );
       }

@@ -2,6 +2,7 @@ import '../models/traffic_route.dart';
 import '../tunnel/connection_mode.dart';
 import 'process_name_utils.dart';
 import 'route_servers.dart';
+import 'routing_entry.dart';
 import 'split_tunneling_entries.dart';
 import 'traffic_routes.dart';
 
@@ -174,4 +175,65 @@ List<String> appsOutsideSplit(
     ];
   }
   return const [];
+}
+
+List<RouteAppRules> explicitLanRoutes({
+  required List<RouteAppRules> apps,
+  required List<RouteServerOutbound> servers,
+  required String direct,
+  required String proxy,
+  required List<String> Function(String) parse,
+}) {
+  final result = <RouteAppRules>[];
+  void add(RouteAppRules r) {
+    if (r.allTraffic) return;
+    final ips = splitDomainsAndIps(
+      parse(r.entries),
+    ).ips.where(isExplicitLanIp).toList();
+    if (ips.isEmpty) return;
+    result.add(r.copyWith(entries: ips.join(', '), listDomains: const []));
+  }
+
+  for (final r in apps) {
+    if (!r.forAllApps && r.target != RouteTarget.block) add(r);
+  }
+  void group(
+    String tag,
+    String entries,
+    RouteTarget target, [
+    String server = '',
+  ]) {
+    add(
+      RouteAppRules(
+        tag: tag,
+        apps: const [],
+        target: target,
+        entries: entries,
+        serverTag: server,
+      ),
+    );
+  }
+
+  final before = result.length;
+  for (final r in apps) {
+    if (r.forAllApps && !r.ownOrder && r.target == RouteTarget.direct) add(r);
+  }
+  group('direct', direct, RouteTarget.direct);
+  for (final r in apps) {
+    if (r.forAllApps && r.ownOrder) add(r);
+  }
+  for (final r in apps) {
+    if (r.forAllApps && !r.ownOrder && r.target == RouteTarget.server) add(r);
+  }
+  for (final s in servers) {
+    group(s.tag, s.entries, RouteTarget.server, s.tag);
+  }
+  for (final r in apps) {
+    if (r.forAllApps && !r.ownOrder && r.target == RouteTarget.vpn) add(r);
+  }
+  group('proxy', proxy, RouteTarget.vpn);
+  if (result.skip(before).every((r) => r.target == RouteTarget.direct)) {
+    result.removeRange(before, result.length);
+  }
+  return result;
 }
