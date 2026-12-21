@@ -35,40 +35,40 @@ class CoreGeodataToken {
   };
 
   static const _kdfIv = <int>[
-    0x9d4b7c21,
-    0x3e6f1a85,
-    0xc7295e0b,
-    0x51a8d43f,
-    0xe2039b6d,
-    0x74c18f52,
-    0x1b8e63a9,
-    0xa5f027c4,
+    0xb479d265,
+    0x4ca61e9b,
+    0x83e54b1c,
+    0x2f6d93a4,
+    0xd91a6c53,
+    0x67b2c84e,
+    0x1e5c8a79,
+    0xca3471d6,
   ];
 
   static const _trIv = <int>[
-    0x63e19a4d,
-    0xb82c705f,
-    0x2f94d813,
-    0xd07a35e6,
-    0x48b51c97,
-    0xf162a90e,
-    0x8c3d472b,
-    0x19e8f635,
+    0x56c3a91e,
+    0x9b4e72c5,
+    0x3d81e64b,
+    0xe4295b73,
+    0x71a6d38c,
+    0xc8531e69,
+    0x2a9c67d4,
+    0x8f1b4c5a,
   ];
 
   static const _roundRc = <int>[
-    0x243f6a88,
-    0x85a308d3,
-    0x13198a2e,
-    0x03707344,
-    0xa4093822,
-    0x299f31d0,
-    0x082efa98,
-    0xec4e6c89,
-    0x452821e6,
-    0x38d01377,
-    0xbe5466cf,
-    0x34e90c6c,
+    0x6d3a9c51,
+    0xb28e47a3,
+    0x49c5d16e,
+    0xd71b8394,
+    0x36e92c75,
+    0x94a75e2b,
+    0x5c82b4d9,
+    0xe1649a3c,
+    0x7a3d61b8,
+    0x2e95c74d,
+    0xa84b3967,
+    0x53d18e92,
   ];
 
   @visibleForTesting
