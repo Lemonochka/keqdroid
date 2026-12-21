@@ -25,6 +25,7 @@ Future<bool> putMihomoConfig({
   required int port,
   required String secret,
   required String config,
+  bool closeConnections = true,
 }) async {
   final payloadBytes = config.length >= _offUiReloadThresholdChars
       ? await OffUiIsolate.run(
@@ -71,6 +72,8 @@ Future<bool> putMihomoConfig({
       AppLogger.instance.warn('mihomo reload failed', error: e);
       return false;
     }
+
+    if (!closeConnections) return true;
 
     // открытые соединения ушли бы дожидаться конца на прежнем сервере
     try {

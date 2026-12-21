@@ -24,6 +24,7 @@ import 'desktop_traffic_stats.dart';
 import 'local_proxy_probe.dart';
 import 'macos_core_paths.dart';
 import 'macos_elevation.dart';
+import 'macos_mihomo_dns.dart';
 import 'macos_system_proxy.dart';
 import 'mihomo_hot_reload.dart';
 import 'mihomo_tun_ready.dart';
@@ -59,6 +60,8 @@ class MacosTunnelBackend
   bool _systemProxyApplied = false;
   Future<void>? _coreOutputDone;
   List<String> _lastPhysicalDns = const [];
+  MacosMihomoDnsWatch? _dnsWatch;
+  Future<bool>? _reloadPending;
 
   @override
   ConnectionMode? get activeMode => _activeMode;
@@ -318,8 +321,9 @@ class MacosTunnelBackend
       await MacosCorePaths.xrayExecutable();
     }
 
+    final physicalDns = isTun ? await _detectPhysicalDns() : const <String>[];
     final rawMihomoConfig = isTun
-        ? injectMihomoPhysicalDns(effectiveConfig, await _detectPhysicalDns())
+        ? injectMihomoPhysicalDns(effectiveConfig, physicalDns)
         : effectiveConfig;
 
     final mihomoLog = await prepareMihomoDesktopSessionAsync(
@@ -360,6 +364,7 @@ class MacosTunnelBackend
       if (!ready) {
         throw VpnStartException(_tunStartError(_xrayLog, core: 'mihomo'));
       }
+      _watchPhysicalDns(effectiveConfig, physicalDns, rawMihomoConfig);
       return;
     }
 
@@ -743,11 +748,16 @@ class MacosTunnelBackend
             'tag': XrayCoreSettings.bootstrapDnsTag,
           });
         }
+        // оставляем localhost запасным: патч xray-macos-system-dns обновляет его при смене сети и после сна
+        rewritten.add(entry);
         changed = true;
         needsBootstrapRule = true;
       } else if (entry is Map &&
           (entry['address'] as String?)?.trim().toLowerCase() == 'localhost') {
-        final rawTag = (entry['tag'] as String?)?.trim();
+        final original = Map<String, Object?>.from(
+          entry.cast<String, Object?>(),
+        );
+        final rawTag = (original['tag'] as String?)?.trim();
         final tag = (rawTag != null && rawTag.isNotEmpty)
             ? rawTag
             : XrayCoreSettings.bootstrapDnsTag;
@@ -763,12 +773,13 @@ class MacosTunnelBackend
           continue;
         }
         for (final ip in target) {
-          rewritten.add(<String, Object?>{
-            ...entry.cast<String, Object?>(),
-            'address': ip,
-            'tag': tag,
-          });
+          // finalQuery держит только последний резолвер группы
+          rewritten.add(
+            <String, Object?>{...original, 'address': ip, 'tag': tag}
+              ..remove('finalQuery'),
+          );
         }
+        rewritten.add(original);
         changed = true;
       } else {
         rewritten.add(entry);
@@ -1409,15 +1420,20 @@ class MacosTunnelBackend
   }
 
   @override
-  Future<bool> reloadMihomoConfig(TunnelSessionRequest request) async {
+  Future<bool> reloadMihomoConfig(TunnelSessionRequest request) {
+    if (_reloadPending != null || stoppingSession) return Future.value(false);
+    return _reloadPending = _reload(
+      request,
+    ).whenComplete(() => _reloadPending = null);
+  }
+
+  Future<bool> _reload(TunnelSessionRequest request) async {
     final config = request.mihomoConfig;
     final dir = _sessionDir;
-    final api = MihomoApiSession();
-    final port = api.port;
     if (_mihomoProcess == null ||
         stoppingSession ||
         dir == null ||
-        port == null ||
+        MihomoApiSession().port == null ||
         config == null ||
         config.isEmpty ||
         request.mode != _activeMode) {
@@ -1436,21 +1452,76 @@ class MacosTunnelBackend
     } on VpnStartException {
       return false;
     }
+    await _dnsWatch?.close();
+    _dnsWatch = null;
     final effectiveConfig = _viaService && isTun
         ? _geodataHelper.attachToReloadConfig(config)
         : config;
+    final physicalDns = isTun ? await _detectPhysicalDns() : const <String>[];
     final rawConfig = isTun
-        ? injectMihomoPhysicalDns(effectiveConfig, await _detectPhysicalDns())
+        ? injectMihomoPhysicalDns(effectiveConfig, physicalDns)
         : effectiveConfig;
+    if (!await _applyMihomoConfig(rawConfig, dir, closeConnections: true)) {
+      return false;
+    }
+    if (isTun) {
+      _watchPhysicalDns(effectiveConfig, physicalDns, rawConfig);
+    }
+    return true;
+  }
+
+  void _watchPhysicalDns(
+    String template,
+    List<String> initial,
+    String applied,
+  ) {
+    final dir = _sessionDir;
+    if (dir == null || stoppingSession || _mihomoProcess == null) return;
+    if (template == applied &&
+        (initial.isNotEmpty || !template.toLowerCase().contains('system'))) {
+      return;
+    }
+    var current = applied;
+    _dnsWatch = MacosMihomoDnsWatch(
+      initial: initial,
+      detect: _detectPhysicalDns,
+      apply: (next) async {
+        final updated = injectMihomoPhysicalDns(template, next);
+        if (updated == template || updated == current) return true;
+        if (!await _applyMihomoConfig(updated, dir, closeConnections: false)) {
+          return false;
+        }
+        current = updated;
+        return true;
+      },
+    );
+  }
+
+  Future<bool> _applyMihomoConfig(
+    String rawConfig,
+    Directory dir, {
+    required bool closeConnections,
+  }) async {
+    bool active() =>
+        !stoppingSession &&
+        identical(dir, _sessionDir) &&
+        _mihomoProcess != null;
+    final api = MihomoApiSession();
+    final port = api.port;
+    if (!active() || port == null) return false;
+    final isTun = _activeMode == ConnectionMode.tun;
     final mihomoLog = await prepareMihomoDesktopSessionAsync(
       rawConfig,
       assertSafeForElevated: _viaService && isTun,
     );
-    if (!await putMihomoConfig(
-      port: port,
-      secret: api.secret,
-      config: mihomoLog.config,
-    )) {
+    if (!active() ||
+        !await putMihomoConfig(
+          port: port,
+          secret: api.secret,
+          config: mihomoLog.config,
+          closeConnections: closeConnections,
+        ) ||
+        !active()) {
       return false;
     }
     xrayLogThreshold = mihomoLog.threshold;
@@ -1463,6 +1534,14 @@ class MacosTunnelBackend
   Future<void> stopSessionInner({bool emitStates = true}) async {
     final wasTun = _activeMode == ConnectionMode.tun;
     stopStatsLoop();
+    try {
+      await _reloadPending;
+    } catch (e) {
+      AppLogger.instance.debug('Mihomo reload interrupted by stop', error: e);
+    }
+    await _dnsWatch?.close();
+    _dnsWatch = null;
+    _lastPhysicalDns = const [];
     final logs = exportSessionLogs(maxLines: 2000);
     if (logs.trim().isNotEmpty && logs.trim() != '(no process output)') {
       lastSessionLogs = logs;

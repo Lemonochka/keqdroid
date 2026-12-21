@@ -415,7 +415,7 @@ resolver #2
       );
     });
 
-    test('injectXrayPhysicalDns replaces localhost entries and adds bootstrap direct rule', () {
+    test('injectXrayPhysicalDns prepends physical DNS and retains localhost as trailing fallback with finalQuery', () {
       final input = jsonEncode({
         'dns': {
           'servers': [
@@ -431,6 +431,7 @@ resolver #2
               'skipFallback': true,
               'finalQuery': true,
             },
+            'localhost',
           ],
         },
         'outbounds': [
@@ -449,17 +450,36 @@ resolver #2
                 MacosTunnelBackend.injectXrayPhysicalDns(input, [
                   '172.19.0.1',
                   '192.168.1.1',
+                  '77.88.8.8',
                 ]),
               )
               as Map<String, dynamic>;
 
       final servers = (out['dns'] as Map)['servers'] as List;
-      expect(servers, hasLength(3));
+      // Group 1 (2 static + localhost), proxy DoH, Group 2 (2 static + localhost), String localhost (2 static + localhost)
+      expect(servers, hasLength(10));
       expect((servers[0] as Map)['address'], '192.168.1.1');
       expect((servers[0] as Map)['tag'], XrayCoreSettings.bootstrapDnsTag);
       expect((servers[0] as Map)['domains'], ['domain:ru', 'domain:yandex.ru']);
-      expect((servers[2] as Map)['address'], '192.168.1.1');
-      expect((servers[2] as Map)['finalQuery'], isTrue);
+      expect((servers[1] as Map)['address'], '77.88.8.8');
+      expect((servers[2] as Map)['address'], 'localhost');
+      expect((servers[2] as Map)['domains'], ['domain:ru', 'domain:yandex.ru']);
+
+      expect((servers[3] as Map)['address'], 'https://1.1.1.1/dns-query');
+
+      // finalQuery must be removed from preceding static entries and kept only on the trailing localhost
+      expect((servers[4] as Map)['address'], '192.168.1.1');
+      expect((servers[4] as Map).containsKey('finalQuery'), isFalse);
+      expect((servers[5] as Map)['address'], '77.88.8.8');
+      expect((servers[5] as Map).containsKey('finalQuery'), isFalse);
+      expect((servers[6] as Map)['address'], 'localhost');
+      expect((servers[6] as Map)['finalQuery'], isTrue);
+      expect((servers[6] as Map)['skipFallback'], isTrue);
+
+      // Bare string 'localhost' also keeps trailing 'localhost' fallback
+      expect((servers[7] as Map)['address'], '192.168.1.1');
+      expect((servers[8] as Map)['address'], '77.88.8.8');
+      expect(servers[9], 'localhost');
 
       final rules = (out['routing'] as Map)['rules'] as List;
       expect((rules.first as Map)['inboundTag'], [
@@ -542,8 +562,9 @@ resolver #2
               )
               as Map<String, dynamic>;
       final xrayServers = (xrayOut['dns'] as Map)['servers'] as List;
-      expect(xrayServers, hasLength(1));
-      expect((xrayServers.single as Map)['address'], '192.168.1.1');
+      expect(xrayServers, hasLength(2));
+      expect((xrayServers.first as Map)['address'], '192.168.1.1');
+      expect((xrayServers.last as Map)['address'], 'localhost');
 
       final mihomoInput = jsonEncode({
         'ipv6': true,
