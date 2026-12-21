@@ -174,6 +174,62 @@ String? _shown(ProviderContainer c) => c.read(serversProvider).activeServerId;
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
+  Future<void> changeIpv6(ProviderContainer c) async {
+    await c.read(vpnStateProvider.notifier).setTunIpv6('vpn');
+  }
+
+  Future<void> selectTun(ProviderContainer c) async {
+    final old = await c.read(settingsNotifierProvider.future);
+    await c
+        .read(settingsNotifierProvider.notifier)
+        .save(old.copyWith(connectionMode: 'tun', connectionModeChosen: true));
+  }
+
+  test('смена IPv6 перестраивает активный TUN ровно один раз', () async {
+    final b = _GatedBackend();
+    final c = await _ready(b);
+    await selectTun(c);
+    await c.read(vpnStateProvider.notifier).connect();
+    expect(b.runningMode, ConnectionMode.tun);
+    b.calls.clear();
+    await changeIpv6(c);
+    await changeIpv6(c);
+    expect(b.calls, ['stop', 'start a']);
+  });
+
+  test('смена IPv6 во время старта применяется после него', () async {
+    final b = _GatedBackend();
+    final c = await _ready(b);
+    await selectTun(c);
+    final gate = b.hold();
+    final pending = c.read(vpnStateProvider.notifier).connect();
+    await b.entered.future;
+    await changeIpv6(c);
+    expect(b.calls, isEmpty);
+    gate.complete();
+    await pending;
+    expect(b.calls, ['start a', 'stop', 'start a']);
+  });
+
+  for (final connected in [true, false]) {
+    test(
+      'смена IPv6 не запускает TUN поверх прокси или без подключения ($connected)',
+      () async {
+        final b = _GatedBackend();
+        final c = await _ready(b);
+        if (connected) {
+          await c.read(vpnStateProvider.notifier).connect();
+          expect(b.runningMode, ConnectionMode.proxy);
+        } else {
+          await selectTun(c);
+        }
+        b.calls.clear();
+        await changeIpv6(c);
+        expect(b.calls, isEmpty);
+      },
+    );
+  }
+
   test('сервер выбрали посреди подключения: туннель доезжает до него', () async {
     final backend = _GatedBackend();
     final container = await _ready(backend);
