@@ -3319,7 +3319,7 @@ class ConfigGeneratorV2 {
     }
   }
 
-  // впереди всего, как решал sing-box до xray: сначала DNS любой программы в перехват, потом кому туннель вообще не положен
+  // системный DNS на адресе TUN нужен и исключённым программам
   static List<Map<String, dynamic>> _desktopTunHeadRules(
     DesktopTunOptions tun, {
     required String? dnsOutTag,
@@ -3340,9 +3340,14 @@ class ConfigGeneratorV2 {
       tun.managedProcessNames,
       macos: tun.macos,
     );
+    final splitDns =
+        selected.isNotEmpty &&
+        tun.routingMode == AppRoutingMode.allExceptSelected;
     return [
       if (dnsOutTag != null)
         fromTun('tun-dns', {
+          if (splitDns)
+            'ip': const ['$kTunInterfaceAddress/32', '$kTunDnsAddress/32'],
           'port': '53',
           'network': 'tcp,udp',
           'outboundTag': dnsOutTag,
@@ -3375,6 +3380,12 @@ class ConfigGeneratorV2 {
           }),
           AppRoutingMode.allProxy => null,
         },
+      if (splitDns && dnsOutTag != null)
+        fromTun('tun-dns-any', {
+          'port': '53',
+          'network': 'tcp,udp',
+          'outboundTag': dnsOutTag,
+        }),
     ];
   }
 

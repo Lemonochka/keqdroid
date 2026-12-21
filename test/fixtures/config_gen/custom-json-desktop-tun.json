@@ -164,6 +164,10 @@
         "inboundTag": [
           "tun-in"
         ],
+        "ip": [
+          "172.19.0.1/32",
+          "172.19.0.2/32"
+        ],
         "port": "53",
         "network": "tcp,udp",
         "outboundTag": "keq-dns-out"
@@ -191,6 +195,16 @@
           "steam.exe"
         ],
         "outboundTag": "keq-direct"
+      },
+      {
+        "type": "field",
+        "ruleTag": "tun-dns-any",
+        "inboundTag": [
+          "tun-in"
+        ],
+        "port": "53",
+        "network": "tcp,udp",
+        "outboundTag": "keq-dns-out"
       },
       {
         "type": "field",

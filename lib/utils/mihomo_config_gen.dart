@@ -181,6 +181,10 @@ class MihomoConfigGen {
 
     // fake-ip держится на перехвате DNS из tun-блока, без своего туннеля подменный адрес некому вернуть
     final fakeIp = settings.fakeIp && tun != null;
+    final splitDns =
+        processRules &&
+        effectiveRoutingMode == AppRoutingMode.allExceptSelected &&
+        managedProcessNames.any((name) => name.trim().isNotEmpty);
 
     final authored = CustomClashConfig.tryParse(input);
     final parsedClash = geoIndex == null
@@ -204,6 +208,7 @@ class MihomoConfigGen {
         managedProcessNames: managedProcessNames,
         appProcessName: appProcessName,
         processRules: processRules,
+        splitDns: splitDns,
         fakeIp: fakeIp,
         windows: windows,
         macos: isMacos,
@@ -275,7 +280,7 @@ class MihomoConfigGen {
         ruleLists: ruleLists,
         appRoutes: appRules,
       ),
-      if (tun != null) 'tun': buildTun(tun),
+      if (tun != null) 'tun': buildTun(tun, splitDns: splitDns),
       if (settings.lanSharing) 'listeners': buildLanListeners(settings),
       if (settings.lanSharing || appRules.isNotEmpty)
         'sub-rules': {
@@ -289,7 +294,11 @@ class MihomoConfigGen {
             macos: isMacos,
           ),
         },
-      'proxies': [...proxies, ...buildRouteServerProxies(routeServers)],
+      'proxies': [
+        ...proxies,
+        ...buildRouteServerProxies(routeServers),
+        if (splitDns) const {'name': _tunDnsName, 'type': 'dns'},
+      ],
       if (buildRouteServerGroups(routeServers).isNotEmpty)
         'proxy-groups': buildRouteServerGroups(routeServers),
       if (!ruleLists.isEmpty || routeServers.isNotEmpty || appRules.isNotEmpty)
@@ -307,6 +316,7 @@ class MihomoConfigGen {
         managedProcessNames: processRules ? managedProcessNames : const [],
         appProcessName: processRules ? appProcessName : '',
         tunOwned: tun != null,
+        splitDns: splitDns,
         closeTunIpv6: tun?.closesIpv6 ?? false,
         windows: windows,
         macos: isMacos,
@@ -326,12 +336,35 @@ class MihomoConfigGen {
     return built;
   }
 
+  static const _tunDnsName = 'keq-tun-dns';
+
+  static String _tunDnsRule(String name) =>
+      'AND,((IN-TYPE,TUN),(DST-PORT,53)),$name';
+
+  // Не меняем имена узлов и групп автора, на них могут ссылаться другие правила.
+  static String _availableDnsName(CustomClashConfig clash) {
+    final names = <String>{};
+    for (final section in ['proxies', 'proxy-groups']) {
+      final entries = clash.map[section];
+      if (entries is! List) continue;
+      for (final entry in entries.whereType<Map<dynamic, dynamic>>()) {
+        final name = entry['name'];
+        if (name is String) names.add(name.trim());
+      }
+    }
+    var candidate = _tunDnsName;
+    for (var i = 1; names.contains(candidate); i++) {
+      candidate = '$_tunDnsName-$i';
+    }
+    return candidate;
+  }
+
   // адрес интерфейса не задать, mihomo считает его из dns.fake-ip-range даже без fake-ip;
   // поэтому готовность туннеля проверяем по имени, а не по адресу
-
   static Map<String, dynamic> buildTun(
-    MihomoTunOptions tun,
-  ) => <String, dynamic>{
+    MihomoTunOptions tun, {
+    bool splitDns = false,
+  }) => <String, dynamic>{
     'enable': true,
     if (tun.device != null && tun.device!.isNotEmpty) 'device': tun.device,
     'stack': tun.stack,
@@ -345,7 +378,8 @@ class MihomoConfigGen {
     if (tun.ipv6 == TunSettings.ipv6Bypass) 'inet6-address': const <String>[],
     if (tun.ipv6 == TunSettings.ipv6Vpn)
       'inet6-address': const [kTunInterfaceIpv6Prefix],
-    'dns-hijack': const ['any:53'],
+    // виртуальный DNS sing-tun перехватывает всегда, any:53 обошёл бы правила по процессам
+    'dns-hijack': splitDns ? const <String>[] : const ['any:53'],
   };
 
   static Map<String, dynamic> _buildCustom(
@@ -362,6 +396,7 @@ class MihomoConfigGen {
     List<String> managedProcessNames = const [],
     String appProcessName = '',
     bool processRules = false,
+    bool splitDns = false,
     bool fakeIp = false,
     bool? windows,
     bool macos = false,
@@ -373,6 +408,7 @@ class MihomoConfigGen {
   }) {
     final authorProviders = clash.map['rule-providers'];
     final authorSubRules = clash.map['sub-rules'];
+    final dnsName = splitDns ? _availableDnsName(clash) : null;
     return clash.buildSessionConfig(
       inbound: _inbound(
         settings,
@@ -409,6 +445,7 @@ class MihomoConfigGen {
             windows: windows,
             macos: macos,
           ),
+        if (dnsName != null) _tunDnsRule(dnsName),
         ...buildServerDirectRules(
           serverAddress: clash.address,
           resolvedServerIp: resolvedServerIp,
@@ -431,7 +468,10 @@ class MihomoConfigGen {
         if (settings.ignoreProviderRules || !clash.hasMatchRule)
           'MATCH,${_customFinalTarget(settings, clash, routingMode, managedProcessNames)}',
       ],
-      extraProxies: buildRouteServerProxies(routeServers),
+      extraProxies: [
+        ...buildRouteServerProxies(routeServers),
+        if (dnsName != null) {'name': dnsName, 'type': 'dns'},
+      ],
       extraGroups: buildRouteServerGroups(routeServers),
       extra: {
         if (!ruleLists.isEmpty ||
@@ -471,7 +511,7 @@ class MihomoConfigGen {
         if (settings.xrayCore.udpPerAddress) udpPerExitKey: true,
         if (ownerGuard != OwnerGuard.off) ownerGuardKey: ownerGuard.name,
         if (tun?.closesIpv6 ?? false) closeTunIpv6Key: true,
-        if (tun != null) 'tun': buildTun(tun),
+        if (tun != null) 'tun': buildTun(tun, splitDns: splitDns),
         if (settings.lanSharing) 'listeners': buildLanListeners(settings),
         // наборы автора остаются: его правила на них ссылаются
         if (settings.lanSharing || appRoutes.isNotEmpty)
@@ -2499,6 +2539,7 @@ class MihomoConfigGen {
     List<String> managedProcessNames = const [],
     String appProcessName = '',
     bool tunOwned = false,
+    bool splitDns = false,
     bool closeTunIpv6 = false,
     bool? windows,
     bool? macos,
@@ -2520,6 +2561,7 @@ class MihomoConfigGen {
         windows: windows,
         macos: isMacos,
       ),
+      if (splitDns) _tunDnsRule(_tunDnsName),
       ...buildUserRules(
         settings,
         proxyTarget: proxyTarget,
