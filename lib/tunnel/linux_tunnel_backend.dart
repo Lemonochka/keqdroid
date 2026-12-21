@@ -920,7 +920,11 @@ else
   as_owner cat -- "$SB" >"$RUN/$NAME" && chmod 0755 "$RUN/$NAME" || exit 5
   SB=$RUN/$NAME
   if [ ! -x "$SB" ]; then
-    mkdir -p -m 0755 "$STAGE" && mv -f "$SB" "$STAGE/$NAME" && chmod 0755 "$STAGE/$NAME" || exit 5
+    if ! mkdir -p -m 0755 "$STAGE"; then
+      STAGE=/var/lib/keqdroid/run-$OWNER
+      mkdir -p -m 0755 "$STAGE" || exit 5
+    fi
+    mv -f "$SB" "$STAGE/$NAME" && chmod 0755 "$STAGE/$NAME" || exit 5
     SB=$STAGE/$NAME
     [ -e /sys/fs/selinux/enforce ] && restorecon -RF /usr/local/libexec/keqdroid 2>/dev/null || true
   fi
@@ -1061,18 +1065,18 @@ polkit.addRule(function(action, subject) {
         if (value != null)
           "as_owner test -f ${_shellQuote(value)} && as_owner cat -- ${_shellQuote(value)} > '$_trustedCoresDir/$key' && chmod 0755 '$_trustedCoresDir/$key' || exit 5",
     ].join('\n');
-    final run = runAfter ? "set +e\nexec '$_polkitHelperPath' \"\$@\"\n" : '';
     // <<'EOF' в кавычках: $1 и $(...) пишутся в файл буквально
-    return '''
-$_rootPathLine
-set -e
+    const prepare = '''
+mkdir -p /usr/local/lib/keqdroid '$_trustedCoresDir' &&
+  [ -w /usr/local/lib/keqdroid ] && [ -w '$_trustedCoresDir' ] &&
+  mkdir -p /etc/polkit-1/rules.d && [ -w /etc/polkit-1/rules.d ]''';
+    final installSteps = '''
 OWNER="\${PKEXEC_UID:-\$(id -u)}"
 case "\$OWNER" in ''|*[!0-9]*) exit 5 ;; esac
 command -v setpriv >/dev/null 2>&1 || exit 5
 GID=\$(getent passwd "\$OWNER" | cut -d: -f4)
 case "\$GID" in ''|*[!0-9]*) exit 5 ;; esac
 as_owner() { setpriv --reuid="\$OWNER" --regid="\$GID" --clear-groups "\$@"; }
-mkdir -p /usr/local/lib/keqdroid '$_trustedCoresDir'
 rm -rf '$_legacyPolkitHelperPath' '$_legacyTrustedCoresDir'
 $installCores
 cat > '$_polkitHelperPath' <<'KEQDROID_HELPER_EOF'
@@ -1080,7 +1084,6 @@ $helper
 KEQDROID_HELPER_EOF
 chmod 0755 '$_polkitHelperPath'
 chown root:root '$_polkitHelperPath' 2>/dev/null || true
-mkdir -p /etc/polkit-1/rules.d
 cat > '$_polkitRulePath' <<'KEQDROID_RULE_EOF'
 $_polkitRuleContent
 KEQDROID_RULE_EOF
@@ -1097,8 +1100,20 @@ if [ -e /sys/fs/selinux/enforce ]; then
   restorecon -RF /usr/local/libexec/keqdroid /usr/local/lib/keqdroid '$_polkitRulePath' 2>/dev/null || true
   [ -f '$_polkitPolicyPath' ] && restorecon -F '$_polkitPolicyPath' 2>/dev/null || true
   chcon -R -h -t bin_t '$_trustedCoresDir' 2>/dev/null || true
+fi''';
+    const start = '$_rootPathLine\nset -e';
+    if (!runAfter) return '$start\n$prepare || exit 1\n$installSteps\n';
+
+    // #42: если системные каталоги закрыты для записи, используем уже полученное разрешение
+    return '''
+$start
+if $prepare; then
+$installSteps
+  exec '$_polkitHelperPath' "\$@"
 fi
-$run''';
+set +e
+echo '[wrap] passwordless TUN unavailable, using one-off authorization' >&2
+$_tunWrapperBody''';
   }
 
   @visibleForTesting

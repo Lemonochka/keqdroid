@@ -1,5 +1,21 @@
+import 'dart:convert';
+import 'dart:io';
+
 import 'package:flutter_test/flutter_test.dart';
 import 'package:keqdroid/tunnel/linux_tunnel_backend.dart';
+import 'package:path/path.dart' as p;
+
+String? _findPosixSh() {
+  final candidates = <String>[
+    if (!Platform.isWindows) '/bin/sh',
+    if (Platform.isWindows) r'C:\Program Files\Git\bin\sh.exe',
+    if (Platform.isWindows) r'C:\Program Files\Git\usr\bin\sh.exe',
+  ];
+  for (final sh in candidates) {
+    if (File(sh).existsSync()) return sh;
+  }
+  return null;
+}
 
 // Беспарольный TUN держится на строках, которые живут в трёх местах: теле
 // обёртки, правиле polkit и проверке, установлено ли. Разойдись они, и
@@ -129,6 +145,7 @@ void main() {
           'else\n  as_owner cat -- "\$SB" >"\$RUN/\$NAME" && chmod 0755 "\$RUN/\$NAME" || exit 5\n  SB=\$RUN/\$NAME\n  if [ ! -x "\$SB" ]; then',
         ),
       );
+      expect(body, contains(r'STAGE=/var/lib/keqdroid/run-$OWNER'));
       expect(body, contains(r'SB=$STAGE/$NAME'));
       expect(body, contains(r'rm -rf "$STAGE"'));
     });
@@ -142,14 +159,115 @@ void main() {
   });
 
   group('the first password sets up passwordless TUN', () {
-    test('and runs the core through the new helper right away', () async {
-      final script = await LinuxTunnelBackend.installScriptForTest(
-        runAfter: true,
-      );
-      expect(script, contains("cat > '$helper'"));
-      expect(script, contains('#!/bin/sh\n$body'));
-      expect(script.trimRight(), endsWith("exec '$helper' \"\$@\""));
-    });
+    test(
+      'and runs the core through the new helper right away, falling back on read-only FS',
+      () async {
+        final script = await LinuxTunnelBackend.installScriptForTest(
+          runAfter: true,
+        );
+        expect(script, contains("cat > '$helper'"));
+        expect(script, contains('#!/bin/sh\n$body'));
+        expect(script.trimRight(), endsWith(body.trimRight()));
+        // Linux MAX_ARG_STRLEN is 128 KiB per argv entry; stay well under it.
+        expect(utf8.encode(script).length, lessThan(65536));
+      },
+    );
+
+    test(
+      'install script stays valid POSIX sh and falls back cleanly when install fails',
+      () async {
+        final sh = _findPosixSh();
+        if (sh == null) return;
+        final tmp = Directory.systemTemp.createTempSync('keq_ro_tun_test_');
+        addTearDown(() {
+          if (tmp.existsSync()) tmp.deleteSync(recursive: true);
+        });
+
+        final installOnly = await LinuxTunnelBackend.installScriptForTest(
+          runAfter: false,
+        );
+        final installAndRun = await LinuxTunnelBackend.installScriptForTest(
+          runAfter: true,
+        );
+
+        for (final (name, src) in [
+          ('off.sh', installOnly),
+          ('on.sh', installAndRun),
+        ]) {
+          final f = File(p.join(tmp.path, name))..writeAsStringSync(src);
+          final res = Process.runSync(sh, ['-n', f.path]);
+          expect(
+            res.exitCode,
+            0,
+            reason: 'sh -n failed for $name: ${res.stderr}',
+          );
+        }
+
+        const libDir = './usr-local-lib';
+        const binDir = './usr-local-libexec';
+        const rulesDir = './polkit-rules';
+        const actionsDir = './polkit-actions';
+        const marker = './fallback-ran';
+        const helperMarker = './helper-exec';
+        File file(String name) => File(p.join(tmp.path, name));
+        ProcessResult run(File script) =>
+            Process.runSync(sh, [script.path], workingDirectory: tmp.path);
+
+        String remap(String src) => src
+            .replaceAll('/usr/local/lib/keqdroid', libDir)
+            .replaceAll('/usr/local/libexec/keqdroid', binDir)
+            .replaceAll('/etc/polkit-1/rules.d', rulesDir)
+            .replaceAll('/usr/share/polkit-1/actions', actionsDir)
+            .replaceAll('command -v setpriv >/dev/null 2>&1 || exit 5', 'true')
+            .replaceAll('getent passwd "\$OWNER" | cut -d: -f4', 'echo 0')
+            .replaceAll(
+              'as_owner() { setpriv --reuid="\$OWNER" --regid="\$GID" --clear-groups "\$@"; }',
+              'as_owner() { "\$@"; }',
+            );
+
+        await file(libDir).writeAsString('read-only /usr/local');
+        final offScript = File(p.join(tmp.path, 'run_off.sh'))
+          ..writeAsStringSync(remap(installOnly));
+        expect(run(offScript).exitCode, isNonZero);
+
+        final fallbackPos = installAndRun.lastIndexOf(body);
+        expect(fallbackPos, greaterThan(0));
+        final withStubFallback =
+            '${installAndRun.substring(0, fallbackPos)}'
+            "echo fallback > '$marker'; exit 0\n";
+        final onRemapped = remap(withStubFallback).replaceAll(
+          "exec '$libDir/core-tun-root' \"\$@\"",
+          "echo helper > '$helperMarker'; exit 0",
+        );
+        final onScript = File(p.join(tmp.path, 'run_on.sh'))
+          ..writeAsStringSync(onRemapped);
+        final saved = file('$binDir/bin/mihomo');
+        await saved.parent.create(recursive: true);
+        await saved.writeAsString('previous');
+        final roRes = run(onScript);
+        expect(roRes.exitCode, 0, reason: '${roRes.stdout}\n${roRes.stderr}');
+        expect(file(marker).existsSync(), isTrue);
+        expect(file(helperMarker).existsSync(), isFalse);
+        expect(file('$libDir/core-tun-root').existsSync(), isFalse);
+        expect(await saved.readAsString(), 'previous');
+
+        await file(marker).delete();
+        await file(libDir).delete();
+        await file(rulesDir).writeAsString('read-only rules');
+        expect(run(onScript).exitCode, 0);
+        expect(file(marker).existsSync(), isTrue);
+        expect(await saved.readAsString(), 'previous');
+        await file(marker).delete();
+        await file(rulesDir).delete();
+        await Directory(p.join(tmp.path, actionsDir)).create(recursive: true);
+        final okRes = run(onScript);
+        expect(okRes.exitCode, 0, reason: '${okRes.stdout}\n${okRes.stderr}');
+        expect(file(helperMarker).existsSync(), isTrue);
+        expect(file(marker).existsSync(), isFalse);
+        expect(file('$libDir/core-tun-root').existsSync(), isTrue);
+        expect(file('$rulesDir/49-keqdroid-tun.rules').existsSync(), isTrue);
+      },
+    );
 
     test('the switch in settings only installs', () async {
       final script = await LinuxTunnelBackend.installScriptForTest(

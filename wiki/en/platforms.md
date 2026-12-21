@@ -106,7 +106,7 @@ The packages install the app so that only root can change its files.
 
 In Proxy mode the app writes the system proxy into GNOME and KDE settings. Firefox picks it up from there in any desktop environment. In other environments, set the address `127.0.0.1` and the port in your programs manually.
 
-TUN mode needs root: on the first connection the app asks for your password through `pkexec`, installs a polkit rule along with verified core copies in `/usr/local/libexec/keqdroid/bin` (supporting Fedora SELinux and ostree-based atomic desktops), and won't ask again until the cores change on update. In “Advanced” → “Permissions”, the “Passwordless TUN” toggle lets you set this up beforehand or turn it off so every connection asks for your password.
+TUN mode needs root: on the first connection the app asks for your password through `pkexec`, installs a polkit rule along with verified core copies in `/usr/local/libexec/keqdroid/bin` (supporting Fedora SELinux and ostree-based atomic desktops), and won't ask again until the cores change on update. On immutable systems where `/usr/local` or `/etc/polkit-1/rules.d` is read-only, TUN still starts without installing the rule and asks for your password on each connection. In “Advanced” → “Permissions”, the “Passwordless TUN” toggle lets you set this up beforehand or turn it off so every connection asks for your password.
 
 On NixOS, `programs.keqdroid` enables polkit and the `pkexec` wrapper automatically (set `programs.keqdroid.tun.enable = false` if you only use Proxy mode). In Hyprland, Sway, niri and river, run a polkit authentication agent alongside your session. “Passwordless TUN” writes its rule to `/etc/polkit-1/rules.d`, so it is unavailable when `system.etc.overlay.mutable = false`.
 
