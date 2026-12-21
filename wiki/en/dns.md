@@ -126,7 +126,7 @@ In these two fields a plain name matches only the domain itself, subdomains need
 
 In VPN mode the strategy doesn't decide what happens to IPv6 from programs, on either core. Whether it is blocked, goes through the VPN or (on a PC only) around it is chosen under “IPv6” in “Core settings”.
 
-When you block IPv6, the tunnel's DNS returns an empty response for IPv6 addresses (AAAA). Fake IP stays available for IPv4. Changing the IPv6 setting reconnects an active VPN.
+When you block IPv6, the tunnel's DNS returns an empty response for IPv6 addresses (AAAA), and Fake IP stays available for IPv4. Xray blocks IPv6 connections from the tunnel only, while mihomo also blocks them on local proxy ports (except `::1`) and on LAN sharing. Changing the IPv6 setting reconnects an active VPN.
 
 On desktop, an excluded app can contact its own DNS server directly over UDP or TCP port 53. Queries to the tunnel’s virtual DNS server still go to the core. In “Only selected” mode the core keeps handling DNS because a system resolver can make requests on behalf of several apps.
 

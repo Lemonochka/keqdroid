@@ -3498,7 +3498,7 @@ class ConfigGeneratorV2 {
         }
         rules.add(r);
       }
-      // Без ip блокировка совпадает до второго прохода и отрезает прямой QUIC по адресу.
+      // без ip блокировка срабатывает до второго прохода и режет прямой QUIC по адресу
       if (resolveFirst) {
         rules.add(
           rule('block-quic', {

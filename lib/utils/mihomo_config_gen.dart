@@ -350,7 +350,7 @@ class MihomoConfigGen {
   static String _tunDnsRule(String name) =>
       'AND,((IN-TYPE,TUN),(DST-PORT,53)),$name';
 
-  // Не меняем имена узлов и групп автора, на них могут ссылаться другие правила.
+  // имена узлов и групп автора не трогаем, на них могут ссылаться другие правила
   static String _availableDnsName(CustomClashConfig clash) {
     final names = <String>{};
     for (final section in ['proxies', 'proxy-groups']) {

@@ -863,7 +863,7 @@ class MacosTunnelBackend
         dns['ipv6'] != false;
     final usableV4 = usable.where((ip) => !ip.startsWith('[')).toList();
     final generalServers = ipv6Allowed ? usable : usableV4;
-    // keep IPv6 fallback for proxy-server bootstrap on IPv6-only/NAT64 networks
+    // для адреса самого сервера оставляем IPv6 в сетях IPv6-only и NAT64
     final bootstrapServers = (ipv6Allowed || usableV4.isNotEmpty)
         ? generalServers
         : usable;

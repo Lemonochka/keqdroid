@@ -285,7 +285,7 @@ ProviderRouting? _fromXrayRouting(Map<String, dynamic> json) {
   );
 }
 
-// При импорте keyword: сохраняем в прежнем виде как regexp без якорей. ext: ссылается на чужие .dat, ссылки на
+// при импорте keyword: оставляем regexp без якорей для совместимости; ext: ссылается на чужие .dat, ссылки на
 // списки качались бы через туннель по воле провайдера
 String? _entry(String raw) {
   final v = raw.trim();

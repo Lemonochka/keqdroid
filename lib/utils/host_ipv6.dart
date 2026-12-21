@@ -2,9 +2,8 @@ import 'dart:io';
 
 import '../core/app_logger.dart';
 
-// без IPv6 на TUN весь IPv6-трафик утекает мимо туннеля, а при выключенном в системе IPv6 ядро
-// не поднимает TUN с IPv6-адресом. для режима «Закрывать» смотрим наличие живого IPv6-стека (даже
-// до получения RA/DHCPv6), чтобы не понижать защиту в bypass; для «Пускать через VPN» нужны глобальные.
+// для режима Закрывать хватает живого IPv6-стека даже до RA/DHCPv6, чтобы не уйти в bypass;
+// для режима Через VPN ниже ищем глобальный адрес
 Future<bool> hostHasIpv6Stack({String? excludeInterfaceName}) async {
   try {
     final interfaces = await NetworkInterface.list(
@@ -73,15 +72,15 @@ bool isGlobalIpv6(String raw) {
   final b = parsed.rawAddress;
   if (b.length != 16) return false;
 
-  // global unicast is 2000::/3; excludes ::, ::1, ::ffff:0:0/96, fc00::/7, fe80::/10, ff00::/8
+  // глобальный unicast: 2000::/3, остальное (link-local, ULA, ::1, mapped, multicast) отсеиваем
   if ((b[0] & 0xe0) != 0x20) return false;
-  // 2002::/16 (6to4)
+  // 6to4
   if (b[0] == 0x20 && b[1] == 0x02) return false;
-  // 2001:0::/32 (Teredo)
+  // Teredo
   if (b[0] == 0x20 && b[1] == 0x01 && b[2] == 0x00 && b[3] == 0x00) {
     return false;
   }
-  // 2001:2::/48 (benchmarking / FakeDNS)
+  // 2001:2::/48, пул FakeDNS
   if (b[0] == 0x20 &&
       b[1] == 0x01 &&
       b[2] == 0x00 &&
@@ -90,18 +89,17 @@ bool isGlobalIpv6(String raw) {
       b[5] == 0x00) {
     return false;
   }
-  // 2001:10::/28 (ORCHID) and 2001:20::/28 (ORCHIDv2)
+  // ORCHID и ORCHIDv2
   if (b[0] == 0x20 &&
       b[1] == 0x01 &&
       b[2] == 0x00 &&
       ((b[3] & 0xf0) == 0x10 || (b[3] & 0xf0) == 0x20)) {
     return false;
   }
-  // 2001:db8::/32 (documentation)
+  // документация: 2001:db8::/32 и 3fff::/20 (RFC 9637)
   if (b[0] == 0x20 && b[1] == 0x01 && b[2] == 0x0d && b[3] == 0xb8) {
     return false;
   }
-  // 3fff::/20 (documentation, RFC 9637)
   if (b[0] == 0x3f && b[1] == 0xff && (b[2] & 0xf0) == 0x00) {
     return false;
   }
