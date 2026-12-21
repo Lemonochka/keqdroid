@@ -22,9 +22,12 @@ class SplitTunnelingNotifier extends Notifier<SplitTunnelingState> {
   @override
   SplitTunnelingState build() {
     final storage = ref.read(storageProvider);
+    final included = storage.getIncludePackages().toSet();
     return SplitTunnelingState(
-      excludePackages: storage.getExcludePackages().toSet(),
-      includePackages: storage.getIncludePackages().toSet(),
+      excludePackages: included.isEmpty
+          ? storage.getExcludePackages().toSet()
+          : const {},
+      includePackages: included,
     );
   }
 
@@ -91,8 +94,8 @@ class SplitTunnelingNotifier extends Notifier<SplitTunnelingState> {
   }
 
   Future<void> clearIncludes() async {
-    await ref.read(storageProvider).setIncludePackages([]);
-    state = state.copyWith(includePackages: const {});
+    // в старой копии могли остаться оба списка, при перезапуске исключения вернулись бы
+    if (state.includePackages.isNotEmpty) await clearAll();
   }
 
   Future<void> clearAll() async {

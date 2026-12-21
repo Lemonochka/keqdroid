@@ -281,9 +281,12 @@ class SettingsBackupService {
     final data = <String, dynamic>{};
 
     if (sections.contains(BackupSection.splitTunneling)) {
+      final included = storage.getIncludePackages();
       data['splitTunneling'] = {
-        'excludePackages': storage.getExcludePackages(),
-        'includePackages': storage.getIncludePackages(),
+        'excludePackages': included.isEmpty
+            ? storage.getExcludePackages()
+            : <String>[],
+        'includePackages': included,
       };
     }
 
@@ -545,7 +548,9 @@ class SettingsBackupService {
     }
 
     if (excludePackages != null && includePackages != null) {
-      await storage.setExcludePackages(excludePackages);
+      await storage.setExcludePackages(
+        includePackages.isEmpty ? excludePackages : const [],
+      );
       await storage.setIncludePackages(includePackages);
     }
     if (parsedSubscriptions != null) {

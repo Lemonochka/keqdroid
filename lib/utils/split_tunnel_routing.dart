@@ -19,7 +19,7 @@ List<String> processNamesForSplit({
   required Set<String> excludePackages,
   bool? windows,
 }) {
-  final ids = <String>{...includePackages, ...excludePackages};
+  final ids = includePackages.isNotEmpty ? includePackages : excludePackages;
   return ids
       .map(
         (id) => isProcessPathEntry(id)
