@@ -122,11 +122,16 @@ std::wstring FindTunBypassInterface(uint32_t tun_index, bool mihomo_rule) {
       continue;
     }
 
+    // адаптер мог пересоздаться между поиском индекса и чтением маршрутов, сверяем и точное имя
+    if (ifrow.Type == IF_TYPE_SOFTWARE_LOOPBACK ||
+        ::_wcsicmp(ifrow.Alias, L"tun-keqdis") == 0) {
+      continue;
+    }
+
     ULONG if_metric = 0;
     bool connected = false;
     if (mihomo_rule) {
-      if (ifrow.Type == IF_TYPE_PROP_VIRTUAL ||
-          ifrow.Type == IF_TYPE_SOFTWARE_LOOPBACK) {
+      if (ifrow.Type == IF_TYPE_PROP_VIRTUAL) {
         continue;
       }
       if (!ReadIpInterface(route.InterfaceLuid, AF_INET, &if_metric,
