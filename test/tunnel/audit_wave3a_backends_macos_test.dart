@@ -647,6 +647,45 @@ resolver #2
       expect(ps.standaloneProcesses.map((p) => p.name), ['launchd', 'node']);
     });
 
+    test(
+      'scanAppDirectories discovers nested and symlinked .app bundles without descending into .app internals',
+      () async {
+        final tmp = Directory.systemTemp.createTempSync('keq_scan_apps_');
+        addTearDown(() => tmp.deleteSync(recursive: true));
+
+        Directory(
+          '${tmp.path}/Top.app/Contents/Helpers/InnerHelper.app',
+        ).createSync(recursive: true);
+        Directory(
+          '${tmp.path}/JetBrains Toolbox/PyCharm.app/Contents/MacOS',
+        ).createSync(recursive: true);
+        Directory(
+          '${tmp.path}/Deep/Sub/TooDeep.app',
+        ).createSync(recursive: true);
+        final targetApp = Directory('${tmp.path}/.store/Linked.app')
+          ..createSync(recursive: true);
+        if (!Platform.isWindows) {
+          Link('${tmp.path}/Linked.app').createSync(targetApp.path);
+        }
+        File('${tmp.path}/Fake.app').createSync();
+
+        final found = await MacosTunnelBackend.scanAppDirectories([
+          (path: tmp.path, isSystem: false),
+        ]);
+        final names = found.map((e) => e['appName'] as String).toSet();
+        expect(
+          names,
+          unorderedEquals([
+            'Top',
+            'PyCharm',
+            if (!Platform.isWindows) 'Linked',
+          ]),
+        );
+        expect(names, isNot(contains('InnerHelper')));
+        expect(names, isNot(contains('TooDeep')));
+      },
+    );
+
     test('splitEntryMatches treats .app, .app/, Contents/MacOS/Foo and Foo as equivalent case-insensitively', () {
       const bundleApp = AppInfo(
         packageName: '/Applications/Foo.app',

@@ -140,6 +140,7 @@ class ConfigGeneratorV2 {
           addUnique('$entry Helper (Renderer)');
           addUnique('$entry Helper (GPU)');
           addUnique('$entry Helper (Plugin)');
+          addUnique('$entry Helper (Network)');
         }
       }
     }

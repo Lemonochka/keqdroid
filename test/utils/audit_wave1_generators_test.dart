@@ -1383,6 +1383,7 @@ AllowedIPs = 0.0.0.0/0
           'Discord Helper (Renderer)',
           'Discord Helper (GPU)',
           'Discord Helper (Plugin)',
+          'Discord Helper (Network)',
         ]),
       );
 

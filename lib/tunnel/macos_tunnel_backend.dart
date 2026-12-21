@@ -1555,53 +1555,81 @@ class MacosTunnelBackend
     };
   }
 
-  @override
-  Future<List<Map<String, dynamic>>> getInstalledApps({
-    bool includeSystem = false,
+  @visibleForTesting
+  static Future<List<Map<String, dynamic>>> scanAppDirectories(
+    List<({String path, bool isSystem})> roots, {
+    int maxDepth = 1,
   }) async {
     final seen = <String>{};
     final apps = <Map<String, dynamic>>[];
 
-    final home = Platform.environment['HOME'];
-    final appDirs = <String>[
-      '/Applications',
-      '/Applications/Utilities',
-      if (home != null && home.isNotEmpty) p.join(home, 'Applications'),
-      if (includeSystem) '/System/Applications',
-      if (includeSystem) '/System/Applications/Utilities',
-    ];
-
-    for (final root in appDirs) {
-      final dir = Directory(root);
-      if (!dir.existsSync()) continue;
-      final isSystem = root.startsWith('/System');
+    Future<void> scanDir(Directory dir, bool isSystem, int depth) async {
+      if (depth > maxDepth || !await dir.exists()) return;
       try {
         await for (final entity in dir.list(followLinks: false)) {
-          if (!entity.path.toLowerCase().endsWith('.app')) continue;
-          final entry = buildInstalledAppEntry(
-            appBundlePath: entity.path,
-            isSystem: isSystem,
-          );
-          final bundlePath = entry['packageName'] as String;
-          final displayName = entry['appName'] as String;
-          if (displayName.isEmpty || !seen.add(bundlePath.toLowerCase())) {
+          final entityPath = entity.path;
+          if (entity is File || p.basename(entityPath).startsWith('.')) {
             continue;
           }
-          apps.add(entry);
+          if (entityPath.toLowerCase().endsWith('.app')) {
+            final entry = buildInstalledAppEntry(
+              appBundlePath: entityPath,
+              isSystem: isSystem,
+            );
+            final bundlePath = entry['packageName'] as String;
+            final displayName = entry['appName'] as String;
+            if (displayName.isEmpty || !seen.add(bundlePath.toLowerCase())) {
+              continue;
+            }
+            apps.add(entry);
+            continue;
+          }
+          if (depth < maxDepth && entity is Directory) {
+            await scanDir(entity, isSystem, depth + 1);
+          }
         }
       } catch (e) {
-        AppLogger.instance.debug('Could not scan $root', error: e);
+        AppLogger.instance.debug('Could not scan ${dir.path}', error: e);
       }
     }
+
+    for (final root in roots) {
+      await scanDir(Directory(root.path), root.isSystem, 0);
+    }
+    return apps;
+  }
+
+  @override
+  Future<List<Map<String, dynamic>>> getInstalledApps({
+    bool includeSystem = false,
+  }) async {
+    final home = Platform.environment['HOME'];
+    final appRoots = <({String path, bool isSystem})>[
+      (path: '/Applications', isSystem: false),
+      if (home != null && home.isNotEmpty)
+        (path: p.join(home, 'Applications'), isSystem: false),
+      if (includeSystem) (path: '/System/Applications', isSystem: true),
+    ];
+
+    final apps = await scanAppDirectories(appRoots);
+    final seen = <String>{
+      for (final app in apps) (app['packageName'] as String).toLowerCase(),
+    };
 
     try {
       final r = await Process.run('/bin/ps', const ['-axo', 'comm=']);
       if (r.exitCode == 0) {
         final ps = parseRunningPsComm('${r.stdout}');
         for (final app in apps) {
-          final bundleLower = (app['packageName'] as String).toLowerCase();
+          final bundlePath = app['packageName'] as String;
+          final bundleLower = bundlePath.toLowerCase();
+          final canonicalLower = (await MacosAppBundle.canonicalBundlePath(
+            bundlePath,
+          ))?.toLowerCase();
           final nameLower = (app['appName'] as String).toLowerCase();
           if (ps.runningBundlesLower.contains(bundleLower) ||
+              (canonicalLower != null &&
+                  ps.runningBundlesLower.contains(canonicalLower)) ||
               ps.runningNamesLower.contains(nameLower)) {
             app['isRunning'] = true;
           }

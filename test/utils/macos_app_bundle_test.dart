@@ -63,5 +63,63 @@ void main() {
         'Foo & Bar',
       );
     });
+
+    test(
+      'resolveBundleAliases appends canonical target for symlinked .app bundles',
+      () async {
+        final expanded = await MacosAppBundle.resolveBundleAliases(
+          const [
+            '/Applications/Safari.app',
+            '/Applications/Google Chrome.app',
+            'Discord',
+          ],
+          isMacOS: true,
+          resolveCanonicalPath: (path) async =>
+              path == '/Applications/Safari.app'
+              ? '/System/Volumes/Preboot/Cryptexes/App/System/Applications/Safari.app'
+              : path,
+        );
+        expect(expanded, [
+          '/Applications/Safari.app',
+          '/System/Volumes/Preboot/Cryptexes/App/System/Applications/Safari.app',
+          '/Applications/Google Chrome.app',
+          'Discord',
+        ]);
+
+        expect(
+          await MacosAppBundle.resolveBundleAliases(
+            const ['/Applications/Safari.app'],
+            isMacOS: false,
+            resolveCanonicalPath: (_) async =>
+                '/System/Volumes/Preboot/Cryptexes/App/System/Applications/Safari.app',
+          ),
+          ['/Applications/Safari.app'],
+        );
+      },
+    );
+
+    test(
+      'canonicalBundlePath resolves real filesystem symlinked .app bundles',
+      () async {
+        if (Platform.isWindows) return;
+        final tmp = Directory.systemTemp.createTempSync('keq_app_link_');
+        addTearDown(() => tmp.deleteSync(recursive: true));
+        final realBundle = Directory(p.join(tmp.path, 'Store', 'Tool.app'))
+          ..createSync(recursive: true);
+        final linkPath = p.join(tmp.path, 'Tool.app');
+        Link(linkPath).createSync(realBundle.path);
+
+        final canonical = await MacosAppBundle.canonicalBundlePath(linkPath);
+        expect(canonical, isNotNull);
+        expect(canonical, realBundle.resolveSymbolicLinksSync());
+
+        final aliases = await MacosAppBundle.resolveBundleAliases([
+          linkPath,
+        ], isMacOS: true);
+        expect(aliases, hasLength(2));
+        expect(aliases.first, linkPath);
+        expect(aliases.last, realBundle.resolveSymbolicLinksSync());
+      },
+    );
   });
 }

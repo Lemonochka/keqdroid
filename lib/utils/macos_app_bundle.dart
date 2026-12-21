@@ -88,4 +88,39 @@ abstract final class MacosAppBundle {
     } catch (_) {}
     return null;
   }
+
+  // на macOS процесс иногда идёт по цели симлинка (например Safari в Cryptex)
+  static Future<String?> canonicalBundlePath(
+    String raw, {
+    Future<String?> Function(String)? resolveCanonicalPath,
+  }) async {
+    final root = bundleRootPath(raw);
+    if (root == null || !p.posix.isAbsolute(root)) return null;
+    try {
+      final resolved = resolveCanonicalPath == null
+          ? await Directory(root).resolveSymbolicLinks()
+          : await resolveCanonicalPath(root);
+      return resolved == null ? null : bundleRootPath(resolved);
+    } on FileSystemException {
+      return null;
+    }
+  }
+
+  static Future<List<String>> resolveBundleAliases(
+    Iterable<String> entries, {
+    bool? isMacOS,
+    Future<String?> Function(String)? resolveCanonicalPath,
+  }) async {
+    if (!(isMacOS ?? Platform.isMacOS)) return entries.toList();
+    final result = <String>{};
+    for (final entry in entries) {
+      if (!result.add(entry)) continue;
+      final canonical = await canonicalBundlePath(
+        entry,
+        resolveCanonicalPath: resolveCanonicalPath,
+      );
+      if (canonical != null) result.add(canonical);
+    }
+    return result.toList();
+  }
 }
