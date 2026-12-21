@@ -91,4 +91,18 @@ class Round9PhysicalDnsTest {
         // With no URI scheme the core parses this as UDP to a host called "system".
         assertEquals("system#DIRECT", policy.getString("four.test"))
     }
+
+    @Test fun ipv6PhysicalDnsIsFilteredWhenConfigDisablesIpv6ExceptBootstrapFallback() {
+        val rawDual = """{"ipv6":false,"dns":{"ipv6":false,"nameserver":["system"],"proxy-server-nameserver":["system"],"direct-nameserver":["system"],"nameserver-policy":{"ru.test":"system"}}}"""
+        val dualOut = JSONObject(mihomoConfigWithPhysicalDns(rawDual, listOf("10.1.2.3", "2001:db8::1"))).getJSONObject("dns")
+        assertEquals(listOf("10.1.2.3#DIRECT"), (0 until dualOut.getJSONArray("nameserver").length()).map { dualOut.getJSONArray("nameserver").getString(it) })
+        assertEquals(listOf("10.1.2.3"), (0 until dualOut.getJSONArray("direct-nameserver").length()).map { dualOut.getJSONArray("direct-nameserver").getString(it) })
+        assertEquals(listOf("10.1.2.3"), (0 until dualOut.getJSONArray("proxy-server-nameserver").length()).map { dualOut.getJSONArray("proxy-server-nameserver").getString(it) })
+        assertEquals(listOf("10.1.2.3#DIRECT"), (0 until dualOut.getJSONObject("nameserver-policy").getJSONArray("ru.test").length()).map { dualOut.getJSONObject("nameserver-policy").getJSONArray("ru.test").getString(it) })
+
+        val v6OnlyOut = JSONObject(mihomoConfigWithPhysicalDns(rawDual, listOf("2001:db8::1"))).getJSONObject("dns")
+        assertEquals("rcode://server_failure", v6OnlyOut.getJSONArray("nameserver").getString(0))
+        assertEquals("rcode://server_failure", v6OnlyOut.getJSONArray("direct-nameserver").getString(0))
+        assertEquals("[2001:db8::1]", v6OnlyOut.getJSONArray("proxy-server-nameserver").getString(0))
+    }
 }

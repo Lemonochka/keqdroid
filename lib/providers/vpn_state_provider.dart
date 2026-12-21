@@ -1187,20 +1187,31 @@ class VpnStateNotifier extends AsyncNotifier<VpnState> {
     final strictRoute = settings.tun.strictRoute;
     // IPv6-адрес на TUN при выключенном в системе IPv6 роняет ядро; строгий маршрут на Linux закрывал IPv6
     // без маршрута (sing-tun, unreachable), теперь так же: захват и блок
-    final captureIpv6 =
+    final desktopTunIpv6Check =
         desktop &&
         tunSession &&
         (settings.tun.ipv6 != TunSettings.ipv6Bypass ||
-            (host.isLinux && strictRoute)) &&
-        await hostHasGlobalIpv6(
-          excludeInterfaceName: desktopTunInterfaceName(),
-        );
+            (host.isLinux && strictRoute));
+    final hasGlobalIpv6 = desktopTunIpv6Check
+        ? await hostHasGlobalIpv6(
+            excludeInterfaceName: desktopTunInterfaceName(),
+          )
+        : false;
     final ipv6ViaVpn =
         tunSession &&
         settings.tun.ipv6 == TunSettings.ipv6Vpn &&
         server.ipv6Exit == true &&
-        (!desktop || captureIpv6);
-    if (!idleSnapshot && tunSession && settings.tun.ipv6 == TunSettings.ipv6Vpn) {
+        (!desktop || hasGlobalIpv6);
+    final captureIpv6 =
+        desktopTunIpv6Check &&
+        (hasGlobalIpv6 ||
+            (!ipv6ViaVpn &&
+                await hostHasIpv6Stack(
+                  excludeInterfaceName: desktopTunInterfaceName(),
+                )));
+    if (!idleSnapshot &&
+        tunSession &&
+        settings.tun.ipv6 == TunSettings.ipv6Vpn) {
       AppLogger.instance.info(switch ((ipv6ViaVpn, server.ipv6Exit)) {
         (true, _) => 'IPv6 goes through the server: its check found IPv6.',
         (false, true) =>

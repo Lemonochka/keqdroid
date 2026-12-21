@@ -515,6 +515,75 @@ resolver #2
         '77.88.8.8#DIRECT',
       ]);
     });
+
+    test('injectXrayPhysicalDns and injectMihomoPhysicalDns filter IPv6 when IPv6 is disabled', () {
+      final xrayInput = jsonEncode({
+        'dns': {
+          'queryStrategy': 'UseIPv4',
+          'servers': [
+            {
+              'address': 'localhost',
+              'domains': ['geosite:private'],
+              'skipFallback': true,
+              'finalQuery': true,
+            },
+          ],
+        },
+        'outbounds': [
+          {'tag': 'direct', 'protocol': 'freedom'},
+        ],
+      });
+      final xrayOut =
+          jsonDecode(
+                MacosTunnelBackend.injectXrayPhysicalDns(xrayInput, [
+                  '192.168.1.1',
+                  '2606:4700:4700::1111',
+                ]),
+              )
+              as Map<String, dynamic>;
+      final xrayServers = (xrayOut['dns'] as Map)['servers'] as List;
+      expect(xrayServers, hasLength(1));
+      expect((xrayServers.single as Map)['address'], '192.168.1.1');
+
+      final mihomoInput = jsonEncode({
+        'ipv6': true,
+        'keqdroid-tun-close-ipv6': true,
+        'dns': {
+          'enable': true,
+          'ipv6': false,
+          'default-nameserver': ['system'],
+          'nameserver': ['system'],
+          'proxy-server-nameserver': ['system'],
+          'direct-nameserver': ['system'],
+        },
+      });
+      final mihomoDual =
+          jsonDecode(
+                MacosTunnelBackend.injectMihomoPhysicalDns(mihomoInput, [
+                  '192.168.1.1',
+                  '2606:4700:4700::1111',
+                ]),
+              )
+              as Map<String, dynamic>;
+      final dnsDual = mihomoDual['dns'] as Map<String, dynamic>;
+      expect(dnsDual['default-nameserver'], ['192.168.1.1']);
+      expect(dnsDual['nameserver'], ['192.168.1.1#DIRECT']);
+      expect(dnsDual['proxy-server-nameserver'], ['192.168.1.1']);
+      expect(dnsDual['direct-nameserver'], ['192.168.1.1']);
+
+      final mihomoV6Only =
+          jsonDecode(
+                MacosTunnelBackend.injectMihomoPhysicalDns(mihomoInput, [
+                  '2606:4700:4700::1111',
+                ]),
+              )
+              as Map<String, dynamic>;
+      final dnsV6Only = mihomoV6Only['dns'] as Map<String, dynamic>;
+      expect(dnsV6Only['default-nameserver'], ['[2606:4700:4700::1111]']);
+      expect(dnsV6Only['nameserver'], ['rcode://server_failure']);
+      expect(dnsV6Only['direct-nameserver'], ['rcode://server_failure']);
+      expect(dnsV6Only['proxy-server-nameserver'], ['[2606:4700:4700::1111]']);
+    });
   });
 
   group('macOS .app bundle identification and splitEntryMatches equivalence', () {

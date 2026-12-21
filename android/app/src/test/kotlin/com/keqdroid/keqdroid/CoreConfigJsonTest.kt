@@ -133,6 +133,8 @@ class CoreConfigJsonTest {
         // пустой список у mihomo отправляет IPv6 мимо VPN; на телефоне его не бывает, но и адреса из него нет
         assertNull(tunIpv6Of("""{"tun":{"enable":true,"inet6-address":[]}}""", mihomo = true))
         assertNull(tunIpv6Of("""{"inbounds":[{"protocol":"tun","settings":{"gateway":["172.19.0.1/30"]}}]}""", mihomo = false))
+        assertNull(tunIpv6Of("""{"ipv6":false,"tun":{"enable":true,"inet6-address":["fdfe:dcba:9876::1/126"]}}""", mihomo = true))
+        assertNull(tunIpv6Of("""{"ipv6":true,"keqdroid-tun-close-ipv6":true,"tun":{"enable":true,"inet6-address":["fdfe:dcba:9876::1/126"]}}""", mihomo = true))
     }
 
     @Test

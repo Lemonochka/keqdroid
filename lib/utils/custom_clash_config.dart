@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'package:yaml/yaml.dart';
 
 import 'core_config_guard.dart';
+import 'fake_ip.dart';
 import 'geo_asset_index.dart';
 import 'geo_rule_sanitizer.dart';
 import 'proxy_link.dart';
@@ -1070,6 +1071,7 @@ class CustomClashConfig {
     required String logLevel,
     Map<String, dynamic>? dns,
     bool ownDns = false,
+    bool forceDisableDnsIpv6 = false,
     List<String> prependRules = const [],
     List<String> appendRules = const [],
     List<Map<String, dynamic>> extraProxies = const [],
@@ -1097,10 +1099,30 @@ class CustomClashConfig {
     // свой DNS-сервер на устройстве не нужен, перехват туннеля идёт в резолвер ядра напрямую
     final keptDns = out['dns'];
     if (keptDns is Map) {
-      out['dns'] = {...keptDns}
+      final normalizedDns = {...keptDns}
         ..removeWhere(
           (k, _) => CoreConfigGuard.foldGoAsciiKey('$k') == 'listen',
         );
+      if (forceDisableDnsIpv6) {
+        normalizedDns['ipv6'] = false;
+        var removedV6Range = false;
+        normalizedDns.removeWhere((k, _) {
+          if (CoreConfigGuard.foldGoAsciiKey('$k') == 'fake-ip-range6') {
+            removedV6Range = true;
+            return true;
+          }
+          return false;
+        });
+        if (removedV6Range &&
+            normalizedDns['enhanced-mode']?.toString().toLowerCase() ==
+                'fake-ip') {
+          final v4Range = normalizedDns['fake-ip-range']?.toString().trim();
+          if (v4Range == null || v4Range.isEmpty) {
+            normalizedDns['fake-ip-range'] = kFakeIpRange;
+          }
+        }
+      }
+      out['dns'] = normalizedDns;
     }
 
     out['rules'] = _mergeRules(

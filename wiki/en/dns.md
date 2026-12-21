@@ -126,6 +126,10 @@ In these two fields a plain name matches only the domain itself, subdomains need
 
 In VPN mode the strategy doesn't decide what happens to IPv6 from programs, on either core. Whether it is blocked, goes through the VPN or (on a PC only) around it is chosen under “IPv6” in “Core settings”.
 
+When you block IPv6, the tunnel's DNS returns an empty response for IPv6 addresses (AAAA). Fake IP stays available for IPv4. Changing the IPv6 setting reconnects an active VPN.
+
+On desktop, an excluded app can contact its own DNS server directly over UDP or TCP port 53. Queries to the tunnel’s virtual DNS server still go to the core. In “Only selected” mode the core keeps handling DNS because a system resolver can make requests on behalf of several apps.
+
 ## Fake IP
 
 Normally a program waits for the core to find the site's real address, and when “Everything else” goes through the VPN, that's a query through the server. With Fake IP the core immediately answers with a stand-in address from `198.18.0.0/16` (and from `2001:2::/48` for IPv6 on Xray) and remembers which site it gave it to. When the program connects to that address, the core sends the site name to the server, and the server looks up the real address. Opening a site for the first time gets faster by one round trip to the server.

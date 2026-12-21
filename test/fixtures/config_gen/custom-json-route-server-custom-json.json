@@ -20,7 +20,12 @@
     },
     {
       "tag": "direct",
-      "protocol": "freedom"
+      "protocol": "freedom",
+      "streamSettings": {
+        "sockopt": {
+          "domainStrategy": "ForceIPv4"
+        }
+      }
     },
     {
       "tag": "keq-srv-0",
@@ -67,8 +72,13 @@
       "settings": {
         "rules": [
           {
+            "action": "return",
+            "qType": "28",
+            "rCode": 0
+          },
+          {
             "action": "hijack",
-            "qType": "1,28"
+            "qType": "1"
           },
           {
             "action": "return",
@@ -79,7 +89,6 @@
     }
   ],
   "routing": {
-    "domainStrategy": "IPIfNonMatch",
     "rules": [
       {
         "type": "field",
@@ -216,7 +225,8 @@
         ],
         "outboundTag": "proxy"
       }
-    ]
+    ],
+    "domainStrategy": "IPIfNonMatch"
   },
   "log": {
     "loglevel": "warning"

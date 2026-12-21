@@ -2,10 +2,12 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:keqdroid/models/app_settings.dart';
 import 'package:keqdroid/models/server_item.dart';
 import 'package:keqdroid/models/tun_settings.dart';
+import 'package:keqdroid/models/xray_core_settings.dart';
 import 'package:keqdroid/services/ping_service.dart';
 import 'package:keqdroid/services/vpn_engine.dart';
 import 'package:keqdroid/tunnel/tunnel_backend.dart';
 import 'package:keqdroid/tunnel/vpn_backend.dart';
+import 'package:keqdroid/utils/doh_lookup.dart';
 
 import '../helpers/fake_tunnel_backend.dart';
 import '../helpers/test_storage.dart';
@@ -207,5 +209,62 @@ void main() {
     expect(byId['a']!.ipv6CheckedAt, isNull);
     expect(byId['b']!.ipv6Exit, isFalse);
     expect(byId['b']!.ipv6CheckedAt, now);
+  });
+  test('DohLookup.allowsIpv6 учитывает effective mode и close в TUN', () {
+    const closeWithUseIp = AppSettings(
+      connectionMode: 'proxy',
+      connectionModeChosen: false,
+      tun: TunSettings(ipv6: TunSettings.ipv6Close),
+      xrayCore: XrayCoreSettings(dnsQueryStrategy: 'UseIP'),
+    );
+    expect(DohLookup.allowsIpv6(closeWithUseIp, isAndroid: true), isFalse);
+    expect(DohLookup.allowsIpv6(closeWithUseIp, isAndroid: false), isTrue);
+
+    const desktopTunClose = AppSettings(
+      connectionMode: 'tun',
+      connectionModeChosen: true,
+      tun: TunSettings(ipv6: TunSettings.ipv6Close),
+      xrayCore: XrayCoreSettings(dnsQueryStrategy: 'UseIP'),
+    );
+    expect(DohLookup.allowsIpv6(desktopTunClose, isAndroid: false), isFalse);
+
+    const desktopTunBypass = AppSettings(
+      connectionMode: 'tun',
+      connectionModeChosen: true,
+      tun: TunSettings(ipv6: TunSettings.ipv6Bypass),
+      xrayCore: XrayCoreSettings(dnsQueryStrategy: 'UseIP'),
+    );
+    expect(DohLookup.allowsIpv6(desktopTunBypass, isAndroid: false), isTrue);
+    expect(DohLookup.allowsIpv6(desktopTunBypass, isAndroid: true), isFalse);
+
+    const desktopTunVpn = AppSettings(
+      connectionMode: 'tun',
+      connectionModeChosen: true,
+      tun: TunSettings(ipv6: TunSettings.ipv6Vpn),
+      xrayCore: XrayCoreSettings(dnsQueryStrategy: 'UseIPv4'),
+    );
+    expect(DohLookup.allowsIpv6(desktopTunVpn, isAndroid: false), isTrue);
+
+    const desktopTunBypassIpv4 = AppSettings(
+      connectionMode: 'tun',
+      connectionModeChosen: true,
+      tun: TunSettings(ipv6: TunSettings.ipv6Bypass),
+      xrayCore: XrayCoreSettings(dnsQueryStrategy: 'UseIPv4'),
+    );
+    expect(
+      DohLookup.allowsIpv6(desktopTunBypassIpv4, isAndroid: false),
+      isFalse,
+    );
+
+    const desktopProxyCloseUseIp = AppSettings(
+      connectionMode: 'proxy',
+      connectionModeChosen: true,
+      tun: TunSettings(ipv6: TunSettings.ipv6Close),
+      xrayCore: XrayCoreSettings(dnsQueryStrategy: 'UseIP'),
+    );
+    expect(
+      DohLookup.allowsIpv6(desktopProxyCloseUseIp, isAndroid: false),
+      isTrue,
+    );
   });
 }
