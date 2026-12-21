@@ -920,13 +920,16 @@ else
   as_owner cat -- "$SB" >"$RUN/$NAME" && chmod 0755 "$RUN/$NAME" || exit 5
   SB=$RUN/$NAME
   if [ ! -x "$SB" ]; then
+    RESTORE_DIR=/usr/local/libexec/keqdroid
     if ! mkdir -p -m 0755 "$STAGE"; then
       STAGE=/var/lib/keqdroid/run-$OWNER
+      rm -rf "$STAGE" 2>/dev/null || true
       mkdir -p -m 0755 "$STAGE" || exit 5
+      RESTORE_DIR=$STAGE
     fi
     mv -f "$SB" "$STAGE/$NAME" && chmod 0755 "$STAGE/$NAME" || exit 5
     SB=$STAGE/$NAME
-    [ -e /sys/fs/selinux/enforce ] && restorecon -RF /usr/local/libexec/keqdroid 2>/dev/null || true
+    [ -e /sys/fs/selinux/enforce ] && restorecon -RF "$RESTORE_DIR" 2>/dev/null || true
   fi
 fi
 [ -e /sys/fs/selinux/enforce ] && chcon -h -t bin_t "$SB" 2>/dev/null || true
@@ -1067,9 +1070,23 @@ polkit.addRule(function(action, subject) {
     ].join('\n');
     // <<'EOF' в кавычках: $1 и $(...) пишутся в файл буквально
     const prepare = '''
-mkdir -p /usr/local/lib/keqdroid '$_trustedCoresDir' &&
-  [ -w /usr/local/lib/keqdroid ] && [ -w '$_trustedCoresDir' ] &&
-  mkdir -p /etc/polkit-1/rules.d && [ -w /etc/polkit-1/rules.d ]''';
+can_write() {
+  _p="\$1"
+  while [ ! -e "\$_p" ]; do
+    [ -L "\$_p" ] && return 1
+    case "\$_p" in
+      */*) _next="\${_p%/*}"; [ -z "\$_next" ] && _next=/ ;;
+      *) _next=. ;;
+    esac
+    [ "\$_next" = "\$_p" ] && break
+    _p="\$_next"
+  done
+  [ -d "\$_p" ] && [ -w "\$_p" ]
+}
+can_write /usr/local/lib/keqdroid &&
+  can_write '$_trustedCoresDir' &&
+  can_write /etc/polkit-1/rules.d &&
+  mkdir -p /usr/local/lib/keqdroid '$_trustedCoresDir' /etc/polkit-1/rules.d''';
     final installSteps = '''
 OWNER="\${PKEXEC_UID:-\$(id -u)}"
 case "\$OWNER" in ''|*[!0-9]*) exit 5 ;; esac

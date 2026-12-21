@@ -146,6 +146,9 @@ void main() {
         ),
       );
       expect(body, contains(r'STAGE=/var/lib/keqdroid/run-$OWNER'));
+      expect(body, contains(r'rm -rf "$STAGE" 2>/dev/null || true'));
+      expect(body, contains(r'RESTORE_DIR=$STAGE'));
+      expect(body, contains(r'restorecon -RF "$RESTORE_DIR"'));
       expect(body, contains(r'SB=$STAGE/$NAME'));
       expect(body, contains(r'rm -rf "$STAGE"'));
     });
@@ -168,7 +171,7 @@ void main() {
         expect(script, contains("cat > '$helper'"));
         expect(script, contains('#!/bin/sh\n$body'));
         expect(script.trimRight(), endsWith(body.trimRight()));
-        // Linux MAX_ARG_STRLEN is 128 KiB per argv entry; stay well under it.
+        // лимит одного аргумента в Linux 128 КиБ, держим скрипт вдвое меньше
         expect(utf8.encode(script).length, lessThan(65536));
       },
     );
@@ -256,7 +259,10 @@ void main() {
         await file(rulesDir).writeAsString('read-only rules');
         expect(run(onScript).exitCode, 0);
         expect(file(marker).existsSync(), isTrue);
+        expect(file(libDir).existsSync(), isFalse);
         expect(await saved.readAsString(), 'previous');
+        expect(run(offScript).exitCode, isNonZero);
+        expect(file(libDir).existsSync(), isFalse);
         await file(marker).delete();
         await file(rulesDir).delete();
         await Directory(p.join(tmp.path, actionsDir)).create(recursive: true);
