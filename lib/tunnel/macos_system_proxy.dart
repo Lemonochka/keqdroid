@@ -131,6 +131,10 @@ class MacosSystemProxy {
     }
     if (!snapshot.keys.any((k) => k != _appliedKey)) return false;
 
+    for (final service in services) {
+      final state = snapshot[service];
+      if (state is Map) state.remove('appliedBypass');
+    }
     snapshot[_appliedKey] = {
       'httpPort': httpPort,
       'socksPort': socksPort,
@@ -160,6 +164,48 @@ class MacosSystemProxy {
     return applied;
   }
 
+  // обновляем только свои исключения, ручные правки прокси не сбрасываем
+  Future<void> refreshBypass({
+    required bool bypassLan,
+    required Iterable<String> proxiedEntries,
+  }) async {
+    final backup = _readBackup();
+    if (backup == null) return;
+    final meta = backup[_appliedKey];
+    if (meta is! Map || meta['bypass'] is! List) return;
+    final http = meta['httpPort'];
+    final socks = meta['socksPort'];
+    if (http is! int || socks is! int) return;
+    final next = buildBypassDomains(
+      bypassLan: bypassLan,
+      proxiedEntries: proxiedEntries,
+    );
+    for (final MapEntry(key: service, value: saved) in backup.entries) {
+      if (service == _appliedKey || saved is! Map) continue;
+      final applied = saved['appliedBypass'] ?? meta['bypass'];
+      if (applied is! List) continue;
+      final previous = applied.whereType<String>().toList();
+      if (_sameList(previous, next)) continue;
+      final current = await _readService(service);
+      if (current == null ||
+          !_isOurs(current['web'] as Map<String, Object?>?, http) ||
+          !_isOurs(current['secure'] as Map<String, Object?>?, http) ||
+          !_isOurs(current['socks'] as Map<String, Object?>?, socks)) {
+        continue;
+      }
+      final domains = current['bypass'];
+      if (domains is! List<String> || !_sameList(domains, previous)) continue;
+      if (await _ok(['-setproxybypassdomains', service, ...next])) {
+        saved['appliedBypass'] = next;
+        backupFile.writeAsStringSync(jsonEncode(backup));
+      } else {
+        AppLogger.instance.warn(
+          'Could not update macOS proxy exceptions for $service',
+        );
+      }
+    }
+  }
+
   Future<void> disable() async {
     final backup = _readBackup();
     if (backup == null) {
@@ -185,7 +231,9 @@ class MacosSystemProxy {
         raw.cast<String, Object?>(),
         httpPort: appliedHttpPort,
         socksPort: appliedSocksPort,
-        appliedBypass: appliedBypass,
+        appliedBypass: raw['appliedBypass'] is List
+            ? (raw['appliedBypass'] as List).whereType<String>().toList()
+            : appliedBypass,
       );
     }
 
@@ -316,7 +364,9 @@ class MacosSystemProxy {
         currentBypass != null &&
         _sameList(currentBypass, appliedBypass);
     if (currentBypass == null ||
-        (!matchesApplied && !_isOurBypass(currentBypass))) {
+        (appliedBypass != null
+            ? !matchesApplied
+            : !_isOurBypass(currentBypass))) {
       return;
     }
     final bypass = saved['bypass'];

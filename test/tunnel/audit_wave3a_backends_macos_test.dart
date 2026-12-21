@@ -768,6 +768,50 @@ resolver #2
   });
 
   group('macOS dynamic system proxy bypass domains', () {
+    test('Mihomo nested routes take precedence over broad LAN bypass', () {
+      final cfg = MacosTunnelBackend.extractSystemProxyBypassConfig(
+        TunnelSessionRequest(
+          mode: ConnectionMode.proxy,
+          vpnBackend: VpnBackend.mihomo,
+          xrayConfig: '{}',
+          mihomoConfig: jsonEncode({
+            'rules': [
+              'AND,((NETWORK,tcp),(IP-CIDR,10.20.0.0/16,no-resolve)),PROXY',
+              'SUB-RULE,(NETWORK,tcp),work',
+              'GEOIP,private,DIRECT',
+              'MATCH,PROXY',
+            ],
+            'sub-rules': {
+              'work': [
+                'RULE-SET,hosts,PROXY',
+                'RULE-SET,lan,PROXY',
+                'SUB-RULE,(NETWORK,tcp),work',
+                'OR,((IP-CIDR,192.168.3.0/24),(NETWORK,udp)),DIRECT',
+              ],
+            },
+            'rule-providers': {
+              'lan': {
+                'behavior': 'ipcidr',
+                'payload': ['172.20.1.1/32'],
+              },
+              'hosts': {
+                'behavior': 'domain',
+                'payload': ['+.nas.local'],
+              },
+            },
+          }),
+        ),
+      );
+      final bypass = MacosSystemProxy.buildBypassDomains(
+        bypassLan: cfg.bypassLan,
+        proxiedEntries: cfg.proxiedEntries,
+      );
+      expect(bypass, isNot(contains('10.0.0.0/8')));
+      expect(bypass, isNot(contains('*.local')));
+      expect(bypass, contains('192.168.0.0/16'));
+      expect(bypass, isNot(contains('172.16.0.0/12')));
+    });
+
     test('bypassLan=false keeps only loopback bypass domains', () {
       expect(MacosSystemProxy.buildBypassDomains(bypassLan: false), const [
         '127.0.0.1',

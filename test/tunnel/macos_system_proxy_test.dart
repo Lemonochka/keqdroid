@@ -354,4 +354,33 @@ void main() {
     await proxyFor(fake).disable();
     expect(wifi.webEnabled, isFalse);
   });
+  test(
+    'reload updates owned exceptions only and keeps the original snapshot',
+    () async {
+      final wifi = _ServiceProxy()..bypass = ['work.local'];
+      final ethernet = _ServiceProxy();
+      final other = _ServiceProxy();
+      final proxy = proxyFor(
+        _FakeNetworkSetup(
+          services: {'Wi-Fi': wifi, 'Ethernet': ethernet, 'Other': other},
+        ),
+      );
+      await proxy.enable(httpPort: 2081, socksPort: 2080);
+      ethernet.bypass = ['manual.local'];
+      other.webPort = 8888;
+      await proxy.refreshBypass(
+        bypassLan: true,
+        proxiedEntries: ['10.20.0.0/16'],
+      );
+      expect(wifi.bypass, isNot(contains('10.0.0.0/8')));
+      expect(ethernet.bypass, ['manual.local']);
+      expect(other.webPort, 8888);
+      expect(other.bypass, MacosSystemProxy.bypassDomains);
+      await proxy.refreshBypass(bypassLan: false, proxiedEntries: []);
+      expect(wifi.bypass, MacosSystemProxy.loopbackBypassDomains);
+      await proxy.disable();
+      expect(wifi.bypass, ['work.local']);
+      expect(ethernet.bypass, ['manual.local']);
+    },
+  );
 }

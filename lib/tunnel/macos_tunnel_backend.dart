@@ -1219,59 +1219,151 @@ class MacosTunnelBackend
 
     var hasLanDirect = false;
     var hasFinalProxy = false;
-    final proxied = <String>[];
+    final proxied = <String>{};
+    final subRules = decoded['sub-rules'] is Map
+        ? (decoded['sub-rules'] as Map).cast<String, Object?>()
+        : const <String, Object?>{};
+    final ruleProviders = decoded['rule-providers'] is Map
+        ? (decoded['rule-providers'] as Map).cast<String, Object?>()
+        : const <String, Object?>{};
+    final visitedSubRules = <String>{};
+    final visitedProviders = <String>{};
 
-    for (final item in rules) {
-      if (item is! String) continue;
-      final parts = item.split(',');
-      if (parts.length < 2) continue;
-      final type = parts[0].trim().toUpperCase();
-      if (type == 'MATCH') {
-        final target = parts[1].trim().toUpperCase();
-        if (target == 'DIRECT') {
-          hasLanDirect = true;
-        } else if (target != 'REJECT' && target != 'REJECT-DROP') {
-          hasFinalProxy = true;
-        }
-        continue;
-      }
-      if (parts.length < 3) continue;
-      final payload = parts[1].trim();
-      final target = parts[2].trim().toUpperCase();
-      final isDirect = target == 'DIRECT';
-      final isReject =
-          target == 'REJECT' || target == 'REJECT-DROP' || target == 'PASS';
+    void addProxied(String token) {
+      if (token.isNotEmpty) proxied.add(token);
+    }
 
-      if (isDirect) {
-        if ((type == 'GEOIP' && payload.toLowerCase() == 'private') ||
-            (type == 'IP-CIDR' &&
-                _lanIndicatorTokens.contains(payload.toLowerCase()))) {
-          hasLanDirect = true;
-        }
-      } else if (!isReject) {
-        switch (type) {
-          case 'IP-CIDR':
-            if (payload != '0.0.0.0/0' && !proxied.contains(payload)) {
-              proxied.add(payload);
+    void addProxiedRuleAtom(String type, String payload) {
+      switch (type) {
+        case 'IP-CIDR':
+          if (payload != '0.0.0.0/0') addProxied(payload);
+        case 'IP-CIDR6':
+          if (payload != '::/0') addProxied(payload);
+        case 'DOMAIN':
+          addProxied('full:$payload');
+        case 'DOMAIN-SUFFIX':
+          addProxied('domain:$payload');
+        case 'DOMAIN-KEYWORD':
+          addProxied('keyword:$payload');
+        case 'DOMAIN-REGEX':
+          if (payload.toLowerCase().contains('local')) {
+            addProxied('domain:local');
+          }
+        case 'GEOSITE':
+          addProxied('geosite:$payload');
+        case 'RULE-SET':
+          if (!visitedProviders.add(payload)) return;
+          final provider = ruleProviders[payload];
+          if (provider is Map && provider['payload'] is List) {
+            for (final entry in provider['payload'] as List) {
+              if (entry is! String) continue;
+              final clean = entry.trim().replaceFirst(RegExp(r'^\+\.'), '');
+              if (clean.isEmpty) continue;
+              if (provider['behavior'] == 'ipcidr') {
+                addProxied(clean);
+              } else if (provider['behavior'] == 'classical') {
+                final parts = clean.split(',');
+                if (parts.length >= 2 &&
+                    parts.first.trim().toUpperCase() != 'RULE-SET') {
+                  addProxiedRuleAtom(
+                    parts.first.trim().toUpperCase(),
+                    parts[1].trim(),
+                  );
+                }
+              } else {
+                addProxied('domain:$clean');
+              }
             }
-          case 'DOMAIN':
-            final token = 'full:$payload';
-            if (!proxied.contains(token)) proxied.add(token);
-          case 'DOMAIN-SUFFIX':
-            final token = 'domain:$payload';
-            if (!proxied.contains(token)) proxied.add(token);
-          case 'DOMAIN-KEYWORD':
-            final token = 'keyword:$payload';
-            if (!proxied.contains(token)) proxied.add(token);
-          case 'GEOSITE':
-            final token = 'geosite:$payload';
-            if (!proxied.contains(token)) proxied.add(token);
+          }
+      }
+    }
+
+    void scanCompoundAtoms(String expr) {
+      // вытаскиваем листья (TYPE,PAYLOAD[,options]) из AND/OR
+      final atomRe = RegExp(r'\(([A-Z0-9-]+),([^()]+)\)');
+      for (final m in atomRe.allMatches(expr)) {
+        final atomType = m.group(1)!.trim().toUpperCase();
+        final atomPayload = m.group(2)!.split(',').first.trim();
+        if (atomPayload.isNotEmpty) {
+          addProxiedRuleAtom(atomType, atomPayload);
+        }
+      }
+    }
+
+    // вложенный sub-rule может задавать исключения, но его MATCH и DIRECT условны
+    final pending = <List<Object?>>[rules];
+    while (pending.isNotEmpty) {
+      final list = pending.removeLast();
+      final topLevel = identical(list, rules);
+      for (final item in list) {
+        if (item is! String) continue;
+        final trimmed = item.trim();
+        if (trimmed.isEmpty) continue;
+        final firstComma = trimmed.indexOf(',');
+        if (firstComma <= 0) continue;
+        final type = trimmed.substring(0, firstComma).trim().toUpperCase();
+        final rest = trimmed.substring(firstComma + 1);
+
+        if (type == 'MATCH') {
+          if (!topLevel) continue;
+          final target = rest.split(',').first.trim().toUpperCase();
+          if (target == 'DIRECT') {
+            hasLanDirect = true;
+          } else if (target != 'REJECT' && target != 'REJECT-DROP') {
+            hasFinalProxy = true;
+          }
+          continue;
+        }
+
+        if (type == 'SUB-RULE') {
+          final lastComma = rest.lastIndexOf(',');
+          if (lastComma > 0) {
+            final subName = rest.substring(lastComma + 1).trim();
+            if (subName.isNotEmpty && visitedSubRules.add(subName)) {
+              final nested = subRules[subName];
+              if (nested is List) pending.add(nested);
+            }
+          }
+          continue;
+        }
+
+        if (type == 'AND' || type == 'OR' || type == 'NOT') {
+          final lastComma = rest.lastIndexOf(',');
+          if (lastComma <= 0) continue;
+          final expr = rest.substring(0, lastComma).trim();
+          final target = rest.substring(lastComma + 1).trim().toUpperCase();
+          if (target != 'DIRECT' &&
+              target != 'REJECT' &&
+              target != 'REJECT-DROP' &&
+              target != 'PASS') {
+            scanCompoundAtoms(expr);
+          }
+          continue;
+        }
+
+        final parts = trimmed.split(',');
+        if (parts.length < 3) continue;
+        final payload = parts[1].trim();
+        final target = parts[2].trim().toUpperCase();
+        final isDirect = target == 'DIRECT';
+        final isReject =
+            target == 'REJECT' || target == 'REJECT-DROP' || target == 'PASS';
+
+        if (isDirect) {
+          if (!topLevel) continue;
+          if ((type == 'GEOIP' && payload.toLowerCase() == 'private') ||
+              ((type == 'IP-CIDR' || type == 'IP-CIDR6') &&
+                  _lanIndicatorTokens.contains(payload.toLowerCase()))) {
+            hasLanDirect = true;
+          }
+        } else if (!isReject) {
+          addProxiedRuleAtom(type, payload);
         }
       }
     }
 
     final bypassLan = hasLanDirect || !hasFinalProxy;
-    return (bypassLan: bypassLan, proxiedEntries: proxied);
+    return (bypassLan: bypassLan, proxiedEntries: proxied.toList());
   }
 
   Future<void> _pipeProcessOutput(Process process) => coreOutputDone([
@@ -1466,6 +1558,12 @@ class MacosTunnelBackend
     }
     if (isTun) {
       _watchPhysicalDns(effectiveConfig, physicalDns, rawConfig);
+    } else if (_systemProxyApplied && request.systemProxy) {
+      final cfg = extractSystemProxyBypassConfig(request);
+      await (await MacosSystemProxy.system()).refreshBypass(
+        bypassLan: cfg.bypassLan,
+        proxiedEntries: cfg.proxiedEntries,
+      );
     }
     return true;
   }
