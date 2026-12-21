@@ -53,6 +53,18 @@ const Set<String> kBasePrivateRanges = {
   'fe80::/10',
 };
 
+// В TUN доступны только две штатные базы. Пути из подписки ядру не передаём.
+String? normalizeExtGeoRule(String value) {
+  final parts = value.toLowerCase().split(':');
+  if (parts.length != 3 || parts.last.isEmpty) return null;
+  return switch ((parts.first, parts[1])) {
+    ('ext' || 'ext-ip', 'geoip.dat') => 'geoip:${parts.last}',
+    ('ext' || 'ext-domain' || 'ext-site', 'geosite.dat') =>
+      'geosite:${parts.last}',
+    _ => null,
+  };
+}
+
 ({List<String> domains, List<String> ips}) splitDomainsAndIps(
   List<String> entries,
 ) {
@@ -64,6 +76,16 @@ const Set<String> kBasePrivateRanges = {
     final lower = v.toLowerCase();
     if (lower.startsWith('geoip:')) {
       ips.add(v);
+      continue;
+    }
+    if (lower.startsWith('ext:') ||
+        lower.startsWith('ext-ip:') ||
+        lower.startsWith('ext-domain:') ||
+        lower.startsWith('ext-site:')) {
+      final token = normalizeExtGeoRule(v);
+      if (token != null) {
+        (token.startsWith('geoip:') ? ips : domains).add(token);
+      }
       continue;
     }
     final normalizedIp = normalizeIpOrCidr(v);

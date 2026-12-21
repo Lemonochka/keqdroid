@@ -15,6 +15,7 @@ import '../utils/exit_ip_probe.dart';
 import '../utils/fake_ip.dart';
 import '../utils/geo_asset_index.dart';
 import '../utils/hysteria_uri.dart';
+import '../utils/idn_punycode.dart';
 import '../utils/owner_guard.dart';
 import '../utils/proxy_chain.dart';
 import '../utils/proxy_link.dart';
@@ -1260,11 +1261,21 @@ class ConfigGeneratorV2 {
         if (pattern.isNotEmpty) out.add('regexp:$pattern');
         continue;
       }
+      if (c.startsWith('keyword:')) {
+        final body = c.substring('keyword:'.length).trim();
+        if (body.isNotEmpty && !body.contains('[') && !body.contains(']')) {
+          out.add('keyword:$body');
+        }
+        continue;
+      }
       if (c.startsWith('domain:') ||
           c.startsWith('full:') ||
           c.startsWith('geosite:')) {
         final colon = c.indexOf(':');
-        final body = c.substring(colon + 1).trim();
+        final rawBody = c.substring(colon + 1).trim();
+        final body = c.startsWith('geosite:')
+            ? rawBody
+            : encodeDomainToAscii(rawBody);
         if (body.isNotEmpty &&
             !body.contains('[') &&
             !body.contains(']') &&
@@ -1279,6 +1290,7 @@ class ConfigGeneratorV2 {
       while (body.startsWith('*.') || body.startsWith('.')) {
         body = body.startsWith('*.') ? body.substring(2) : body.substring(1);
       }
+      body = encodeDomainToAscii(body);
       if (body.isEmpty ||
           body.replaceAll('*', '').replaceAll('.', '').isEmpty) {
         continue;

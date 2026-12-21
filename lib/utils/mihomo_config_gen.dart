@@ -16,6 +16,7 @@ import 'exit_ip_probe.dart';
 import 'fake_ip.dart';
 import 'geo_asset_index.dart';
 import 'hysteria_uri.dart';
+import 'idn_punycode.dart';
 import 'mieru_uri.dart';
 import 'mihomo_dns_policy.dart';
 import 'owner_guard.dart';
@@ -3248,12 +3249,16 @@ class MihomoConfigGen {
       final body = v.substring('geosite:'.length).trim();
       return body.isEmpty ? null : 'GEOSITE,$body';
     }
+    if (lower.startsWith('keyword:')) {
+      final body = v.substring('keyword:'.length).trim();
+      return body.isEmpty ? null : 'DOMAIN-KEYWORD,$body';
+    }
     if (lower.startsWith('full:')) {
-      final body = v.substring('full:'.length).trim();
+      final body = encodeDomainToAscii(v.substring('full:'.length).trim());
       return body.isEmpty ? null : 'DOMAIN,$body';
     }
     if (lower.startsWith('domain:')) {
-      final body = v.substring('domain:'.length).trim();
+      final body = encodeDomainToAscii(v.substring('domain:'.length).trim());
       return body.isEmpty ? null : 'DOMAIN-SUFFIX,$body';
     }
     if (lower.startsWith('regexp:')) {
@@ -3266,8 +3271,8 @@ class MihomoConfigGen {
     while (body.startsWith('*.') || body.startsWith('.')) {
       body = body.startsWith('*.') ? body.substring(2) : body.substring(1);
     }
-    if (body.isEmpty ||
-        body.replaceAll('*', '').replaceAll('.', '').isEmpty) {
+    body = encodeDomainToAscii(body);
+    if (body.isEmpty || body.replaceAll('*', '').replaceAll('.', '').isEmpty) {
       return null;
     }
     return 'DOMAIN-SUFFIX,$body';
