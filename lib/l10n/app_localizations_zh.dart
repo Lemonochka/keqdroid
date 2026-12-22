@@ -1051,6 +1051,60 @@ class AppLocalizationsZh extends AppLocalizations {
   String get settingsPingCustomUrlInvalid => '无效或不安全的 URL（不允许 localhost 或私有网络）';
 
   @override
+  String get settingsPingParamsTitle => '检测参数';
+
+  @override
+  String get settingsPingTimeout => '检测超时';
+
+  @override
+  String settingsPingTimeoutValue(int seconds) {
+    return '$seconds 秒';
+  }
+
+  @override
+  String get settingsPingConcurrency => '并发检测数';
+
+  @override
+  String get settingsPingBalancerDepth => '均衡器检测深度';
+
+  @override
+  String get settingsPingBalancerDepthAll => '全部';
+
+  @override
+  String get balancerRoutesTitle => '路由与均衡器';
+
+  @override
+  String get balancerRoutesOther => '其他';
+
+  @override
+  String get balancerRoutesCheck => '检测';
+
+  @override
+  String get balancerRoutesStop => '停止';
+
+  @override
+  String get balancerRoutesSelect => '选择';
+
+  @override
+  String get balancerRoutesReset => '重置';
+
+  @override
+  String get balancerRoutesDirectWarning => '如果所有路由均不可用，流量将不经过 VPN 直接连接。';
+
+  @override
+  String balancerRoutesVia(String proxy) {
+    return '经由 $proxy';
+  }
+
+  @override
+  String get balancerRoutesFragment => '分片';
+
+  @override
+  String balancerRoutesTimeout(int seconds) {
+    return '超时（$seconds 秒）';
+  }
+
+  @override
   String get subscriptionNameLabel => '名称';
 
   @override

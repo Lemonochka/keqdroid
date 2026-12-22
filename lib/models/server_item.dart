@@ -37,6 +37,7 @@ class ServerItem {
   final DateTime? ipv6CheckedAt;
   // узел не обслуживал имена, адрес ищет наше ядро; действует сутки (NamesFallback)
   final DateTime? namesFallbackAt;
+  final String? pinnedExitTag;
 
   String? _cachedDerivedName;
   String? _cachedCleanName;
@@ -72,7 +73,11 @@ class ServerItem {
     this.ipv6Exit,
     this.ipv6CheckedAt,
     this.namesFallbackAt,
-  }) : addedAt = addedAt ?? DateTime.now();
+    String? pinnedExitTag,
+  }) : addedAt = addedAt ?? DateTime.now(),
+       pinnedExitTag = pinnedExitTag?.trim().isEmpty == true
+           ? null
+           : pinnedExitTag?.trim();
 
   factory ServerItem.fromRaw(
     String config, {
@@ -122,6 +127,11 @@ class ServerItem {
     namesFallbackAt: json['namesFallbackAt'] is String
         ? DateTime.tryParse(json['namesFallbackAt'] as String)
         : null,
+    pinnedExitTag:
+        json['pinnedExitTag'] is String &&
+            (json['pinnedExitTag'] as String).trim().isNotEmpty
+        ? (json['pinnedExitTag'] as String).trim()
+        : null,
   );
 
   Map<String, dynamic> toJson() => {
@@ -145,6 +155,8 @@ class ServerItem {
       'ipv6CheckedAt': ipv6CheckedAt!.toIso8601String(),
     if (namesFallbackAt != null)
       'namesFallbackAt': namesFallbackAt!.toIso8601String(),
+    if (pinnedExitTag != null && pinnedExitTag!.trim().isNotEmpty)
+      'pinnedExitTag': pinnedExitTag!.trim(),
   };
 
   ServerItem copyWith({
@@ -165,6 +177,7 @@ class ServerItem {
     Object? ipv6Exit = _sentinel,
     Object? ipv6CheckedAt = _sentinel,
     Object? namesFallbackAt = _sentinel,
+    Object? pinnedExitTag = _sentinel,
   }) {
     final nextConfig = config ?? this.config;
     final sameConfig = nextConfig == this.config;
@@ -199,6 +212,11 @@ class ServerItem {
       namesFallbackAt: namesFallbackAt == _sentinel
           ? this.namesFallbackAt
           : namesFallbackAt as DateTime?,
+      pinnedExitTag: pinnedExitTag == _sentinel
+          ? this.pinnedExitTag
+          : (pinnedExitTag as String?)?.trim().isEmpty == true
+          ? null
+          : pinnedExitTag?.trim(),
     );
     if (sameConfig) {
       copy
@@ -367,7 +385,9 @@ class ServerItem {
     final json = ProxyLink.tryDecodeVmessJson(config);
     if (json != null) {
       final ps = (json['ps'] ?? '').toString().trim();
-      final host = ProxyLink.unbracketHost((json['add'] ?? '').toString().trim());
+      final host = ProxyLink.unbracketHost(
+        (json['add'] ?? '').toString().trim(),
+      );
       final port = int.tryParse((json['port'] ?? '').toString()) ?? 0;
       _cachedAddress = host;
       _cachedPort = port;

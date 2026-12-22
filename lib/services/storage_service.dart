@@ -345,6 +345,22 @@ class StorageService {
         return out;
       });
 
+  Future<List<ServerItem>> applyPinnedExitTag(
+    String serverId,
+    String? exitTag,
+  ) => _serial(() async {
+    final normalized = exitTag?.trim().isEmpty == true ? null : exitTag?.trim();
+    final servers = _readServersSync();
+    var changed = false;
+    final out = servers.map((s) {
+      if (s.id != serverId || s.pinnedExitTag == normalized) return s;
+      changed = true;
+      return s.copyWith(pinnedExitTag: normalized);
+    }).toList();
+    if (changed) await _writeServers(out);
+    return out;
+  });
+
   List<Subscription> _readSubscriptionsSync() {
     try {
       final raw = _prefs.getString(_kSubscriptions);

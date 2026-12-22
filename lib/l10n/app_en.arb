@@ -643,6 +643,43 @@
   "settingsPingCustomUrl": "URL",
   "settingsPingCustomUrlHint": "https:// or http:// address for GET request",
   "settingsPingCustomUrlInvalid": "Invalid or unsafe URL (no localhost or private networks)",
+  "settingsPingParamsTitle": "Check parameters",
+  "settingsPingTimeout": "Check timeout",
+  "settingsPingTimeoutValue": "{seconds} s",
+  "@settingsPingTimeoutValue": {
+    "placeholders": {
+      "seconds": {
+        "type": "int"
+      }
+    }
+  },
+  "settingsPingConcurrency": "Concurrent checks",
+  "settingsPingBalancerDepth": "Balancer check depth",
+  "settingsPingBalancerDepthAll": "All",
+  "balancerRoutesTitle": "Routes and balancers",
+  "balancerRoutesOther": "Other",
+  "balancerRoutesCheck": "Check",
+  "balancerRoutesStop": "Stop",
+  "balancerRoutesSelect": "Select",
+  "balancerRoutesReset": "Reset",
+  "balancerRoutesDirectWarning": "If all routes are unavailable, traffic will go direct without VPN.",
+  "balancerRoutesVia": "Via {proxy}",
+  "@balancerRoutesVia": {
+    "placeholders": {
+      "proxy": {
+        "type": "String"
+      }
+    }
+  },
+  "balancerRoutesFragment": "fragment",
+  "balancerRoutesTimeout": "Timeout ({seconds} s)",
+  "@balancerRoutesTimeout": {
+    "placeholders": {
+      "seconds": {
+        "type": "int"
+      }
+    }
+  },
   "subscriptionNameLabel": "Name",
   "subscriptionNameHint": "My Subscription",
   "subscriptionUrlLabel": "URL",

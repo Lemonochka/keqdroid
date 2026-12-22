@@ -896,7 +896,11 @@ class VpnStateNotifier extends AsyncNotifier<VpnState> {
   }
 
   Future<
-    ({TunnelSessionRequest request, String socksUsername, String socksPassword})?
+    ({
+      TunnelSessionRequest request,
+      String socksUsername,
+      String socksPassword,
+    })?
   >
   buildIdleAndroidSnapshot() async {
     if (_connectInFlight || _serverSwitchInProgress || _attempt != null) {
@@ -1125,8 +1129,7 @@ class VpnStateNotifier extends AsyncNotifier<VpnState> {
         settings = settings.copyWith(proxyModeUser: user, proxyModePass: pass);
         if (!idleSnapshot) {
           await _saveDuringConnect(
-            (saved) =>
-                saved.copyWith(proxyModeUser: user, proxyModePass: pass),
+            (saved) => saved.copyWith(proxyModeUser: user, proxyModePass: pass),
           );
         }
       }
@@ -1362,50 +1365,56 @@ class VpnStateNotifier extends AsyncNotifier<VpnState> {
     final appProcessName = isAndroid
         ? ''
         : p.basename(Platform.resolvedExecutable);
-    final generated = await OffUiIsolate.run(_generateSessionConfigsSync, (
-      mihomoPicked: mihomoPicked,
-      runConfig: runConfig,
-      serverConfig: server.config,
-      settings: settings,
-      serverIp: serverIp,
-      proxyModeNoAuth: proxyModeNoAuth,
-      socksUser: socksUser,
-      socksPass: socksPass,
-      apiPort: apiPort,
-      apiSecret: apiSecret,
-      mihomoTun: mihomoTun,
-      routingMode: routingMode,
-      processNames: processNames,
-      appProcessName: appProcessName,
-      ruleLists: ruleLists,
-      routeServers: routeServers,
-      appRoutes: appRoutes,
-      ownerGuard: ownerGuard,
-      clashGeoIndex: clashGeoIndex,
-      customGeoIndex: customGeoIndex,
-      nativeTunInbound:
-          isAndroid && connectionMode == ConnectionMode.tun && !mihomoPicked,
-      nativeTunIpv6: isAndroid && ipv6ViaVpn,
-      desktopTun: xrayDesktopTun
-          ? DesktopTunOptions(
-              windows: host.isWindows,
-              macos: host.isMacOS,
-              mtu: settings.tun.mtu,
-              autoRoute: settings.tun.autoRoute,
-              strictRoute: strictRoute,
-              captureIpv6: captureIpv6,
-              passIpv6: ipv6ViaVpn,
-              udpTimeoutSec: settings.tun.udpTimeoutSec,
-              routingMode: routingMode,
-              managedProcessNames: routingMode == AppRoutingMode.allProxy
-                  ? const []
-                  : processNames,
-              appProcessName: appProcessName,
-            )
-          : null,
-      resolveTargets: resolveTargets,
-      releaseKey: BackupKeys.release,
-    ), debugName: 'generateSessionConfig', userInteractive: !idleSnapshot);
+    final generated = await OffUiIsolate.run(
+      _generateSessionConfigsSync,
+      (
+        mihomoPicked: mihomoPicked,
+        runConfig: runConfig,
+        serverConfig: server.config,
+        pinnedExitTag: server.pinnedExitTag,
+        settings: settings,
+        serverIp: serverIp,
+        proxyModeNoAuth: proxyModeNoAuth,
+        socksUser: socksUser,
+        socksPass: socksPass,
+        apiPort: apiPort,
+        apiSecret: apiSecret,
+        mihomoTun: mihomoTun,
+        routingMode: routingMode,
+        processNames: processNames,
+        appProcessName: appProcessName,
+        ruleLists: ruleLists,
+        routeServers: routeServers,
+        appRoutes: appRoutes,
+        ownerGuard: ownerGuard,
+        clashGeoIndex: clashGeoIndex,
+        customGeoIndex: customGeoIndex,
+        nativeTunInbound:
+            isAndroid && connectionMode == ConnectionMode.tun && !mihomoPicked,
+        nativeTunIpv6: isAndroid && ipv6ViaVpn,
+        desktopTun: xrayDesktopTun
+            ? DesktopTunOptions(
+                windows: host.isWindows,
+                macos: host.isMacOS,
+                mtu: settings.tun.mtu,
+                autoRoute: settings.tun.autoRoute,
+                strictRoute: strictRoute,
+                captureIpv6: captureIpv6,
+                passIpv6: ipv6ViaVpn,
+                udpTimeoutSec: settings.tun.udpTimeoutSec,
+                routingMode: routingMode,
+                managedProcessNames: routingMode == AppRoutingMode.allProxy
+                    ? const []
+                    : processNames,
+                appProcessName: appProcessName,
+              )
+            : null,
+        resolveTargets: resolveTargets,
+        releaseKey: BackupKeys.release,
+      ),
+      debugName: 'generateSessionConfig',
+      userInteractive: !idleSnapshot,
+    );
     if (expectedIntent != null && _intent != expectedIntent) return null;
     final listedSettings = generated.listedSettings;
     final mihomoConfig = generated.mihomoConfig;
@@ -1670,6 +1679,7 @@ typedef _SessionGenInput = ({
   bool mihomoPicked,
   String runConfig,
   String serverConfig,
+  String? pinnedExitTag,
   AppSettings settings,
   String serverIp,
   bool proxyModeNoAuth,
@@ -1744,6 +1754,7 @@ _generateSessionConfigsSync(_SessionGenInput input) {
     ownerGuard: input.ownerGuard,
     resolveTargets: input.resolveTargets,
     releaseKey: input.releaseKey,
+    pinnedExitTag: input.pinnedExitTag,
   );
   return (
     listedSettings: listedSettings,

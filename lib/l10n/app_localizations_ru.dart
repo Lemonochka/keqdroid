@@ -1065,6 +1065,60 @@ class AppLocalizationsRu extends AppLocalizations {
   String get settingsPingCustomUrlInvalid => 'Некорректный или небезопасный URL (без localhost и локальных сетей)';
 
   @override
+  String get settingsPingParamsTitle => 'Параметры проверки';
+
+  @override
+  String get settingsPingTimeout => 'Тайм-аут проверки';
+
+  @override
+  String settingsPingTimeoutValue(int seconds) {
+    return '$seconds с';
+  }
+
+  @override
+  String get settingsPingConcurrency => 'Одновременных проверок';
+
+  @override
+  String get settingsPingBalancerDepth => 'Глубина проверки балансировщиков';
+
+  @override
+  String get settingsPingBalancerDepthAll => 'Все';
+
+  @override
+  String get balancerRoutesTitle => 'Маршруты и балансиры';
+
+  @override
+  String get balancerRoutesOther => 'Прочие';
+
+  @override
+  String get balancerRoutesCheck => 'Проверить';
+
+  @override
+  String get balancerRoutesStop => 'Остановить';
+
+  @override
+  String get balancerRoutesSelect => 'Выбрать';
+
+  @override
+  String get balancerRoutesReset => 'Сбросить';
+
+  @override
+  String get balancerRoutesDirectWarning => 'Если все маршруты недоступны, трафик пойдёт напрямую без VPN.';
+
+  @override
+  String balancerRoutesVia(String proxy) {
+    return 'Через $proxy';
+  }
+
+  @override
+  String get balancerRoutesFragment => 'фрагментация';
+
+  @override
+  String balancerRoutesTimeout(int seconds) {
+    return 'Тайм-аут ($seconds с)';
+  }
+
+  @override
   String get subscriptionNameLabel => 'Название';
 
   @override

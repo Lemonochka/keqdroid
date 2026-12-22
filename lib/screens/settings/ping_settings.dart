@@ -50,7 +50,52 @@ class _PingSettingsScreenState extends ConsumerState<_PingSettingsScreen> {
         ref.watch(settingsNotifierProvider).value ?? const AppSettings();
     final accent = AppTheme.accent(context);
     final isUrl = settings.pingType == 'url';
+    final isSpeed = settings.pingType == 'speed';
     final isCustom = settings.pingTestTarget == PingTestConfig.targetCustom;
+    final effectiveConcurrency = PingService.effectivePingConcurrency(settings);
+    final depthSliderValue =
+        settings.pingBalancerDepth == AppSettings.pingBalancerDepthAll
+        ? AppSettings.maxPingBalancerDepth + 1
+        : settings.pingBalancerDepth;
+
+    Widget sliderRow({
+      required String title,
+      required String value,
+      required double sliderValue,
+      required double min,
+      required double max,
+      required int divisions,
+      required ValueChanged<double> onChanged,
+    }) => Padding(
+      padding: const EdgeInsets.fromLTRB(16, 12, 16, 4),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Expanded(child: Text(title)),
+              const SizedBox(width: 12),
+              Text(
+                value,
+                style: Theme.of(context).textTheme
+                    .emphasized(Theme.of(context).textTheme.labelLarge)
+                    ?.copyWith(color: accent),
+              ),
+            ],
+          ),
+          TvFocus.slider(
+            Slider(
+              value: sliderValue,
+              min: min,
+              max: max,
+              divisions: divisions,
+              activeColor: accent,
+              onChanged: onChanged,
+            ),
+          ),
+        ],
+      ),
+    );
 
     if (_customUrlCtrl.text.isEmpty && settings.pingTestUrlCustom.isNotEmpty) {
       _customUrlCtrl.text = settings.pingTestUrlCustom;
@@ -103,6 +148,75 @@ class _PingSettingsScreenState extends ConsumerState<_PingSettingsScreen> {
             ),
           ],
         ),
+        if (!isSpeed) ...[
+          ExpressiveSectionHeader(l10n.settingsPingParamsTitle),
+          card(
+            children: [
+              sliderRow(
+                title: l10n.settingsPingTimeout,
+                value: l10n.settingsPingTimeoutValue(
+                  settings.pingTimeoutSeconds,
+                ),
+                sliderValue: settings.pingTimeoutSeconds.toDouble(),
+                min: AppSettings.minPingTimeoutSeconds.toDouble(),
+                max: AppSettings.maxPingTimeoutSeconds.toDouble(),
+                divisions:
+                    AppSettings.maxPingTimeoutSeconds -
+                    AppSettings.minPingTimeoutSeconds,
+                onChanged: (v) =>
+                    _save(settings.copyWith(pingTimeoutSeconds: v.round())),
+              ),
+              Divider(
+                height: 1,
+                indent: 16,
+                endIndent: 16,
+                color: AppTheme.divider(context),
+              ),
+              sliderRow(
+                title: l10n.settingsPingConcurrency,
+                value: '$effectiveConcurrency',
+                sliderValue: effectiveConcurrency.toDouble(),
+                min: AppSettings.minPingConcurrency.toDouble(),
+                max: AppSettings.maxPingConcurrency.toDouble(),
+                divisions:
+                    AppSettings.maxPingConcurrency -
+                    AppSettings.minPingConcurrency,
+                onChanged: (v) =>
+                    _save(settings.copyWith(pingConcurrency: v.round())),
+              ),
+              if (isUrl) ...[
+                Divider(
+                  height: 1,
+                  indent: 16,
+                  endIndent: 16,
+                  color: AppTheme.divider(context),
+                ),
+                sliderRow(
+                  title: l10n.settingsPingBalancerDepth,
+                  value:
+                      settings.pingBalancerDepth ==
+                          AppSettings.pingBalancerDepthAll
+                      ? l10n.settingsPingBalancerDepthAll
+                      : '${settings.pingBalancerDepth}',
+                  sliderValue: depthSliderValue.toDouble(),
+                  min: AppSettings.minPingBalancerDepth.toDouble(),
+                  max: (AppSettings.maxPingBalancerDepth + 1).toDouble(),
+                  divisions: AppSettings.maxPingBalancerDepth,
+                  onChanged: (v) {
+                    final n = v.round();
+                    _save(
+                      settings.copyWith(
+                        pingBalancerDepth: n > AppSettings.maxPingBalancerDepth
+                            ? AppSettings.pingBalancerDepthAll
+                            : n,
+                      ),
+                    );
+                  },
+                ),
+              ],
+            ],
+          ),
+        ],
         ExpressiveSectionHeader(l10n.settingsPingAutoTitle),
         card(
           children: [

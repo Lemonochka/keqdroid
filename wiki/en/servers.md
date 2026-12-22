@@ -34,7 +34,9 @@ Removing a subscription also removes all its servers.
 
 ### Subscription order
 
-On desktop, right-click a subscription cover in “Jump to” to change its card look, edit the subscription, move it up or down, or lock the order. You can unlock the order from the same menu or from the card menu on the “Subscriptions” tab.
+On desktop, click a subscription cover in “Jump to” to go to that subscription. Double-click the cover to expand or collapse its server list.
+
+Right-click the cover to change how the card looks, edit the subscription, move it up or down, or lock the order. You can unlock the order from the same menu or from the card menu on the “Subscriptions” tab.
 
 The app remembers which server groups and subscription cards you collapsed and restores them the next time it starts.
 

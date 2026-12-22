@@ -1979,6 +1979,102 @@ abstract class AppLocalizations {
   /// **'Invalid or unsafe URL (no localhost or private networks)'**
   String get settingsPingCustomUrlInvalid;
 
+  /// No description provided for @settingsPingParamsTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Check parameters'**
+  String get settingsPingParamsTitle;
+
+  /// No description provided for @settingsPingTimeout.
+  ///
+  /// In en, this message translates to:
+  /// **'Check timeout'**
+  String get settingsPingTimeout;
+
+  /// No description provided for @settingsPingTimeoutValue.
+  ///
+  /// In en, this message translates to:
+  /// **'{seconds} s'**
+  String settingsPingTimeoutValue(int seconds);
+
+  /// No description provided for @settingsPingConcurrency.
+  ///
+  /// In en, this message translates to:
+  /// **'Concurrent checks'**
+  String get settingsPingConcurrency;
+
+  /// No description provided for @settingsPingBalancerDepth.
+  ///
+  /// In en, this message translates to:
+  /// **'Balancer check depth'**
+  String get settingsPingBalancerDepth;
+
+  /// No description provided for @settingsPingBalancerDepthAll.
+  ///
+  /// In en, this message translates to:
+  /// **'All'**
+  String get settingsPingBalancerDepthAll;
+
+  /// No description provided for @balancerRoutesTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Routes and balancers'**
+  String get balancerRoutesTitle;
+
+  /// No description provided for @balancerRoutesOther.
+  ///
+  /// In en, this message translates to:
+  /// **'Other'**
+  String get balancerRoutesOther;
+
+  /// No description provided for @balancerRoutesCheck.
+  ///
+  /// In en, this message translates to:
+  /// **'Check'**
+  String get balancerRoutesCheck;
+
+  /// No description provided for @balancerRoutesStop.
+  ///
+  /// In en, this message translates to:
+  /// **'Stop'**
+  String get balancerRoutesStop;
+
+  /// No description provided for @balancerRoutesSelect.
+  ///
+  /// In en, this message translates to:
+  /// **'Select'**
+  String get balancerRoutesSelect;
+
+  /// No description provided for @balancerRoutesReset.
+  ///
+  /// In en, this message translates to:
+  /// **'Reset'**
+  String get balancerRoutesReset;
+
+  /// No description provided for @balancerRoutesDirectWarning.
+  ///
+  /// In en, this message translates to:
+  /// **'If all routes are unavailable, traffic will go direct without VPN.'**
+  String get balancerRoutesDirectWarning;
+
+  /// No description provided for @balancerRoutesVia.
+  ///
+  /// In en, this message translates to:
+  /// **'Via {proxy}'**
+  String balancerRoutesVia(String proxy);
+
+  /// No description provided for @balancerRoutesFragment.
+  ///
+  /// In en, this message translates to:
+  /// **'fragment'**
+  String get balancerRoutesFragment;
+
+  /// No description provided for @balancerRoutesTimeout.
+  ///
+  /// In en, this message translates to:
+  /// **'Timeout ({seconds} s)'**
+  String balancerRoutesTimeout(int seconds);
+
   /// No description provided for @subscriptionNameLabel.
   ///
   /// In en, this message translates to:

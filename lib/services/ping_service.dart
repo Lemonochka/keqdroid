@@ -424,7 +424,10 @@ class PingService {
     }
 
     final host = unbracketHost(server.address);
-    if (host.isEmpty || host.startsWith('-') || server.port <= 0 || server.port > 65535) {
+    if (host.isEmpty ||
+        host.startsWith('-') ||
+        server.port <= 0 ||
+        server.port > 65535) {
       return PingResult(
         serverId: server.id,
         serverName: server.displayName,
@@ -680,7 +683,7 @@ class PingService {
     ServerItem server,
     AppSettings settings, {
     String testUrl = kDefaultPingTestUrl,
-    int timeoutSeconds = 15,
+    int? timeoutSeconds,
     String? resolvedServerIp,
     int? localHttpProxyPort,
     bool disallowSystemDns = false,
@@ -690,7 +693,7 @@ class PingService {
       [server],
       settings,
       testUrl: testUrl,
-      timeoutSeconds: timeoutSeconds,
+      timeoutSeconds: timeoutSeconds ?? settings.pingTimeoutSeconds,
       localHttpProxyPort: localHttpProxyPort,
       disallowSystemDns: disallowSystemDns,
       templateServers: templateServers,
@@ -705,11 +708,30 @@ class PingService {
   // на телефоне больше шести держать негде
   static int get urlPingConcurrency => PlatformBootstrap.isDesktop ? 16 : 6;
 
+  static int effectivePingConcurrency(AppSettings settings) =>
+      settings.pingConcurrency > 0
+      ? settings.pingConcurrency.clamp(
+          AppSettings.minPingConcurrency,
+          AppSettings.maxPingConcurrency,
+        )
+      : urlPingConcurrency;
+
+  static ({int chunk, int batches}) _multiPingLimits(int workers) {
+    final total = workers.clamp(
+      AppSettings.minPingConcurrency,
+      AppSettings.maxPingConcurrency,
+    );
+    if (total <= multiPingChunk) return (chunk: total, batches: 1);
+    final batches = (total / multiPingChunk).ceil().clamp(1, multiPingBatches);
+    final chunk = (total / batches).floor().clamp(1, multiPingChunk);
+    return (chunk: chunk, batches: batches);
+  }
+
   static Future<List<PingResult>> pingUrlBatch(
     List<ServerItem> servers,
     AppSettings settings, {
     String testUrl = kDefaultPingTestUrl,
-    int timeoutSeconds = 15,
+    int? timeoutSeconds,
     Map<String, String>? resolvedIps,
     Future<String?> Function(ServerItem server)? resolveServerIp,
     int? localHttpProxyPort,
@@ -719,7 +741,12 @@ class PingService {
     Set<String> templateServers = const {},
   }) async {
     if (servers.isEmpty) return [];
-    final workers = concurrency ?? urlPingConcurrency;
+    final effectiveTimeout = timeoutSeconds ?? settings.pingTimeoutSeconds;
+    final workers = concurrency ?? effectivePingConcurrency(settings);
+    final customPool = concurrency != null || settings.pingConcurrency > 0;
+    final limits = customPool
+        ? _multiPingLimits(workers)
+        : (chunk: multiPingChunk, batches: multiPingBatches);
 
     final dns = resolvedIps == null
         ? _PingDns(
@@ -749,6 +776,7 @@ class PingService {
               id: s.id,
               config: s.config,
               viaTemplate: templateServers.contains(s.id),
+              pinnedExitTag: s.pinnedExitTag,
             ),
         ],
         settings: settings,
@@ -783,11 +811,11 @@ class PingService {
             singles.addAll(group);
             continue;
           }
-          for (final chunk in _chunked(group, multiPingChunk)) {
+          for (final chunk in _chunked(group, limits.chunk)) {
             batches.add((core: entry.key, chunk: chunk));
           }
         }
-        final measured = await mapPooled(batches, multiPingBatches, (
+        final measured = await mapPooled(batches, limits.batches, (
           batch,
         ) async {
           final ips = await Future.wait(batch.chunk.map(ipFor));
@@ -796,7 +824,7 @@ class PingService {
             settings,
             core: batch.core,
             testUrl: testUrl,
-            timeoutMs: timeoutSeconds * 1000,
+            timeoutMs: effectiveTimeout * 1000,
             ips: {
               for (var i = 0; i < ips.length; ++i) batch.chunk[i].id: ?ips[i],
             },
@@ -805,6 +833,7 @@ class PingService {
             onResult: onResult,
             templateServers: templateServers,
             precomputedExits: exitsById,
+            chunkSize: limits.chunk,
           );
         });
         for (final list in measured) {
@@ -817,7 +846,7 @@ class PingService {
             server,
             settings,
             testUrl: testUrl,
-            timeoutMs: timeoutSeconds * 1000,
+            timeoutMs: effectiveTimeout * 1000,
             resolvedIp: await ipFor(server),
             takenPorts: takenPorts,
             outboundInterface: outboundInterface,
@@ -848,7 +877,7 @@ class PingService {
         server,
         settings,
         testUrl: testUrl,
-        timeoutMs: timeoutSeconds * 1000,
+        timeoutMs: effectiveTimeout * 1000,
         resolvedIp: await ipFor(server),
         takenPorts: takenPorts,
         outboundInterface: outboundInterface,
@@ -891,15 +920,21 @@ class PingService {
 
   static List<String?> _pingExitCandidates(
     VpnBackend core,
-    String serverConfig,
-  ) {
+    String serverConfig, {
+    int? maxCandidates = 6,
+    String? pinnedExitTag,
+  }) {
     if (core != VpnBackend.xray ||
         !CustomXrayConfig.looksLikeJson(serverConfig)) {
       return const <String?>[null];
     }
     final custom = CustomXrayConfig.tryParse(serverConfig.trim());
     if (custom == null) return const <String?>[null];
-    final tags = custom.pingExitTags();
+    final pinned = pinnedExitTag?.trim() ?? '';
+    if (pinned.isNotEmpty && custom.proxyOutboundTags.contains(pinned)) {
+      return [pinned];
+    }
+    final tags = custom.pingExitTags(maxCandidates: maxCandidates);
     return tags.isEmpty ? const <String?>[null] : tags;
   }
 
@@ -912,7 +947,10 @@ class PingService {
   static List<({bool mergeable, VpnBackend core, _ExitGroups exits})>
   _planMultiPingBatchSync(
     ({
-      List<({String id, String config, bool viaTemplate})> items,
+      List<
+        ({String id, String config, bool viaTemplate, String? pinnedExitTag})
+      >
+      items,
       AppSettings settings,
       bool mihomoAvailable,
     })
@@ -924,6 +962,7 @@ class PingService {
         input.settings,
         viaTemplate: item.viaTemplate,
         mihomoAvailable: input.mihomoAvailable,
+        pinnedExitTag: item.pinnedExitTag,
       ),
   ];
 
@@ -933,6 +972,7 @@ class PingService {
     AppSettings settings, {
     required bool viaTemplate,
     required bool mihomoAvailable,
+    String? pinnedExitTag,
   }) {
     final trimmed = serverConfig.trim();
     VpnBackend coreOf(String raw) {
@@ -980,13 +1020,22 @@ class PingService {
       final custom = CustomXrayConfig.tryParse(trimmed);
       if (custom != null) {
         final core = viaTemplate ? VpnBackend.mihomo : VpnBackend.xray;
-        return (
-          mergeable: true,
-          core: core,
-          exits: core == VpnBackend.xray
-              ? custom.pingExitGroups()
-              : _defaultExit,
-        );
+        final pinned = pinnedExitTag?.trim() ?? '';
+        final _ExitGroups exits;
+        if (core != VpnBackend.xray) {
+          exits = _defaultExit;
+        } else if (pinned.isNotEmpty &&
+            custom.proxyOutboundTags.contains(pinned)) {
+          exits = [
+            [pinned],
+          ];
+        } else {
+          final groups = custom.pingExitGroups(
+            maxCandidates: settings.pingBalancerDepth,
+          );
+          exits = groups.isEmpty ? _defaultExit : groups;
+        }
+        return (mergeable: true, core: core, exits: exits);
       }
     }
     return (mergeable: false, core: coreOf(trimmed), exits: _defaultExit);
@@ -1004,6 +1053,7 @@ class PingService {
     void Function(PingResult)? onResult,
     Set<String> templateServers = const {},
     required Map<String, _ExitGroups> precomputedExits,
+    int chunkSize = multiPingChunk,
   }) async {
     if (servers.isEmpty) return [];
     if (servers.length == 1) {
@@ -1045,6 +1095,7 @@ class PingService {
       outboundInterface: outboundInterface,
       onResult: onResult,
       emitImmediate: (c, r) => r.success || !hasMore(c.server.id),
+      perBatchConcurrency: chunkSize,
     );
 
     final finalByServer = <String, PingResult>{
@@ -1070,7 +1121,7 @@ class PingService {
         for (final groups in pending.values) ...groups.removeFirst(),
       ];
       final results = <String, PingResult>{};
-      for (final chunk in _chunked(candidates, multiPingChunk)) {
+      for (final chunk in _chunked(candidates, chunkSize)) {
         results.addAll(
           await _runMultiCandidates(
             chunk,
@@ -1081,6 +1132,7 @@ class PingService {
             ips: ips,
             takenPorts: takenPorts,
             outboundInterface: outboundInterface,
+            perBatchConcurrency: chunkSize,
           ),
         );
       }
@@ -1128,6 +1180,8 @@ class PingService {
     required String? outboundInterface,
     void Function(PingResult)? onResult,
     bool Function(_MultiCandidate, PingResult)? emitImmediate,
+    void Function(String exitTag, PingResult result)? onExitResult,
+    int? perBatchConcurrency,
   }) async {
     if (candidates.isEmpty) return const {};
     if (candidates.length == 1) {
@@ -1146,6 +1200,7 @@ class PingService {
       if (emitImmediate != null && emitImmediate(only, result)) {
         onResult?.call(result);
       }
+      if (only.exitTag != null) onExitResult?.call(only.exitTag!, result);
       return {only.probeId: result};
     }
 
@@ -1225,6 +1280,7 @@ class PingService {
       pingType: PingType.url,
     );
     final reported = <String>{};
+    final exitReported = <String>{};
 
     List<ServerUrlTestResult>? raw;
     if (built.mergedConfig != null) {
@@ -1236,7 +1292,10 @@ class PingService {
           testUrl: testUrl,
           timeoutMs: timeoutMs,
           keepAlive: settings.pingKeepAlive,
-          onEach: (onResult == null || emitImmediate == null)
+          concurrency: perBatchConcurrency ?? 16,
+          onEach:
+              (onResult == null || emitImmediate == null) &&
+                  onExitResult == null
               ? null
               : (item) {
                   final candidate = byProbeId[item.id];
@@ -1247,6 +1306,12 @@ class PingService {
                     item.latencyMs,
                     item.error,
                   );
+                  if (onExitResult != null &&
+                      candidate.exitTag != null &&
+                      exitReported.add(item.id)) {
+                    onExitResult(candidate.exitTag!, result);
+                  }
+                  if (onResult == null || emitImmediate == null) return;
                   if (!emitImmediate(candidate, result)) return;
                   if (!reported.add(item.id)) return;
                   onResult(result);
@@ -1279,6 +1344,8 @@ class PingService {
         outboundInterface: outboundInterface,
         onResult: onResult,
         emitImmediate: emitImmediate,
+        onExitResult: onExitResult,
+        perBatchConcurrency: perBatchConcurrency,
       );
       final right = await _runMultiCandidates(
         measured.sublist(half),
@@ -1291,6 +1358,8 @@ class PingService {
         outboundInterface: outboundInterface,
         onResult: onResult,
         emitImmediate: emitImmediate,
+        onExitResult: onExitResult,
+        perBatchConcurrency: perBatchConcurrency,
       );
       return {...out, ...left, ...right};
     }
@@ -1304,10 +1373,16 @@ class PingService {
         item.latencyMs,
         item.error,
       );
+      if (onExitResult != null &&
+          candidate.exitTag != null &&
+          exitReported.add(item.id)) {
+        onExitResult(candidate.exitTag!, result);
+      }
       if (onResult != null &&
           emitImmediate != null &&
           emitImmediate(candidate, result) &&
           !reported.contains(item.id)) {
+        reported.add(item.id);
         onResult(result);
       }
       out[item.id] = result;
@@ -1623,7 +1698,12 @@ class PingService {
     bool viaTemplate = false,
   }) async {
     final core = pingCoreFor(server.config, settings, viaTemplate: viaTemplate);
-    final candidates = _pingExitCandidates(core, server.config);
+    final candidates = _pingExitCandidates(
+      core,
+      server.config,
+      maxCandidates: settings.pingBalancerDepth,
+      pinnedExitTag: server.pinnedExitTag,
+    );
     PingResult? firstFailure;
     for (final exitTag in candidates) {
       final r = await _pingUrlSingleCandidate(
@@ -1641,6 +1721,90 @@ class PingService {
       firstFailure ??= r;
     }
     return firstFailure!;
+  }
+
+  static Future<Map<String, PingResult>> probeCustomXrayExits(
+    ServerItem server,
+    List<String> exitTags,
+    AppSettings settings, {
+    String? testUrl,
+    int? timeoutSeconds,
+    int? concurrency,
+    int? localHttpProxyPort,
+    bool disallowSystemDns = false,
+    bool Function()? isCancelled,
+    void Function(String exitTag, PingResult result)? onEach,
+  }) async {
+    final unique = <String>[];
+    for (final raw in exitTags) {
+      final tag = raw.trim();
+      if (tag.isNotEmpty && !unique.contains(tag)) unique.add(tag);
+    }
+    if (unique.isEmpty || isCancelled?.call() == true) return const {};
+
+    final url = testUrl ?? testUrlFromSettings(settings);
+    final timeoutMs = (timeoutSeconds ?? settings.pingTimeoutSeconds) * 1000;
+    final workers = concurrency ?? effectivePingConcurrency(settings);
+    final limits = _multiPingLimits(workers);
+    final noSysDns = disallowSystemDns || localHttpProxyPort != null;
+    final resolvedIp = await DohLookup.resolveServerAddress(
+      server.address,
+      settings: settings,
+      localHttpProxyPort: localHttpProxyPort,
+      allowDirectFallback: !noSysDns,
+    );
+    if (isCancelled?.call() == true) return const {};
+
+    final takenPorts = <int>{};
+    final outboundInterface = await _tunBypassInterface(settings);
+    final ips = {server.id: ?resolvedIp};
+    final out = <String, PingResult>{};
+    void emit(String tag, PingResult result) {
+      out[tag] = result;
+      if (isCancelled?.call() != true) onEach?.call(tag, result);
+    }
+
+    if (multiPingSupported && unique.length > 1) {
+      final candidates = [
+        for (var i = 0; i < unique.length; i++)
+          (probeId: '${server.id}#$i', server: server, exitTag: unique[i]),
+      ];
+      final chunks = _chunked(candidates, limits.chunk).toList();
+      await mapPooled(chunks, limits.batches, (chunk) async {
+        if (isCancelled?.call() == true) return const <String, PingResult>{};
+        return _runMultiCandidates(
+          chunk,
+          settings,
+          core: VpnBackend.xray,
+          testUrl: url,
+          timeoutMs: timeoutMs,
+          ips: ips,
+          takenPorts: takenPorts,
+          outboundInterface: outboundInterface,
+          onExitResult: emit,
+          perBatchConcurrency: limits.chunk,
+        );
+      });
+      return out;
+    }
+
+    await mapPooled(unique, workers, (tag) async {
+      if (isCancelled?.call() == true) return null;
+      final result = await _pingUrlSingleCandidate(
+        server,
+        settings,
+        core: VpnBackend.xray,
+        testUrl: url,
+        timeoutMs: timeoutMs,
+        resolvedIp: resolvedIp,
+        takenPorts: takenPorts,
+        outboundInterface: outboundInterface,
+        customOutboundTag: tag,
+      );
+      emit(tag, result);
+      return result;
+    });
+    return out;
   }
 
   static Future<PingResult> _pingUrlSingleCandidate(

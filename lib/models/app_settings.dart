@@ -23,6 +23,14 @@ class AppSettings {
 
   final bool pingKeepAlive;
 
+  final int pingTimeoutSeconds;
+
+  // 0 выбирает лимит по платформе: 16 на ПК, 6 на телефоне
+  final int pingConcurrency;
+
+  // 0 проверяет все маршруты балансировщика
+  final int pingBalancerDepth;
+
   // при запуске и после обновления подписки, без кнопки
   final bool autoPing;
   final bool darkTheme;
@@ -95,6 +103,37 @@ class AppSettings {
   static const minUiScale = 0.7;
   static const maxUiScale = 1.4;
 
+  static const minPingTimeoutSeconds = 3;
+  static const maxPingTimeoutSeconds = 30;
+  static const defaultPingTimeoutSeconds = 8;
+
+  static const pingConcurrencyAuto = 0;
+  static const minPingConcurrency = 1;
+  static const maxPingConcurrency = 32;
+
+  static const pingBalancerDepthAll = 0;
+  static const minPingBalancerDepth = 1;
+  static const maxPingBalancerDepth = 12;
+  static const defaultPingBalancerDepth = 6;
+
+  static int normalizePingTimeoutSeconds(Object? v) => v is num
+      ? v.toInt().clamp(minPingTimeoutSeconds, maxPingTimeoutSeconds)
+      : defaultPingTimeoutSeconds;
+
+  static int normalizePingConcurrency(Object? v) {
+    if (v is! num) return pingConcurrencyAuto;
+    final n = v.toInt();
+    if (n <= 0) return pingConcurrencyAuto;
+    return n.clamp(minPingConcurrency, maxPingConcurrency);
+  }
+
+  static int normalizePingBalancerDepth(Object? v) {
+    if (v is! num) return defaultPingBalancerDepth;
+    final n = v.toInt();
+    if (n <= 0) return pingBalancerDepthAll;
+    return n.clamp(minPingBalancerDepth, maxPingBalancerDepth);
+  }
+
   static double clampUiScale(double v) =>
       v.isFinite ? v.clamp(minUiScale, maxUiScale) : 1.0;
 
@@ -121,6 +160,9 @@ class AppSettings {
     this.pingTestTarget = PingTestConfig.targetGstatic,
     this.pingTestUrlCustom = '',
     this.pingKeepAlive = true,
+    this.pingTimeoutSeconds = defaultPingTimeoutSeconds,
+    this.pingConcurrency = pingConcurrencyAuto,
+    this.pingBalancerDepth = defaultPingBalancerDepth,
     this.autoPing = false,
     this.darkTheme = false,
     bool? followSystemBrightness,
@@ -196,6 +238,9 @@ class AppSettings {
     'pingTestTarget': pingTestTarget,
     'pingTestUrlCustom': pingTestUrlCustom,
     'pingKeepAlive': pingKeepAlive,
+    'pingTimeoutSeconds': pingTimeoutSeconds,
+    'pingConcurrency': pingConcurrency,
+    'pingBalancerDepth': pingBalancerDepth,
     'autoPing': autoPing,
     'darkTheme': darkTheme,
     'followSystemBrightness': followSystemBrightness,
@@ -288,6 +333,11 @@ class AppSettings {
       ),
       pingTestUrlCustom: json['pingTestUrlCustom'] as String? ?? '',
       pingKeepAlive: json['pingKeepAlive'] as bool? ?? true,
+      pingTimeoutSeconds: normalizePingTimeoutSeconds(
+        json['pingTimeoutSeconds'],
+      ),
+      pingConcurrency: normalizePingConcurrency(json['pingConcurrency']),
+      pingBalancerDepth: normalizePingBalancerDepth(json['pingBalancerDepth']),
       autoPing: json['autoPing'] as bool? ?? false,
       darkTheme: json['darkTheme'] as bool? ?? false,
       // старые настройки писали false по умолчанию, только true отличим от отсутствия выбора
@@ -472,6 +522,9 @@ class AppSettings {
     String? pingTestTarget,
     String? pingTestUrlCustom,
     bool? pingKeepAlive,
+    int? pingTimeoutSeconds,
+    int? pingConcurrency,
+    int? pingBalancerDepth,
     bool? autoPing,
     bool? darkTheme,
     bool? followSystemBrightness,
@@ -539,6 +592,15 @@ class AppSettings {
     pingTestTarget: pingTestTarget ?? this.pingTestTarget,
     pingTestUrlCustom: pingTestUrlCustom ?? this.pingTestUrlCustom,
     pingKeepAlive: pingKeepAlive ?? this.pingKeepAlive,
+    pingTimeoutSeconds: normalizePingTimeoutSeconds(
+      pingTimeoutSeconds ?? this.pingTimeoutSeconds,
+    ),
+    pingConcurrency: normalizePingConcurrency(
+      pingConcurrency ?? this.pingConcurrency,
+    ),
+    pingBalancerDepth: normalizePingBalancerDepth(
+      pingBalancerDepth ?? this.pingBalancerDepth,
+    ),
     autoPing: autoPing ?? this.autoPing,
     darkTheme: darkTheme ?? this.darkTheme,
     followSystemBrightness:
@@ -642,6 +704,9 @@ class AppSettings {
           pingTestTarget == other.pingTestTarget &&
           pingTestUrlCustom == other.pingTestUrlCustom &&
           pingKeepAlive == other.pingKeepAlive &&
+          pingTimeoutSeconds == other.pingTimeoutSeconds &&
+          pingConcurrency == other.pingConcurrency &&
+          pingBalancerDepth == other.pingBalancerDepth &&
           autoPing == other.autoPing &&
           darkTheme == other.darkTheme &&
           followSystemBrightness == other.followSystemBrightness &&
@@ -720,6 +785,9 @@ class AppSettings {
     pingTestTarget,
     pingTestUrlCustom,
     pingKeepAlive,
+    pingTimeoutSeconds,
+    pingConcurrency,
+    pingBalancerDepth,
     autoPing,
     darkTheme,
     followSystemBrightness,

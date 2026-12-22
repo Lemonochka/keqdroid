@@ -68,6 +68,38 @@ class _OneBadServerBackend extends FakeTunnelBackend {
   ];
 }
 
+class _ConcurrencyProbeBackend extends FakeTunnelBackend {
+  final firstTwoCalls = Completer<void>();
+  final release = Completer<void>();
+
+  var calls = 0;
+  var active = 0;
+  var peak = 0;
+
+  @override
+  Future<List<_Probe>?> xrayUrlTestMulti({
+    required String config,
+    required List<(String id, int port)> probes,
+    VpnBackend core = VpnBackend.xray,
+    String testUrl = 'https://connectivitycheck.gstatic.com/generate_204',
+    int timeoutMs = 15000,
+    bool keepAlive = true,
+    int concurrency = 16,
+    UrlTestProgress? onEach,
+  }) async {
+    calls++;
+    active += probes.length;
+    if (active > peak) peak = active;
+    if (calls == 2 && !firstTwoCalls.isCompleted) firstTwoCalls.complete();
+    await release.future;
+    active -= probes.length;
+    return [
+      for (final p in probes)
+        (id: p.$1, success: true, latencyMs: 50, error: '', httpStatus: 204),
+    ];
+  }
+}
+
 // Кого можно измерить общим конфигом, а кого нельзя.
 //
 // Генераторы замера выбрасывают входы, DNS и маршруты автора, оставляя только
@@ -297,10 +329,10 @@ void main() {
         '["reserve"]',
         '["primary","reserve"]',
       );
-      expect(CustomXrayConfig.tryParse(overlap)!.pingExitTags(maxCandidates: 2), [
-        'primary',
-        'reserve',
-      ]);
+      expect(
+        CustomXrayConfig.tryParse(overlap)!.pingExitTags(maxCandidates: 2),
+        ['primary', 'reserve'],
+      );
       final cycle = loopbackConfig.replaceFirst(
         '"fallbackTag":"direct"',
         '"fallbackTag":"next"',
@@ -671,6 +703,41 @@ proxies:
     expect(PingService.multiPingChunk, greaterThan(1));
   });
 
+  test('настраиваемый лимит ограничивает все одновременные проверки', () async {
+    final backend = _ConcurrencyProbeBackend();
+    PingService.debugMultiPingSupported = true;
+    PingService.debugEngine = VpnEngine.withBackend(backend);
+    addTearDown(() {
+      if (!backend.release.isCompleted) backend.release.complete();
+      PingService.debugMultiPingSupported = null;
+      PingService.debugEngine = null;
+      backend.dispose();
+    });
+    final servers = [
+      for (var i = 0; i < 14; i++)
+        ServerItem(
+          id: 'limited-$i',
+          config: vless.replaceFirst('a.example.com', 'limited-$i.example.com'),
+          type: ServerItemType.subscription,
+          subscriptionId: 's1',
+        ),
+    ];
+
+    final pending = PingService.pingUrlBatch(
+      servers,
+      const AppSettings(pingConcurrency: 13),
+      resolvedIps: {
+        for (var i = 0; i < 14; i++) 'limited-$i': '192.0.2.${i + 1}',
+      },
+    );
+    await backend.firstTwoCalls.future.timeout(const Duration(seconds: 2));
+    backend.release.complete();
+    final results = await pending;
+
+    expect(results, hasLength(14));
+    expect(backend.peak, lessThanOrEqualTo(13));
+  });
+
   test(
     'подписка из готовых Xray JSON пингуется пачкой и делит битый пополам',
     () async {
@@ -892,14 +959,10 @@ rules:
         onResult: emitted.add,
       );
 
-      expect(
-        results.firstWhere((r) => r.serverId == 'auto').success,
-        isTrue,
-      );
-      expect(
-        emitted.where((r) => r.serverId == 'auto').map((r) => r.success),
-        [true],
-      );
+      expect(results.firstWhere((r) => r.serverId == 'auto').success, isTrue);
+      expect(emitted.where((r) => r.serverId == 'auto').map((r) => r.success), [
+        true,
+      ]);
       expect(calls, [
         ['auto', 'plain'],
         ['auto#1', 'auto#2'],

@@ -32,6 +32,16 @@ The test site is chosen in “HTTP test URL”: Google (the default), Cloudflare
 - **Hysteria 2 and TUIC** get their UDP port checked instead of TCP. Hysteria 2 with obfuscation doesn't answer this check, so it uses HTTP ping in place of TCP and ICMP.
 - **AmneziaWG** uses ICMP instead of TCP ping: it doesn't answer TCP or UDP checks.
 
+## Check parameters and Xray balancers
+
+For TCP, ICMP and HTTP ping, “Advanced” → “Server ping” → “Check parameters” lets you adjust:
+
+- **Check timeout** (3–30 s, default 8 s).
+- **Concurrent checks** (1–32; defaults to 16 on desktop and 6 on mobile).
+- **Balancer check depth** (1–12 or “All”, default 6) – available for HTTP ping and sets how many routes inside a single Xray JSON config are checked if the primary one does not respond.
+
+For an Xray JSON config with a balancer or multiple outbounds, the server menu shows **“Routes and balancers”**. Opening it starts checking the routes right away. You can pin any route for that server with “Select” (both Xray and the server card ping will use that route until you tap “Reset” or a subscription update removes it).
+
 ## Ping and Auto
 
 Auto checks servers with HTTP ping on its own schedule, whatever method is selected in settings, and picks a server based on recent measurements. Your manual checks go into the same history. More on the [Auto](/en/auto#server-score) page.

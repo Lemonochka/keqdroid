@@ -1055,6 +1055,60 @@ class AppLocalizationsDe extends AppLocalizations {
   String get settingsPingCustomUrlInvalid => 'Ungültige oder unsichere URL (localhost und private Netzwerke sind nicht erlaubt)';
 
   @override
+  String get settingsPingParamsTitle => 'Prüfparameter';
+
+  @override
+  String get settingsPingTimeout => 'Zeitlimit der Prüfung';
+
+  @override
+  String settingsPingTimeoutValue(int seconds) {
+    return '$seconds s';
+  }
+
+  @override
+  String get settingsPingConcurrency => 'Gleichzeitige Prüfungen';
+
+  @override
+  String get settingsPingBalancerDepth => 'Balancer-Prüftiefe';
+
+  @override
+  String get settingsPingBalancerDepthAll => 'Alle';
+
+  @override
+  String get balancerRoutesTitle => 'Routen und Balancer';
+
+  @override
+  String get balancerRoutesOther => 'Sonstige';
+
+  @override
+  String get balancerRoutesCheck => 'Prüfen';
+
+  @override
+  String get balancerRoutesStop => 'Stoppen';
+
+  @override
+  String get balancerRoutesSelect => 'Auswählen';
+
+  @override
+  String get balancerRoutesReset => 'Zurücksetzen';
+
+  @override
+  String get balancerRoutesDirectWarning => 'Wenn alle Routen nicht erreichbar sind, geht der Datenverkehr direkt ohne VPN.';
+
+  @override
+  String balancerRoutesVia(String proxy) {
+    return 'Über $proxy';
+  }
+
+  @override
+  String get balancerRoutesFragment => 'Fragmentierung';
+
+  @override
+  String balancerRoutesTimeout(int seconds) {
+    return 'Zeitüberschreitung ($seconds s)';
+  }
+
+  @override
   String get subscriptionNameLabel => 'Name';
 
   @override

@@ -1051,6 +1051,60 @@ class AppLocalizationsFa extends AppLocalizations {
   String get settingsPingCustomUrlInvalid => 'آدرس نامعتبر یا ناامن (localhost و شبکه‌های داخلی مجاز نیستند)';
 
   @override
+  String get settingsPingParamsTitle => 'پارامترهای بررسی';
+
+  @override
+  String get settingsPingTimeout => 'مهلت بررسی';
+
+  @override
+  String settingsPingTimeoutValue(int seconds) {
+    return '$seconds ثانیه';
+  }
+
+  @override
+  String get settingsPingConcurrency => 'بررسی‌های همزمان';
+
+  @override
+  String get settingsPingBalancerDepth => 'عمق بررسی بالانسر';
+
+  @override
+  String get settingsPingBalancerDepthAll => 'همه';
+
+  @override
+  String get balancerRoutesTitle => 'مسیرها و بالانسرها';
+
+  @override
+  String get balancerRoutesOther => 'سایر';
+
+  @override
+  String get balancerRoutesCheck => 'بررسی';
+
+  @override
+  String get balancerRoutesStop => 'توقف';
+
+  @override
+  String get balancerRoutesSelect => 'انتخاب';
+
+  @override
+  String get balancerRoutesReset => 'بازنشانی';
+
+  @override
+  String get balancerRoutesDirectWarning => 'اگر همه مسیرها در دسترس نباشند، ترافیک بدون VPN به‌صورت مستقیم ارسال می‌شود.';
+
+  @override
+  String balancerRoutesVia(String proxy) {
+    return 'از طریق $proxy';
+  }
+
+  @override
+  String get balancerRoutesFragment => 'تکه‌سازی';
+
+  @override
+  String balancerRoutesTimeout(int seconds) {
+    return 'اتمام مهلت ($seconds ثانیه)';
+  }
+
+  @override
   String get subscriptionNameLabel => 'نام';
 
   @override

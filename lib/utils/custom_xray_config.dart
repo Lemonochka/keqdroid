@@ -11,6 +11,46 @@ import 'proxy_link.dart';
 import 'removed_tls_fields.dart';
 import 'rule_lists.dart';
 
+class XrayRouteInfo {
+  const XrayRouteInfo({
+    required this.tag,
+    required this.protocol,
+    required this.network,
+    required this.security,
+    this.hasMux = false,
+    this.hasVision = false,
+    this.hasFragment = false,
+    this.dialerProxies = const [],
+  });
+
+  final String tag;
+  final String protocol;
+  final String network;
+  final String security;
+  final bool hasMux;
+  final bool hasVision;
+  final bool hasFragment;
+  final List<String> dialerProxies;
+}
+
+class XrayBalancerInfo {
+  const XrayBalancerInfo({
+    required this.tag,
+    required this.strategy,
+    this.fallbackTag,
+    this.fallbackIsDirect = false,
+    required this.routes,
+    this.isSynthetic = false,
+  });
+
+  final String tag;
+  final String strategy;
+  final String? fallbackTag;
+  final bool fallbackIsDirect;
+  final List<XrayRouteInfo> routes;
+  final bool isSynthetic;
+}
+
 class CustomXrayConfig {
   CustomXrayConfig._(this.json);
 
@@ -330,8 +370,7 @@ class CustomXrayConfig {
       final copy = _withoutReverse(
         (jsonDecode(jsonEncode(picked[i])) as Map).cast<String, dynamic>(),
       );
-      copy['tag'] =
-          i == 0 ? tag : tags[picked[i]['tag'].toString().trim()];
+      copy['tag'] = i == 0 ? tag : tags[picked[i]['tag'].toString().trim()];
       out.add(copy);
     }
     final wrapped = <String, dynamic>{'outbounds': out};
@@ -514,10 +553,7 @@ class CustomXrayConfig {
     return found;
   }
 
-  static void _renameDialerProxies(
-    Object? node,
-    Map<String, String> renamed,
-  ) {
+  static void _renameDialerProxies(Object? node, Map<String, String> renamed) {
     if (node is Map) {
       for (final key in node.keys.toList()) {
         final val = node[key];
@@ -561,12 +597,14 @@ class CustomXrayConfig {
 
   // в пинге burstObservatory ещё не успел опросить узлы и leastLoad сваливается на мёртвый fallbackTag;
   // разбираем selector и штрафы costs сами (weight.go), чтобы мерить живые выходы в порядке приоритета
-  List<String> pingExitTags({int maxCandidates = 6}) => pingExitGroups(
+  List<String> pingExitTags({int? maxCandidates = 6}) => pingExitGroups(
     maxCandidates: maxCandidates,
   ).expand((group) => group).toList();
 
-  List<List<String>> pingExitGroups({int maxCandidates = 6}) {
-    if (maxCandidates <= 0) return const [];
+  List<List<String>> pingExitGroups({int? maxCandidates = 6}) {
+    final limit = (maxCandidates == null || maxCandidates <= 0)
+        ? null
+        : maxCandidates;
     final outbounds = [
       for (final o in _outboundsOf(json)) Map<String, dynamic>.of(o),
     ];
@@ -609,7 +647,7 @@ class CustomXrayConfig {
               balancerTag,
               nonLocalTags,
               outboundsByTag: outboundsByTag,
-              maxCandidates: maxCandidates,
+              maxCandidates: limit,
             );
             if (resolved.isNotEmpty) {
               return resolved;
@@ -628,7 +666,7 @@ class CustomXrayConfig {
     String balancerTag,
     Set<String> nonLocalTags, {
     required Map<String, Map<String, dynamic>> outboundsByTag,
-    required int maxCandidates,
+    required int? maxCandidates,
   }) {
     final balancers = routing['balancers'];
     if (balancers is! List) return const [];
@@ -655,7 +693,10 @@ class CustomXrayConfig {
         groups.add((balancer: balancer, tags: matched));
         remaining.removeAll(matched);
       }
-      if (groups.length == maxCandidates || remaining.isEmpty) break;
+      if ((maxCandidates != null && groups.length == maxCandidates) ||
+          remaining.isEmpty) {
+        break;
+      }
 
       var outbound = balancer['fallbackTag'];
       tag = '';
@@ -685,17 +726,17 @@ class CustomXrayConfig {
     }
 
     // оставляем хотя бы одно место каждой следующей группе
-    var extra = maxCandidates - groups.length;
+    var extra = maxCandidates == null ? null : maxCandidates - groups.length;
     final result = <List<String>>[];
     for (final group in groups) {
       final tags = _balancerExits(
         group.balancer,
         group.tags,
         outboundsByTag,
-        extra + 1,
+        extra == null ? null : extra + 1,
       );
       result.add(tags);
-      extra -= tags.length - 1;
+      if (extra != null) extra -= tags.length - 1;
     }
     return result;
   }
@@ -725,7 +766,7 @@ class CustomXrayConfig {
     Map<String, dynamic> balancer,
     List<String> matched,
     Map<String, Map<String, dynamic>> outboundsByTag,
-    int maxCandidates,
+    int? maxCandidates,
   ) {
     Map<String, double>? weights;
     if (matched.length > 1) {
@@ -739,7 +780,7 @@ class CustomXrayConfig {
         ..clear()
         ..addAll(indexed.map((e) => e.$2));
     }
-    if (matched.length <= maxCandidates) {
+    if (maxCandidates == null || matched.length <= maxCandidates) {
       return matched;
     }
     final picked = _diversifyBalancerExits(
@@ -1384,6 +1425,300 @@ class CustomXrayConfig {
     return out;
   }
 
+  Set<String> get proxyOutboundTags {
+    final outbounds = [
+      for (final o in _outboundsOf(json)) Map<String, dynamic>.of(o),
+    ];
+    _ensurePrimaryTag(outbounds);
+    final out = <String>{};
+    for (final o in outbounds) {
+      final tag = o['tag']?.toString().trim() ?? '';
+      if (tag.isEmpty) continue;
+      final proto = o['protocol']?.toString().toLowerCase() ?? '';
+      if (!_localOutboundProtocols.contains(proto)) {
+        out.add(tag);
+      }
+    }
+    return out;
+  }
+
+  bool get hasBalancerOrMultipleExits {
+    final tags = proxyOutboundTags;
+    if (tags.length > 1) return true;
+    final routing = json['routing'];
+    if (routing is Map) {
+      final balancers = _asStringMap(routing)['balancers'];
+      if (balancers is List) {
+        for (final raw in balancers) {
+          if (raw is! Map) continue;
+          final selectors = _rawSelectorList(raw['selector']);
+          if (tags.any((t) => selectors.any(t.startsWith))) return true;
+        }
+      }
+    }
+    return false;
+  }
+
+  List<XrayBalancerInfo> inspectBalancers() {
+    final outbounds = [
+      for (final o in _outboundsOf(json)) Map<String, dynamic>.of(o),
+    ];
+    _ensurePrimaryTag(outbounds);
+    final outboundsByTag = <String, Map<String, dynamic>>{};
+    final proxyTags = <String>[];
+    for (final o in outbounds) {
+      final tag = o['tag']?.toString().trim() ?? '';
+      if (tag.isEmpty) continue;
+      outboundsByTag[tag] = o;
+      final proto = o['protocol']?.toString().toLowerCase() ?? '';
+      if (!_localOutboundProtocols.contains(proto) &&
+          !proxyTags.contains(tag)) {
+        proxyTags.add(tag);
+      }
+    }
+
+    final result = <XrayBalancerInfo>[];
+    final claimed = <String>{};
+    final routing = json['routing'];
+    final routingMap = routing is Map ? _asStringMap(routing) : null;
+    final rawBalancers = routingMap?['balancers'];
+
+    bool fallsBackToDirect(Map<String, dynamic> balancer) {
+      if (routingMap == null) return false;
+      final balancersList = rawBalancers is List
+          ? rawBalancers
+          : const <Object?>[];
+      final visitedBal = <String>{};
+      final visitedLoop = <String>{};
+      var outbound = balancer['fallbackTag'];
+      var nextBal = '';
+      for (var step = 0; step < 32; step++) {
+        if (outbound is String && outbound.isNotEmpty) {
+          final node = outboundsByTag[outbound];
+          final proto = node?['protocol']?.toString().toLowerCase() ?? '';
+          if (proto == 'freedom' || proto == 'direct') return true;
+          if (proto == 'loopback' && visitedLoop.add(outbound)) {
+            final settings = node?['settings'];
+            final inbound = settings is Map
+                ? settings['inboundTag']?.toString() ?? ''
+                : '';
+            if (inbound.isEmpty) return false;
+            final rule = _loopbackRule(routingMap, inbound);
+            if (rule == null) return false;
+            outbound = rule['outboundTag'];
+            nextBal = (outbound == null || outbound == '')
+                ? rule['balancerTag']?.toString().trim() ?? ''
+                : '';
+            continue;
+          }
+          return false;
+        }
+        if (nextBal.isEmpty || !visitedBal.add(nextBal)) return false;
+        final next = balancersList
+            .whereType<Map<Object?, Object?>>()
+            .map(_asStringMap)
+            .where((b) => b['tag']?.toString().trim() == nextBal)
+            .firstOrNull;
+        if (next == null) return false;
+        outbound = next['fallbackTag'];
+        nextBal = '';
+      }
+      return false;
+    }
+
+    if (rawBalancers is List) {
+      for (final raw in rawBalancers) {
+        if (raw is! Map) continue;
+        final balancer = _asStringMap(raw);
+        final tag = balancer['tag']?.toString().trim() ?? '';
+        final selectors = _rawSelectorList(balancer['selector']);
+        final matched = [
+          for (final t in proxyTags)
+            if (selectors.any(t.startsWith)) t,
+        ];
+        if (matched.isEmpty) continue;
+        if (matched.length > 1) {
+          final weights = _balancerWeights(balancer, matched);
+          final indexed = matched.indexed.toList()
+            ..sort((a, b) {
+              final byWeight = weights[a.$2]!.compareTo(weights[b.$2]!);
+              return byWeight != 0 ? byWeight : a.$1.compareTo(b.$1);
+            });
+          matched
+            ..clear()
+            ..addAll(indexed.map((e) => e.$2));
+        }
+        claimed.addAll(matched);
+        final strategy = balancer['strategy'];
+        final strategyType = strategy is Map
+            ? strategy['type']?.toString().trim() ?? ''
+            : '';
+        final rawFallback = balancer['fallbackTag']?.toString().trim() ?? '';
+        result.add(
+          XrayBalancerInfo(
+            tag: tag.isEmpty ? 'balancer' : tag,
+            strategy: strategyType.isEmpty ? 'random' : strategyType,
+            fallbackTag: rawFallback.isEmpty ? null : rawFallback,
+            fallbackIsDirect: fallsBackToDirect(balancer),
+            routes: [
+              for (final t in matched) _routeInfoOf(t, outboundsByTag[t]!),
+            ],
+          ),
+        );
+      }
+    }
+
+    final unclaimed = [
+      for (final t in proxyTags)
+        if (!claimed.contains(t)) t,
+    ];
+    if (unclaimed.isNotEmpty) {
+      result.add(
+        XrayBalancerInfo(
+          tag: '',
+          strategy: '',
+          isSynthetic: true,
+          routes: [
+            for (final t in unclaimed) _routeInfoOf(t, outboundsByTag[t]!),
+          ],
+        ),
+      );
+    }
+    return result;
+  }
+
+  static XrayRouteInfo _routeInfoOf(String tag, Map<String, dynamic> outbound) {
+    final protocol = outbound['protocol']?.toString().trim() ?? '';
+    final stream = outbound['streamSettings'];
+    final streamMap = stream is Map ? _asStringMap(stream) : null;
+    final networkRaw = streamMap?['network']?.toString().trim() ?? '';
+    final network = networkRaw.isEmpty ? 'tcp' : networkRaw;
+    final security = streamMap?['security']?.toString().trim() ?? '';
+
+    final mux = outbound['mux'];
+    final hasMux = mux is Map && mux['enabled'] == true;
+
+    var hasVision = false;
+    final settings = outbound['settings'];
+    if (settings is Map) {
+      final vnext = settings['vnext'];
+      if (vnext is List) {
+        for (final entry in vnext) {
+          if (entry is! Map) continue;
+          final users = entry['users'];
+          if (users is! List) continue;
+          for (final user in users) {
+            if (user is! Map) continue;
+            final flow = user['flow']?.toString().toLowerCase() ?? '';
+            if (flow.contains('vision')) {
+              hasVision = true;
+              break;
+            }
+          }
+          if (hasVision) break;
+        }
+      }
+    }
+
+    final mask = streamMap?['finalmask'];
+    final dialers = _dialerProxiesOf(outbound);
+    final hasFragment =
+        (mask is Map && mask.isNotEmpty) ||
+        (mask is List && mask.isNotEmpty) ||
+        dialers.any((d) => d.toLowerCase().contains('fragment'));
+
+    return XrayRouteInfo(
+      tag: tag,
+      protocol: protocol,
+      network: network,
+      security: security,
+      hasMux: hasMux,
+      hasVision: hasVision,
+      hasFragment: hasFragment,
+      dialerProxies: dialers,
+    );
+  }
+
+  CustomXrayConfig withPinnedExit(String exitTag) {
+    final target = exitTag.trim();
+    if (target.isEmpty || !proxyOutboundTags.contains(target)) return this;
+    final copy = _deepCopy(json)
+      ..removeWhere((k, _) {
+        final lower = CoreConfigGuard.foldGoAsciiKey(k);
+        return lower == 'observatory' || lower == 'burstobservatory';
+      });
+    final local = <String>{
+      for (final o in _outboundsOf(copy))
+        if (_localOutboundProtocols.contains(
+          o['protocol']?.toString().toLowerCase(),
+        ))
+          o['tag']?.toString().trim() ?? '',
+    }..remove('');
+
+    final routingKey = copy.keys
+        .where((k) => CoreConfigGuard.foldGoAsciiKey(k) == 'routing')
+        .firstOrNull;
+    final routing = routingKey != null && copy[routingKey] is Map
+        ? Map<String, dynamic>.from(copy[routingKey] as Map)
+        : <String, dynamic>{};
+    routing.removeWhere(
+      (k, _) => CoreConfigGuard.foldGoAsciiKey(k) == 'balancers',
+    );
+    final rulesKey = routing.keys
+        .where((k) => CoreConfigGuard.foldGoAsciiKey(k) == 'rules')
+        .firstOrNull;
+    final rawRules = rulesKey != null ? routing[rulesKey] : null;
+    final nextRules = <Map<String, dynamic>>[];
+    var hasCatchAll = false;
+    if (rawRules is List) {
+      for (final raw in rawRules) {
+        if (raw is! Map) continue;
+        final rule = _asStringMap(raw);
+        final balKey = rule.keys
+            .where((k) => CoreConfigGuard.foldGoAsciiKey(k) == 'balancertag')
+            .firstOrNull;
+        final balVal = balKey != null
+            ? rule[balKey]?.toString().trim() ?? ''
+            : '';
+        if (balVal.isNotEmpty) {
+          rule
+            ..remove(balKey)
+            ..removeWhere(
+              (k, _) => CoreConfigGuard.foldGoAsciiKey(k) == 'outboundtag',
+            );
+          rule['outboundTag'] = target;
+          if (_isDefaultExitRule(rule)) hasCatchAll = true;
+        } else if (_isDefaultExitRule(rule)) {
+          final outKey = rule.keys
+              .where((k) => CoreConfigGuard.foldGoAsciiKey(k) == 'outboundtag')
+              .firstOrNull;
+          final outVal = outKey != null
+              ? rule[outKey]?.toString().trim() ?? ''
+              : '';
+          if (outVal.isNotEmpty && !local.contains(outVal)) {
+            rule
+              ..remove(outKey)
+              ..['outboundTag'] = target;
+          }
+          hasCatchAll = true;
+        }
+        nextRules.add(rule);
+      }
+    }
+    if (!hasCatchAll) {
+      nextRules.add({
+        'type': 'field',
+        'network': 'tcp,udp',
+        'outboundTag': target,
+      });
+    }
+    if (rulesKey != null && rulesKey != 'rules') routing.remove(rulesKey);
+    routing['rules'] = nextRules;
+    if (routingKey != null && routingKey != 'routing') copy.remove(routingKey);
+    copy['routing'] = routing;
+    return CustomXrayConfig._(copy);
+  }
+
   // Не учитывать правила провайдера: уходят его сайты напрямую и в блок и его catch-all. Правила к его узлам
   // и технические (протокол, порт, вход) остаются, без них ломаются конфиги на несколько узлов
   CustomXrayConfig withoutProviderRules() {
@@ -1726,7 +2061,9 @@ class CustomXrayConfig {
     if (rule is! Map) continue;
     final ruleTags = CustomXrayConfig._stringList(rule['inboundTag']);
     if (ruleTags.isEmpty) continue;
-    if (ruleTags.any((t) => keptTags.contains(t) || dnsServerTags.contains(t))) {
+    if (ruleTags.any(
+      (t) => keptTags.contains(t) || dnsServerTags.contains(t),
+    )) {
       continue;
     }
     if (dnsOutbounds.contains(rule['outboundTag']?.toString())) continue;
@@ -1931,17 +2268,16 @@ const _ruleConditionFields = {
 
 // ruleTag и domainMatcher служат метками, а не условиями; список по RawFieldRule в infra/conf/router.go,
 // без process правило по программе из готового конфига выбрасывалось как пустое
-bool _ruleHasCondition(Map<dynamic, dynamic> rule) =>
-    rule.entries.any((entry) {
-      if (!_ruleConditionFields.contains(
-        CoreConfigGuard.foldGoAsciiKey('${entry.key}'),
-      )) {
-        return false;
-      }
-      final value = entry.value;
-      if (value == null) return false;
-      if (value is Iterable) return value.isNotEmpty;
-      if (value is String) return value.trim().isNotEmpty;
-      if (value is Map) return value.isNotEmpty;
-      return true;
-    });
+bool _ruleHasCondition(Map<dynamic, dynamic> rule) => rule.entries.any((entry) {
+  if (!_ruleConditionFields.contains(
+    CoreConfigGuard.foldGoAsciiKey('${entry.key}'),
+  )) {
+    return false;
+  }
+  final value = entry.value;
+  if (value == null) return false;
+  if (value is Iterable) return value.isNotEmpty;
+  if (value is String) return value.trim().isNotEmpty;
+  if (value is Map) return value.isNotEmpty;
+  return true;
+});

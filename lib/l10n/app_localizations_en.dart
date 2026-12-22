@@ -1055,6 +1055,60 @@ class AppLocalizationsEn extends AppLocalizations {
   String get settingsPingCustomUrlInvalid => 'Invalid or unsafe URL (no localhost or private networks)';
 
   @override
+  String get settingsPingParamsTitle => 'Check parameters';
+
+  @override
+  String get settingsPingTimeout => 'Check timeout';
+
+  @override
+  String settingsPingTimeoutValue(int seconds) {
+    return '$seconds s';
+  }
+
+  @override
+  String get settingsPingConcurrency => 'Concurrent checks';
+
+  @override
+  String get settingsPingBalancerDepth => 'Balancer check depth';
+
+  @override
+  String get settingsPingBalancerDepthAll => 'All';
+
+  @override
+  String get balancerRoutesTitle => 'Routes and balancers';
+
+  @override
+  String get balancerRoutesOther => 'Other';
+
+  @override
+  String get balancerRoutesCheck => 'Check';
+
+  @override
+  String get balancerRoutesStop => 'Stop';
+
+  @override
+  String get balancerRoutesSelect => 'Select';
+
+  @override
+  String get balancerRoutesReset => 'Reset';
+
+  @override
+  String get balancerRoutesDirectWarning => 'If all routes are unavailable, traffic will go direct without VPN.';
+
+  @override
+  String balancerRoutesVia(String proxy) {
+    return 'Via $proxy';
+  }
+
+  @override
+  String get balancerRoutesFragment => 'fragment';
+
+  @override
+  String balancerRoutesTimeout(int seconds) {
+    return 'Timeout ($seconds s)';
+  }
+
+  @override
   String get subscriptionNameLabel => 'Name';
 
   @override

@@ -470,6 +470,18 @@ class _ServerTile extends ConsumerWidget {
 
   void _showOptions(BuildContext context, WidgetRef ref) {
     final l10n = AppLocalizations.of(context)!;
+    final subId = server.subscriptionId;
+    final hasTemplate =
+        subId != null &&
+        !(ref.read(settingsNotifierProvider).value?.ignoreProviderRules ??
+            false) &&
+        ref.read(subscriptionTemplateProvider(subId)) != null;
+    final canInspectBalancers =
+        server.protocol != 'chain' &&
+        !hasTemplate &&
+        CustomXrayConfig.looksLikeJson(server.config) &&
+        (CustomXrayConfig.tryParse(server.config)?.hasBalancerOrMultipleExits ??
+            false);
     showModalBottomSheet<void>(
       context: context,
       showDragHandle: true,
@@ -567,6 +579,18 @@ class _ServerTile extends ConsumerWidget {
                   padding: const EdgeInsets.symmetric(horizontal: 16),
                   child: ExpressiveGroup(
                     children: [
+                      if (canInspectBalancers)
+                        ExpressiveActionTile(
+                          icon: Icons.alt_route_rounded,
+                          title: l10n.balancerRoutesTitle,
+                          accent: ExpressiveAccent.primary,
+                          onTap: () {
+                            Navigator.pop(context);
+                            unawaited(
+                              showBalancerRoutesSheet(context, ref, server),
+                            );
+                          },
+                        ),
                       ExpressiveActionTile(
                         icon: Icons.drive_file_rename_outline_rounded,
                         title: l10n.serversRename,
@@ -797,9 +821,9 @@ class _ServerRenameDialogState extends ConsumerState<_ServerRenameDialog> {
               canRequestFocus: canRequestFocus,
               autofocus: !TvFocus.enabled,
               maxLines: 1,
-              style: Theme.of(fieldCtx).textTheme.bodyMedium?.copyWith(
-                color: AppTheme.text(fieldCtx),
-              ),
+              style: Theme.of(
+                fieldCtx,
+              ).textTheme.bodyMedium?.copyWith(color: AppTheme.text(fieldCtx)),
               decoration: InputDecoration(
                 hintText: l10n.serversRenameHint,
                 hintStyle: TextStyle(

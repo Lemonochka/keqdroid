@@ -45,6 +45,7 @@ class ConfigGeneratorV2 {
     OwnerGuard ownerGuard = OwnerGuard.off,
     bool resolveTargets = false,
     List<int>? releaseKey,
+    String? pinnedExitTag,
   }) {
     final tunPassesIpv6 =
         (nativeTunInbound && desktopTun == null && nativeTunIpv6) ||
@@ -68,6 +69,7 @@ class ConfigGeneratorV2 {
       routeServers: routeServers,
       appRoutes: appRoutes,
       ownerGuard: ownerGuard,
+      pinnedExitTag: pinnedExitTag,
     );
     if (nativeTunInbound && desktopTun == null && nativeTunIpv6) {
       _markNativeTunIpv6(config);
@@ -429,9 +431,7 @@ class ConfigGeneratorV2 {
             eq < 0 ? pair : pair.substring(0, eq),
           );
           if (k != key) continue;
-          return eq < 0
-              ? ''
-              : Uri.decodeQueryComponent(pair.substring(eq + 1));
+          return eq < 0 ? '' : Uri.decodeQueryComponent(pair.substring(eq + 1));
         } on Object {
           continue;
         }
@@ -479,6 +479,7 @@ class ConfigGeneratorV2 {
     List<RouteServerOutbound> routeServers = const [],
     List<RouteAppRules> appRoutes = const [],
     OwnerGuard ownerGuard = OwnerGuard.off,
+    String? pinnedExitTag,
   }) {
     final trimmed = input.trim();
     final pc = pingSocksPort == null ? desktopTun : null;
@@ -502,9 +503,20 @@ class ConfigGeneratorV2 {
     final parsedCustom = chain == null
         ? CustomXrayConfig.tryParse(trimmed)
         : null;
-    final custom = pingSocksPort == null && settings.ignoreProviderRules
+    final rawPinned = pinnedExitTag?.trim() ?? '';
+    final activePinned =
+        pingSocksPort == null &&
+            rawPinned.isNotEmpty &&
+            parsedCustom != null &&
+            parsedCustom.proxyOutboundTags.contains(rawPinned)
+        ? rawPinned
+        : null;
+    final baseCustom = pingSocksPort == null && settings.ignoreProviderRules
         ? parsedCustom?.withoutProviderRules()
         : parsedCustom;
+    final custom = activePinned != null
+        ? baseCustom?.withPinnedExit(activePinned)
+        : baseCustom;
     final Map<String, dynamic> config;
     if (chain != null) {
       config = _buildChainConfig(
@@ -527,11 +539,16 @@ class ConfigGeneratorV2 {
       config = _buildCustomConfig(
         custom,
         settings,
-        providerExit: pingSocksPort == null && settings.ignoreProviderRules
-            ? parsedCustom?.providerExit
-            : null,
+        providerExit: activePinned != null
+            ? {'outboundTag': activePinned}
+            : (pingSocksPort == null && settings.ignoreProviderRules
+                  ? parsedCustom?.providerExit
+                  : null),
         pingExitTag:
-            customPingExitTag ?? parsedCustom?.pingExitTags().firstOrNull,
+            customPingExitTag ??
+            parsedCustom
+                ?.pingExitTags(maxCandidates: settings.pingBalancerDepth)
+                .firstOrNull,
         allServerAddresses:
             parsedCustom?.allServerAddresses ?? custom.allServerAddresses,
         authorPingDnsServers: settings.ignoreProviderDns
@@ -2054,7 +2071,8 @@ class ConfigGeneratorV2 {
           final stream = rawStream is Map
               ? Map<String, dynamic>.from(rawStream)
               : <String, dynamic>{};
-          final targetSockoptKey = _findFoldedKey(stream, 'sockopt') ?? 'sockopt';
+          final targetSockoptKey =
+              _findFoldedKey(stream, 'sockopt') ?? 'sockopt';
           final rawSockopt = stream[targetSockoptKey];
           final sockopt = rawSockopt is Map
               ? Map<String, dynamic>.from(rawSockopt)
@@ -2083,7 +2101,8 @@ class ConfigGeneratorV2 {
           final outbound = <String, dynamic>{
             for (final kv in o.entries) kv.key.toString(): kv.value,
           };
-          final settingsKey = _findFoldedKey(outbound, 'settings') ?? 'settings';
+          final settingsKey =
+              _findFoldedKey(outbound, 'settings') ?? 'settings';
           outbound[settingsKey] = _mergeDnsOutboundBlockIpv6(
             outbound[settingsKey],
           );
@@ -2575,7 +2594,9 @@ class ConfigGeneratorV2 {
         ? cfgSecurity
         : (cfgScy.isNotEmpty
               ? cfgScy
-              : (vmessConfig == null ? getParam('encryption', 'auto') : 'auto'));
+              : (vmessConfig == null
+                    ? getParam('encryption', 'auto')
+                    : 'auto'));
     final cfgFlow = nonEmptyField(vmessConfig?['flow']);
     final flow = cfgFlow.isNotEmpty ? cfgFlow : getParam('flow');
 
