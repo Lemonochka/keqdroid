@@ -263,7 +263,6 @@ class _IdentitySheetState extends ConsumerState<_IdentitySheet> {
                             label: l10n.subscriptionIdentityHwid,
                             icon: Icons.fingerprint_rounded,
                             value: _hwid,
-                            lowercaseCustom: true,
                             sections: _sections(
                               const [],
                               (i) => i.hwid,
@@ -483,10 +482,6 @@ class _IdentityOptionRow extends StatelessWidget {
   final IconData icon;
   final String? value;
   final List<_IdentitySection> sections;
-
-  // HWID и уходит в нижнем регистре, у остальных полей регистр значим
-  final bool lowercaseCustom;
-
   final ValueChanged<String?> onChanged;
 
   const _IdentityOptionRow({
@@ -495,7 +490,6 @@ class _IdentityOptionRow extends StatelessWidget {
     required this.value,
     required this.sections,
     required this.onChanged,
-    this.lowercaseCustom = false,
   });
 
   @override
@@ -517,7 +511,6 @@ class _IdentityOptionRow extends StatelessWidget {
             icon: icon,
             selected: value,
             sections: sections,
-            lowercaseCustom: lowercaseCustom,
           ),
         );
         if (picked != null) onChanged(picked.value);
@@ -580,14 +573,12 @@ class _IdentityOptionPicker extends StatefulWidget {
   final IconData icon;
   final String? selected;
   final List<_IdentitySection> sections;
-  final bool lowercaseCustom;
 
   const _IdentityOptionPicker({
     required this.title,
     required this.icon,
     required this.selected,
     required this.sections,
-    required this.lowercaseCustom,
   });
 
   @override
@@ -616,7 +607,7 @@ class _IdentityOptionPickerState extends State<_IdentityOptionPicker> {
     final typed = _query.trim();
     if (typed.isEmpty) return null;
     if (widget.sections.any((s) => s.items.contains(typed))) return null;
-    return widget.lowercaseCustom ? typed.toLowerCase() : typed;
+    return typed;
   }
 
   void _pick(String? value) => Navigator.pop(context, (value: value));

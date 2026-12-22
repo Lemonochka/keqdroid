@@ -260,7 +260,7 @@ void main() {
         // html-страницу подписки (её бэкенд может лежать → 502), а известным
         // клиентским отдают payload. Повтор с другим UA обязан жить и в ветке ошибки: dio
         // кидает на 502 до того, как успешная ветка (200+html) до него дойдёт.
-        service = buildService((ua) => ua == 'v2rayNG/2.2.6');
+        service = buildService((ua) => ua == 'v2rayNG/2.3.15');
 
         final result = await service.updateSubscription(
           const Subscription(
@@ -285,7 +285,7 @@ void main() {
           1,
         );
         // сработавший UA сохранился в подписке
-        expect(result.subscription.userAgent, 'v2rayNG/2.2.6');
+        expect(result.subscription.userAgent, 'v2rayNG/2.3.15');
       },
     );
 
@@ -308,7 +308,7 @@ void main() {
     });
 
     test('re-iterates UA list when saved UA stopped working', () async {
-      service = buildService((ua) => ua == 'v2rayNG/2.2.6');
+      service = buildService((ua) => ua == 'v2rayNG/2.3.15');
 
       final result = await service.updateSubscription(
         const Subscription(
@@ -329,7 +329,7 @@ void main() {
         1,
       );
       // новый рабочий UA перезаписал сохранённый
-      expect(result.subscription.userAgent, 'v2rayNG/2.2.6');
+      expect(result.subscription.userAgent, 'v2rayNG/2.3.15');
     });
 
     test(

@@ -422,7 +422,8 @@ class SubscriptionService {
                 uri.host,
                 proxyPort: proxyPort,
                 isDisallowed: (addr) =>
-                    isDisallowedAddress(addr) || _isBenchmarkFakeIpAddress(addr),
+                    isDisallowedAddress(addr) ||
+                    _isBenchmarkFakeIpAddress(addr),
                 settings: settingsResolver?.call(),
               );
               if (blocked) {
@@ -984,9 +985,12 @@ class SubscriptionService {
         }
         final effectivePort =
             parsed.port == 0 &&
-                const {'trojan', 'vless', 'tuic', 'anytls'}.contains(
-                  schemeLower,
-                )
+                const {
+                  'trojan',
+                  'vless',
+                  'tuic',
+                  'anytls',
+                }.contains(schemeLower)
             ? 443
             : parsed.port;
         var userInfo = _tryDecodePercent(uri.userInfo);
@@ -1008,9 +1012,12 @@ class SubscriptionService {
         final rawPort = int.tryParse(raw.port) ?? 0;
         final port =
             rawPort == 0 &&
-                const {'trojan', 'vless', 'tuic', 'anytls'}.contains(
-                  schemeLower,
-                )
+                const {
+                  'trojan',
+                  'vless',
+                  'tuic',
+                  'anytls',
+                }.contains(schemeLower)
             ? 443
             : rawPort;
         final user = _tryDecodePercent(raw.userInfo);
@@ -1565,10 +1572,7 @@ class SubscriptionService {
               pinnedUserAgent ?? browserUserAgent,
             );
             req.headers.set(HttpHeaders.acceptHeader, '*/*');
-            req.headers.set(
-              HttpHeaders.acceptLanguageHeader,
-              'en-US,en;q=0.9',
-            );
+            req.headers.set(HttpHeaders.acceptLanguageHeader, 'en-US,en;q=0.9');
             req.headers.set('Cache-Control', 'no-cache');
             req.headers.set('Pragma', 'no-cache');
             req.headers.set('Upgrade-Insecure-Requests', '1');
@@ -1871,7 +1875,7 @@ class SubscriptionService {
 
   // подставной HWID не кэшируем и не сохраняем, иначе он станет HWID устройства для всех подписок
   Future<String> _getOrCreateHwid({String? override}) async {
-    final custom = override?.trim().toLowerCase();
+    final custom = override?.trim();
     if (custom != null && custom.isNotEmpty) return custom;
 
     if (_cachedHwid != null && _cachedHwid!.isNotEmpty) return _cachedHwid!;
@@ -2294,6 +2298,9 @@ class SubscriptionService {
         if (live.autoSkip != base.autoSkip) {
           item = item.copyWith(autoSkip: live.autoSkip);
         }
+        if (live.pinnedExitTag != base.pinnedExitTag) {
+          item = item.copyWith(pinnedExitTag: live.pinnedExitTag);
+        }
         if (item.config == live.config &&
             (live.ipv6CheckedAt != base.ipv6CheckedAt ||
                 live.ipv6Exit != base.ipv6Exit)) {
@@ -2359,11 +2366,10 @@ class SubscriptionService {
               ? (path.firstOrNull ?? '').toString().trim()
               : (path ?? '').toString().trim();
           final h = h2Opts['host'];
-          hostHeader =
-              (h is List ? (h.firstOrNull ?? '') : (h ?? ''))
-                  .toString()
-                  .trim()
-                  .toLowerCase();
+          hostHeader = (h is List ? (h.firstOrNull ?? '') : (h ?? ''))
+              .toString()
+              .trim()
+              .toLowerCase();
         }
         final sni = (p['servername'] ?? p['sni'] ?? '')
             .toString()
@@ -2473,7 +2479,11 @@ class SubscriptionService {
         ?.config;
     final marked = {
       for (final s in oldServers)
-        if (s.isPinned || s.customName != null || s.autoSkip) s.config,
+        if (s.isPinned ||
+            s.customName != null ||
+            s.autoSkip ||
+            s.pinnedExitTag != null)
+          s.config,
     };
     final deduped = withoutNameCopies(
       input.rawConfigs,
@@ -2676,32 +2686,24 @@ class SubscriptionService {
     required SubscriptionProfileHeaders headerProfile,
     required bool needMeta,
     required bool includeSkippedSummary,
-  }) => OffUiIsolate.run(
-    _parsePayloadSync,
-    (
-      body: body,
-      headerProfile: headerProfile,
-      needMeta: needMeta,
-      includeSkippedSummary: includeSkippedSummary,
-    ),
-    debugName: 'parseSubscriptionPayload',
-  );
+  }) => OffUiIsolate.run(_parsePayloadSync, (
+    body: body,
+    headerProfile: headerProfile,
+    needMeta: needMeta,
+    includeSkippedSummary: includeSkippedSummary,
+  ), debugName: 'parseSubscriptionPayload');
 
   static Future<_ParsedSubscriptionPayload> _enrichHtmlPayloadOffThread(
     String body, {
     required List<String> configs,
     required SubscriptionProfileHeaders headerProfile,
     required bool needMeta,
-  }) => OffUiIsolate.run(
-    _enrichHtmlPayloadSync,
-    (
-      body: body,
-      configs: configs,
-      headerProfile: headerProfile,
-      needMeta: needMeta,
-    ),
-    debugName: 'enrichSubscriptionHtmlPayload',
-  );
+  }) => OffUiIsolate.run(_enrichHtmlPayloadSync, (
+    body: body,
+    configs: configs,
+    headerProfile: headerProfile,
+    needMeta: needMeta,
+  ), debugName: 'enrichSubscriptionHtmlPayload');
 
   // один проход вне UI-изолята: иначе многомегабайтный YAML/JSON разбирался трижды в разных изолятах и на главном потоке
   static _ParsedSubscriptionPayload _parsePayloadSync(

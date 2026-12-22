@@ -1,23 +1,23 @@
-// Версии сверены с релизами клиентов 13.09.2026. Часть панелей отдаёт старому клиенту заглушку, поэтому
-// список стареет. Порядок по популярности у русскоязычных, мёртвых клиентов тут нет
+// Версии сверены с GitHub-релизами 22.12.2026 (закрытые сторы от 13.09.2026). Часть панелей отдаёт старому
+// клиенту заглушку, поэтому список стареет. Порядок по популярности у русскоязычных, мёртвых клиентов тут нет
 library;
 
 abstract final class ClientUaPresets {
   static const android = [
-    'Happ/4.1.0',
+    'Happ/4.13.0',
     'INCY/3.6.5',
     'v2RayTun/5.25.82',
-    'v2rayNG/2.2.6',
-    'FlClashX/0.4.2',
-    'ClashMetaForAndroid/2.11.33',
-    'FlClash/0.8.97',
+    'v2rayNG/2.3.15',
+    'FlClashX/v0.5.12 core/v1.19.35 Platform/android',
+    'ClashMetaForAndroid/2.11.38',
+    'FlClash/0.9.7',
     'Surfboard/2.34.4',
-    'Hiddify/4.1.1 (android)',
-    'husi/2.1.2',
+    'Hiddify/5.9.15 (android)',
+    'husi/2.4.12',
     'NekoBox/1.4.2',
-    'Exclave/0.17.56',
-    'SFA/1.14.0 (5014; sing-box 1.14.0)',
-    'Karing/1.2.25.2802',
+    'Exclave/0.17.85',
+    'SFA/1.14.10 (5014; sing-box 1.14.10)',
+    'Karing/1.2.28.3100',
     'VPN4TV/5.2.6',
   ];
 
@@ -27,11 +27,11 @@ abstract final class ClientUaPresets {
     'INCY/2.6.1',
     'Streisand/1.6.76',
     'Shadowrocket/2.2.92',
-    'ClashMi/1.0.29.1503',
+    'ClashMi/1.0.34.2003',
     'RabbitHole/1.5.0',
     'V2Box/10.1.7',
-    'Hiddify/4.1.1 (ios)',
-    'SFI/1.14.0 (1; sing-box 1.14.0)',
+    'Hiddify/5.9.15 (ios)',
+    'SFI/1.14.10 (1; sing-box 1.14.10)',
     'Quantumult%20X/1.7.0',
     'Loon/3.5.0',
     'Stash/3.4.1',
@@ -39,41 +39,42 @@ abstract final class ClientUaPresets {
   ];
 
   static const desktop = [
-    'Happ/3.3.6',
+    'Happ/4.8.17',
     'INCY/3.8.6',
-    'clash-verge/v2.5.2',
-    'Koala Clash/1.4.1',
-    'Prizrak-Box/1.0.21',
-    'Mihomo Party/2.0.2',
-    'Sparkle/1.26.8',
-    'ClashX Meta/1.4.44',
-    'v2rayN/7.24.9',
+    'FlClashX/v0.5.12 core/v1.19.35 Platform/windows',
+    'clash-verge/v2.6.0',
+    'Koala Clash/1.7.5',
+    'Prizrak-Box/2.0.0',
+    'Mihomo Party/2.0.6',
+    'Sparkle/1.26.11',
+    'ClashX Meta/1.4.48',
+    'v2rayN/7.25.6',
     'v2RayTun/3.10.15',
-    'Hiddify/4.1.1 (windows)',
-    'Throne/1.2.4',
-    'SFM/1.14.0 (1; sing-box 1.14.0)',
+    'Hiddify/5.9.15 (windows)',
+    'Throne/1.4.7',
+    'SFM/1.14.10 (1; sing-box 1.14.10)',
   ];
 
   static const cores = [
     'sing-box',
-    'sing-box 1.14.0',
-    'mihomo/1.19.30',
-    'Xray/26.9.9',
+    'sing-box 1.14.10',
+    'mihomo/1.19.35',
+    'Xray/26.11.9',
     'v2ray/5.53.0',
-    'curl/8.22.0',
+    'curl/8.24.0',
     'Go-http-client/2.0',
   ];
 
   static const rotation = [
-    'Happ/4.1.0',
+    'Happ/4.13.0',
     'INCY/3.6.5',
     'v2RayTun/5.25.82',
-    'v2rayNG/2.2.6',
+    'v2rayNG/2.3.15',
     'Streisand/1.6.76',
     'Shadowrocket/2.2.92',
-    'FlClashX/0.4.2',
-    'ClashMetaForAndroid/2.11.33',
-    'clash-verge/v2.5.2',
+    'FlClashX/v0.5.12 core/v1.19.35 Platform/android',
+    'ClashMetaForAndroid/2.11.38',
+    'clash-verge/v2.6.0',
     'sing-box',
   ];
 }

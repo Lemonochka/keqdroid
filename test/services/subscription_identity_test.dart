@@ -98,8 +98,8 @@ void main() {
       );
 
       expect(adapter.requests, hasLength(1));
-      // HWID приводится к нижнему регистру: панели сверяют его как строку.
-      expect(adapter.header('x-hwid'), 'cafebabe1234');
+      // Регистр ручного HWID сохраняем: часть панелей сверяет его как регистрозависимую строку.
+      expect(adapter.header('x-hwid'), 'CAFEBABE1234');
       expect(adapter.header('User-Agent'), 'Happ/4.1.0');
       expect(adapter.header('x-device-os'), 'iOS');
       expect(adapter.header('x-device-model'), 'iPhone 15 Pro');

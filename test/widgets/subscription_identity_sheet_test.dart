@@ -127,18 +127,18 @@ void main() {
 
     await tester.tap(find.text('User-Agent'));
     await tester.pumpAndSettle();
-    await tester.tap(find.text('Happ/4.1.0').last);
+    await tester.tap(find.text('Happ/4.13.0').last);
     await tester.pumpAndSettle();
 
     // Выбранное значение видно в строке ещё до применения.
-    expect(find.textContaining('Happ/4.1.0'), findsOneWidget);
+    expect(find.textContaining('Happ/4.13.0'), findsOneWidget);
 
     await tester.tap(find.text('Apply'));
     await tester.pumpAndSettle();
 
     // Форма добавления снова на экране, и подмена в ней уже сведена в строку.
     expect(find.text('Add Subscription'), findsOneWidget);
-    expect(find.textContaining('Happ/4.1.0'), findsOneWidget);
+    expect(find.textContaining('Happ/4.13.0'), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
 
@@ -230,10 +230,9 @@ void main() {
     await tester.tap(find.text('Use this value'));
     await tester.pumpAndSettle();
 
-    // Сервис всё равно шлёт HWID в нижнем регистре: показывать одно, а слать
-    // другое было бы враньём.
-    expect(find.textContaining('cafebabe1234'), findsOneWidget);
-    expect(find.textContaining('CAFEBABE1234'), findsNothing);
+    // Регистр ручного HWID сохраняется: часть панелей сверяет его с учётом регистра.
+    expect(find.textContaining('CAFEBABE1234'), findsOneWidget);
+    expect(find.textContaining('cafebabe1234'), findsNothing);
     expect(tester.takeException(), isNull);
   });
 
@@ -283,12 +282,12 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(find.text('User-Agent'));
     await tester.pumpAndSettle();
-    await tester.tap(find.text('Happ/4.1.0').last);
+    await tester.tap(find.text('Happ/4.13.0').last);
     await tester.pumpAndSettle();
     await tester.tap(find.text('Reset'));
     await tester.pumpAndSettle();
 
-    expect(find.textContaining('Happ/4.1.0'), findsNothing);
+    expect(find.textContaining('Happ/4.13.0'), findsNothing);
     expect(find.text('App default'), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
