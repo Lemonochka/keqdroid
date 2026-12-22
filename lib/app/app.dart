@@ -18,6 +18,7 @@ import '../platform/platform_bootstrap.dart';
 import '../platform/vpn_native_bridge.dart';
 import '../providers/providers.dart';
 import '../providers/system_theme_provider.dart';
+import '../services/hotkey_service.dart';
 import '../services/windows_desktop_service.dart';
 import '../shared/ui/expressive.dart';
 import '../shared/ui/expressive_elements.dart';
@@ -32,6 +33,28 @@ import '../utils/system_theme.dart';
 const kSeedFallback = Color(0xFFFFAEBC);
 
 final rootNavigatorKey = GlobalKey<NavigatorState>();
+
+KeyEventResult _onEscapeBackKey(FocusNode node, KeyEvent event) {
+  if (event is! KeyDownEvent) return KeyEventResult.ignored;
+  if (event.logicalKey != LogicalKeyboardKey.escape) {
+    return KeyEventResult.ignored;
+  }
+  if (HotkeyService.captureMode) return KeyEventResult.ignored;
+  final hk = HardwareKeyboard.instance;
+  if (hk.isAltPressed ||
+      hk.isControlPressed ||
+      hk.isMetaPressed ||
+      hk.isShiftPressed) {
+    return KeyEventResult.ignored;
+  }
+  if (RawTooltip.dismissAllToolTips()) return KeyEventResult.handled;
+  final navigator = rootNavigatorKey.currentState;
+  if (navigator != null && navigator.mounted) {
+    // maybePop, а не pop: так срабатывают PopScope и закрытие меню, а корневой экран остаётся
+    unawaited(navigator.maybePop());
+  }
+  return KeyEventResult.handled;
+}
 
 class ThemePreset {
   final String id;
@@ -544,78 +567,82 @@ class KeqdroidApp extends ConsumerWidget {
     final effectiveLight = useSystem ? lightScheme : customLight;
     final effectiveDark = dark(useSystem ? darkScheme : customDark);
 
-    return MaterialApp(
-      onGenerateTitle: (context) => AppLocalizations.of(context)!.appTitle,
-      debugShowCheckedModeBanner: false,
-      themeMode: themeMode,
-      // анимация темы пересобирает всё дерево на каждом кадре, на Pixel 6a по 55 мс
-      themeAnimationDuration: Duration.zero,
-      theme: buildAppTheme(
-        effectiveLight,
-        flair: flair,
-        fontFamily: fontFamily,
-        iconShape: iconShape,
-        iconPalette: iconPalette,
-      ),
-      darkTheme: buildAppTheme(
-        effectiveDark,
-        flair: flair,
-        fontFamily: fontFamily,
-        iconShape: iconShape,
-        iconPalette: iconPalette,
-      ),
-      builder: (context, child) {
-        final base = (!flair || child == null)
-            ? (child ?? const SizedBox.shrink())
-            : KawaiiOverlay(
-                flavor: preset.kawaii ?? KawaiiFlavor.sakura,
-                child: child,
-              );
-        final content = TvFocus.enabled
-            ? Actions(
-                actions: <Type, Action<Intent>>{
-                  DirectionalFocusIntent: TvDirectionalFocusAction(),
-                },
-                child: base,
-              )
-            : base;
-        final theme = Theme.of(context);
-        _syncAndroidWindowBackground(theme.colorScheme.surface);
-        _syncWindowsWindowBrightness(theme.brightness == Brightness.dark);
-        final icons = theme.brightness == Brightness.dark
-            ? Brightness.light
-            : Brightness.dark;
-        // Панель навигации по теме приложения: без этого её красит прошивка по теме системы, и на HyperOS после
-        // обновления под кнопками оставалась белая полоса до перезагрузки. Строку состояния тоже: стоит задать одну
-        // панель, и Pixel 6a в тёмной теме перекрасил значки сверху в тёмные (apr=LIGHT_STATUS_BARS)
-        return AnnotatedRegion<SystemUiOverlayStyle>(
-          value: SystemUiOverlayStyle(
-            statusBarIconBrightness: icons,
-            statusBarBrightness: theme.brightness,
-            systemNavigationBarColor: theme.colorScheme.surface,
-            systemNavigationBarIconBrightness: icons,
-          ),
-          child: _UiZoom(
-            scale: settings.uiScale * _baseUiScale,
-            child: _VisibilityTickerGate(
-              child: LiquidToastHost(child: content),
+    return Focus(
+      canRequestFocus: false,
+      onKeyEvent: _onEscapeBackKey,
+      child: MaterialApp(
+        onGenerateTitle: (context) => AppLocalizations.of(context)!.appTitle,
+        debugShowCheckedModeBanner: false,
+        themeMode: themeMode,
+        // анимация темы пересобирает всё дерево на каждом кадре, на Pixel 6a по 55 мс
+        themeAnimationDuration: Duration.zero,
+        theme: buildAppTheme(
+          effectiveLight,
+          flair: flair,
+          fontFamily: fontFamily,
+          iconShape: iconShape,
+          iconPalette: iconPalette,
+        ),
+        darkTheme: buildAppTheme(
+          effectiveDark,
+          flair: flair,
+          fontFamily: fontFamily,
+          iconShape: iconShape,
+          iconPalette: iconPalette,
+        ),
+        builder: (context, child) {
+          final base = (!flair || child == null)
+              ? (child ?? const SizedBox.shrink())
+              : KawaiiOverlay(
+                  flavor: preset.kawaii ?? KawaiiFlavor.sakura,
+                  child: child,
+                );
+          final content = TvFocus.enabled
+              ? Actions(
+                  actions: <Type, Action<Intent>>{
+                    DirectionalFocusIntent: TvDirectionalFocusAction(),
+                  },
+                  child: base,
+                )
+              : base;
+          final theme = Theme.of(context);
+          _syncAndroidWindowBackground(theme.colorScheme.surface);
+          _syncWindowsWindowBrightness(theme.brightness == Brightness.dark);
+          final icons = theme.brightness == Brightness.dark
+              ? Brightness.light
+              : Brightness.dark;
+          // Панель навигации по теме приложения: без этого её красит прошивка по теме системы, и на HyperOS после
+          // обновления под кнопками оставалась белая полоса до перезагрузки. Строку состояния тоже: стоит задать одну
+          // панель, и Pixel 6a в тёмной теме перекрасил значки сверху в тёмные (apr=LIGHT_STATUS_BARS)
+          return AnnotatedRegion<SystemUiOverlayStyle>(
+            value: SystemUiOverlayStyle(
+              statusBarIconBrightness: icons,
+              statusBarBrightness: theme.brightness,
+              systemNavigationBarColor: theme.colorScheme.surface,
+              systemNavigationBarIconBrightness: icons,
             ),
-          ),
-        );
-      },
-      locale: locale,
-      localeResolutionCallback: (deviceLocale, supported) =>
-          resolveAppLocale(locale, deviceLocale, supported),
-      localizationsDelegates: const [
-        AppLocalizations.delegate,
-        GlobalMaterialLocalizations.delegate,
-        GlobalWidgetsLocalizations.delegate,
-        GlobalCupertinoLocalizations.delegate,
-      ],
-      supportedLocales: AppLocalizations.supportedLocales,
-      navigatorKey: rootNavigatorKey,
-      navigatorObservers: [LiquidToast.navigatorObserver],
-      home: home,
+            child: _UiZoom(
+              scale: settings.uiScale * _baseUiScale,
+              child: _VisibilityTickerGate(
+                child: LiquidToastHost(child: content),
+              ),
+            ),
+          );
+        },
+        locale: locale,
+        localeResolutionCallback: (deviceLocale, supported) =>
+            resolveAppLocale(locale, deviceLocale, supported),
+        localizationsDelegates: const [
+          AppLocalizations.delegate,
+          GlobalMaterialLocalizations.delegate,
+          GlobalWidgetsLocalizations.delegate,
+          GlobalCupertinoLocalizations.delegate,
+        ],
+        supportedLocales: AppLocalizations.supportedLocales,
+        navigatorKey: rootNavigatorKey,
+        navigatorObservers: [LiquidToast.navigatorObserver],
+        home: home,
+      ),
     );
   }
 }
