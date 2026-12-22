@@ -1,13 +1,12 @@
 # Core patches
 
-keqdroid 0.44.3 ships [Xray-core](https://github.com/XTLS/Xray-core) 26.11.9 and [mihomo](https://wiki.metacubex.one/) 1.19.34. Both are built from source with keqdroid changes. This page describes the main changes, and the full set is in [`tool/patches/`](https://github.com/Lemonochka/keqdroid/tree/master/tool/patches).
+keqdroid 0.45.0 ships [Xray-core](https://github.com/XTLS/Xray-core) 26.12.22 and [mihomo](https://wiki.metacubex.one/) 1.19.35. Both are built from source with keqdroid changes. This page describes the main changes, and the full set is in [`tool/patches/`](https://github.com/Lemonochka/keqdroid/tree/master/tool/patches).
 
-This release builds mihomo with Go 1.26.12 and Xray with Go 1.27.5.
+This release builds mihomo with Go 1.26.12 and Xray with Go 1.27.5. The Firefox 148 fingerprint with `X25519MLKEM768` support for REALITY is now built into mihomo itself, so our patch for it is no longer needed.
 
 | Patch | Core | Where | What it gives |
 |---|---|---|---|
 | [REALITY client version](#reality-client-version) | mihomo | everywhere | servers with a minimum client version no longer refuse the connection |
-| [Firefox fingerprint](#firefox-fingerprint) | mihomo | everywhere | REALITY with `fp=firefox` works on updated servers |
 | [early TLS record sizes](#early-tls-record-sizes) | both | everywhere | initial TLS and REALITY flights leave intact without Go's fixed 1203-byte split |
 | [who opened the connection](#who-opened-the-connection) | both | Android | per-app routes work |
 | [package list](#package-list) | mihomo | Android | mihomo's TUN starts at all |
@@ -28,12 +27,6 @@ A REALITY client tells the server its version, and the server owner can set a mi
 
 The patch reports the same version as the Xray bundled with the app. This version doesn't protect anything, it only tells the server which revision of the protocol the client understands, and mihomo does understand it.
 
-### Firefox fingerprint
-
-The old `fp=firefox` profile in mihomo did not offer `X25519MLKEM768`. This could cause a “REALITY authentication failed” error on servers that require that key exchange group.
-
-keqdroid builds mihomo with the Firefox 148 profile, which supports this group.
-
 ## Early TLS record sizes
 
 Go's TLS library and its uTLS forks cap the first encrypted record of a connection at 1203 bytes by default (1208 bytes on the wire) and step the limit up across the first 128 KB sent. Real browsers do not emit that sequence, and on VLESS over REALITY or plain TLS the cap cuts the initial client flight at a fixed boundary and splits XTLS-Vision padding across two outer records.
@@ -48,7 +41,7 @@ A per-app route only works if the core knows which app opened the connection. Si
 
 Only the app that owns the VPN can find out whose connection it is. So the core asks keqdroid, and keqdroid asks the system. Nobody else on the phone can use this channel.
 
-Xray also got a fix for which connection to ask about. For sites the core identified by name, it asked by name, but the system only knows connections by address, so there was no answer.
+Which connection to ask about is now handled correctly by Xray itself: for sites the core identified by name, it asks the system about the connection's original IP address rather than its domain, because the system only knows connections by address.
 
 ### Package list
 

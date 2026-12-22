@@ -24,11 +24,10 @@ loop as upstream does.
 
 Android only (owner_guard_android.go); other platforms get a stub.
 
-Built by tool/build_xray_cores.ps1. Checked against xray-core v26.11.9.
-
+Built by tool/build_xray_cores.ps1. Checked against xray-core v26.12.22
 diff --git a/app/router/match_rule_tag_test.go b/app/router/match_rule_tag_test.go
 new file mode 100644
-index 0000000..9fbd194
+index 0000000..f49cdc1
 --- /dev/null
 +++ b/app/router/match_rule_tag_test.go
 @@ -0,0 +1,62 @@
@@ -40,10 +39,10 @@ index 0000000..9fbd194
 +
 +	"github.com/golang/mock/gomock"
 +	. "github.com/xtls/xray-core/app/router"
++	routing_session "github.com/xtls/xray-core/app/router/session"
 +	"github.com/xtls/xray-core/common"
 +	"github.com/xtls/xray-core/common/net"
 +	"github.com/xtls/xray-core/common/session"
-+	routing_session "github.com/xtls/xray-core/features/routing/session"
 +	"github.com/xtls/xray-core/testing/mocks"
 +)
 +
@@ -95,17 +94,21 @@ index 0000000..9fbd194
 +	}
 +}
 diff --git a/app/router/router.go b/app/router/router.go
-index cd695d8..497a3da 100644
+index a7b9e56..d4aaedd 100644
 --- a/app/router/router.go
 +++ b/app/router/router.go
-@@ -59,6 +59,27 @@ func (r *Router) Init(ctx context.Context, config *Config, d dns.Client, ohm out
+@@ -58,6 +58,35 @@ func (r *Router) Init(ctx context.Context, config *Config, d dns.Client, ohm out
  	return r.ReloadRules(config, false)
  }
  
 +// MatchRuleTag applies only the rule tagged tag. keqdroid: the tun asks it
 +// before a TCP handshake, see tool/patches/xray-owner-guard.patch.
 +func (r *Router) MatchRuleTag(ctx routing.Context, tag string) bool {
-+	for _, rule := range *r.rules.Load() {
++	rules := r.rules.Load()
++	if rules == nil {
++		return false
++	}
++	for _, rule := range *rules {
 +		if rule.RuleTag == tag {
 +			return rule.Apply(ctx)
 +		}
@@ -115,7 +118,11 @@ index cd695d8..497a3da 100644
 +
 +// HasRuleTag reports whether a rule is tagged tag, without applying it
 +func (r *Router) HasRuleTag(tag string) bool {
-+	for _, rule := range *r.rules.Load() {
++	rules := r.rules.Load()
++	if rules == nil {
++		return false
++	}
++	for _, rule := range *rules {
 +		if rule.RuleTag == tag {
 +			return true
 +		}
@@ -123,24 +130,24 @@ index cd695d8..497a3da 100644
 +	return false
 +}
 +
- // PickRoute implements routing.Router.
  func (r *Router) PickRoute(ctx routing.Context) (routing.Route, error) {
- 	if r.script != nil {
+ 	if r.rules.Load() == nil {
+ 		return nil, common.ErrNoClue
 diff --git a/proxy/tun/owner_guard_android.go b/proxy/tun/owner_guard_android.go
 new file mode 100644
-index 0000000..83b5379
+index 0000000..0f89d00
 --- /dev/null
 +++ b/proxy/tun/owner_guard_android.go
-@@ -0,0 +1,46 @@
+@@ -0,0 +1,45 @@
 +//go:build android
 +
 +package tun
 +
 +import (
++	routing_session "github.com/xtls/xray-core/app/router/session"
++	"github.com/xtls/xray-core/app/routing"
 +	"github.com/xtls/xray-core/common/net"
 +	"github.com/xtls/xray-core/common/session"
-+	"github.com/xtls/xray-core/features/routing"
-+	routing_session "github.com/xtls/xray-core/features/routing/session"
 +)
 +
 +// keqdroid, see tool/patches/xray-owner-guard.patch: the rule keqdroid writes
@@ -153,11 +160,10 @@ index 0000000..83b5379
 +}
 +
 +func (t *Handler) ruleTagMatcher() ruleTagMatcher {
-+	if t.instance == nil {
++	if t.instance == nil || t.instance.Router == nil {
 +		return nil
 +	}
-+	matcher, _ := t.instance.GetFeature(routing.RouterType()).(ruleTagMatcher)
-+	return matcher
++	return t.instance.Router
 +}
 +
 +// guarded reports whether a SYN waits for rejectBeforeHandshake, cheap enough
@@ -283,7 +289,7 @@ index 0000000..cd163e6
 +	}
 +}
 diff --git a/proxy/tun/stack.go b/proxy/tun/stack.go
-index 8f98890..3291516 100644
+index f39b6f5..198fc35 100644
 --- a/proxy/tun/stack.go
 +++ b/proxy/tun/stack.go
 @@ -91,6 +91,16 @@ type stack struct {
@@ -311,7 +317,7 @@ index 8f98890..3291516 100644
  		}
  		s.udp = newUdpConnectionHandler(s.handle, s.writeUDP, exitOf)
  	}
-@@ -344,7 +355,43 @@ func (s *stack) handleTCP(p packet) {
+@@ -353,7 +364,43 @@ func (s *stack) handleTCP(p packet) {
  	if s.opening.Load() >= tcpOpening {
  		return
  	}

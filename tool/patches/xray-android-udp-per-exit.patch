@@ -24,31 +24,32 @@ to, from Settings, core settings.
 Android and desktop: since the move off keqrnel the desktop TUN is xray's own
 tun inbound as well, built from the same tree by tool/build_xray_cores.ps1.
 
+Checked against xray-core v26.12.22.
 diff --git a/proxy/tun/handler.go b/proxy/tun/handler.go
-index 59b643b..733aa7b 100644
+index 2725d8b..963eb0c 100644
 --- a/proxy/tun/handler.go
 +++ b/proxy/tun/handler.go
-@@ -35,6 +35,10 @@ type Handler struct {
- 	sniffingRequest session.SniffingRequest
+@@ -44,6 +44,10 @@ type Handler struct {
  	uplinkCounter   stats.Counter
  	downlinkCounter stats.Counter
+ 	flowAdmission   atomic.Pointer[FlowAdmission]
 +
 +	// keqdroid, udp_exit.go
-+	instance *core.Instance
++	instance *runtime.Instance
 +	exits    udpExits
  }
  
- type tunUDPStatsWriter struct {
-@@ -97,6 +101,7 @@ func (t *Handler) Init(ctx context.Context, pm policy.Manager, dispatcher routin
- 	}
- 
- 	t.ctx = core.ToBackgroundDetachedContext(ctx)
-+	t.instance = core.FromContext(ctx)
- 	t.policyManager = pm
- 	t.dispatcher = dispatcher
+ // SetFlowAdmission sets the admission callback for incoming flows on this TUN handler.
+@@ -283,6 +287,7 @@ func New(ctx context.Context, config *Config) (*Handler, error) {
+ 	t.ctx, t.cancel = context.WithCancel(ctx)
+ 	t.policyManager = instance.Policy
+ 	t.dispatcher = instance.Dispatcher
++	t.instance = instance
+ 	t.uplinkCounter = parent.UplinkCounter
+ 	t.downlinkCounter = parent.DownlinkCounter
  
 diff --git a/proxy/tun/stack.go b/proxy/tun/stack.go
-index 5048ae9..b6712d2 100644
+index 62dd71b..ca060b0 100644
 --- a/proxy/tun/stack.go
 +++ b/proxy/tun/stack.go
 @@ -116,7 +116,11 @@ func NewStack(ctx context.Context, options StackOptions, handler ConnectionHandl
@@ -65,7 +66,7 @@ index 5048ae9..b6712d2 100644
  	return s, nil
  }
 diff --git a/proxy/tun/stack_test.go b/proxy/tun/stack_test.go
-index e6b7b31..12e91e9 100644
+index 854a36e..d13246a 100644
 --- a/proxy/tun/stack_test.go
 +++ b/proxy/tun/stack_test.go
 @@ -112,7 +112,7 @@ func newTestStack(t *testing.T, l *link, handle func(net.Conn, net.Destination))
@@ -79,20 +80,18 @@ index e6b7b31..12e91e9 100644
  	t.Cleanup(func() {
 diff --git a/proxy/tun/udp_exit.go b/proxy/tun/udp_exit.go
 new file mode 100644
-index 0000000..4e55a85
+index 0000000..4b88f31
 --- /dev/null
 +++ b/proxy/tun/udp_exit.go
-@@ -0,0 +1,90 @@
+@@ -0,0 +1,87 @@
 +package tun
 +
 +import (
 +	"sync"
 +
++	routing_session "github.com/xtls/xray-core/app/router/session"
 +	"github.com/xtls/xray-core/common/net"
 +	"github.com/xtls/xray-core/common/session"
-+	"github.com/xtls/xray-core/features/outbound"
-+	"github.com/xtls/xray-core/features/routing"
-+	routing_session "github.com/xtls/xray-core/features/routing/session"
 +)
 +
 +// keqdroid: an outbound with this tag turns the per-exit flows of
@@ -114,11 +113,10 @@ index 0000000..4e55a85
 +
 +// nil without the mark, and the flows stay keyed by source as upstream
 +func (t *Handler) udpExitFunc() func(src net.Destination, dst net.Destination) string {
-+	if t.instance == nil {
++	if t.instance == nil || t.instance.Outbound == nil {
 +		return nil
 +	}
-+	m, ok := t.instance.GetFeature(outbound.ManagerType()).(outbound.Manager)
-+	if !ok || m.GetHandler(udpPerExitTag) == nil {
++	if t.instance.Outbound.GetHandler(udpPerExitTag) == nil {
 +		return nil
 +	}
 +	return t.udpExit
@@ -146,13 +144,13 @@ index 0000000..4e55a85
 +// sends it: one key for both, or the same exit would be split in two
 +func (t *Handler) pickExit(src net.Destination, dst net.Destination) string {
 +	fallback := ""
-+	if m, ok := t.instance.GetFeature(outbound.ManagerType()).(outbound.Manager); ok {
-+		if h := m.GetDefaultHandler(); h != nil {
++	if t.instance.Outbound != nil {
++		if h := t.instance.Outbound.GetDefaultHandler(); h != nil {
 +			fallback = h.Tag()
 +		}
 +	}
-+	router, ok := t.instance.GetFeature(routing.RouterType()).(routing.Router)
-+	if !ok || router == nil {
++	router := t.instance.Router
++	if router == nil {
 +		return fallback
 +	}
 +	ctx := session.ContextWithInbound(t.ctx, &session.Inbound{
@@ -220,10 +218,10 @@ index 0000000..3673918
 +	}
 +}
 diff --git a/proxy/tun/udp_fullcone.go b/proxy/tun/udp_fullcone.go
-index 6a71f4b..039dd16 100644
+index 11fab6e..d31ce28 100644
 --- a/proxy/tun/udp_fullcone.go
 +++ b/proxy/tun/udp_fullcone.go
-@@ -11,21 +11,33 @@ import (
+@@ -11,23 +11,35 @@ import (
  	"github.com/xtls/xray-core/common/net"
  )
  
@@ -243,6 +241,8 @@ index 6a71f4b..039dd16 100644
  
 -	udpConns map[net.Destination]*udpConn
 +	udpConns map[udpKey]*udpConn
+ 	// closed is set by closeAll; a packet that arrives after it opens no flow
+ 	closed bool
  
  	handleConnection func(conn net.Conn, dest net.Destination)
  	writePacket      func(data []byte, src net.Destination, dst net.Destination) error
@@ -260,7 +260,7 @@ index 6a71f4b..039dd16 100644
  	}
  
  	return handler
-@@ -36,8 +48,12 @@ func newUdpConnectionHandler(handleConnection func(conn net.Conn, dest net.Desti
+@@ -38,8 +50,12 @@ func newUdpConnectionHandler(handleConnection func(conn net.Conn, dest net.Desti
  func (u *udpConnectionHandler) HandlePacket(src net.Destination, dst net.Destination, data *buf.Buffer) {
  	data.UDP = &dst
  
@@ -274,10 +274,10 @@ index 6a71f4b..039dd16 100644
  	if found {
  		if !conn.queue.push(data) {
  			errors.LogDebug(context.Background(), "drop udp with size ", data.Len(), " to ", dst.NetAddr(), " original ", conn.dst.NetAddr(), " > queue full")
-@@ -51,10 +67,10 @@ func (u *udpConnectionHandler) HandlePacket(src net.Destination, dst net.Destina
- 	u.Lock()
- 	defer u.Unlock()
- 
+@@ -57,10 +73,10 @@ func (u *udpConnectionHandler) HandlePacket(src net.Destination, dst net.Destina
+ 		data.Release()
+ 		return
+ 	}
 -	conn, found = u.udpConns[src]
 +	conn, found = u.udpConns[key]
  	if !found {
@@ -288,18 +288,29 @@ index 6a71f4b..039dd16 100644
  
  		go u.handleConnection(conn, dst)
  	}
-@@ -69,8 +85,8 @@ func (u *udpConnectionHandler) HandlePacket(src net.Destination, dst net.Destina
+@@ -82,7 +98,7 @@ func (u *udpConnectionHandler) closeAll() {
+ 	for _, c := range u.udpConns {
+ 		conns = append(conns, c)
+ 	}
+-	u.udpConns = make(map[net.Destination]*udpConn)
++	u.udpConns = make(map[udpKey]*udpConn)
+ 	u.Unlock()
+ 	for _, c := range conns {
+ 		c.queue.close()
+@@ -91,9 +107,9 @@ func (u *udpConnectionHandler) closeAll() {
+ 
  func (u *udpConnectionHandler) connectionFinished(conn *udpConn) {
  	u.Lock()
- 	// Close runs twice per flow; a newer conn may already own this src.
+-	// Close runs twice per flow; a newer conn may already own this src.
 -	if u.udpConns[conn.src] == conn {
 -		delete(u.udpConns, conn.src)
++	// Close runs twice per flow; a newer conn may already own this key.
 +	if u.udpConns[conn.key] == conn {
 +		delete(u.udpConns, conn.key)
  		conn.queue.close()
  	}
  	u.Unlock()
-@@ -81,6 +97,7 @@ type udpConn struct {
+@@ -104,6 +120,7 @@ type udpConn struct {
  	handler *udpConnectionHandler
  
  	queue *packetQueue
@@ -308,15 +319,15 @@ index 6a71f4b..039dd16 100644
  	dst   net.Destination
  }
 diff --git a/proxy/tun/udp_fullcone_test.go b/proxy/tun/udp_fullcone_test.go
-index f764830..35f030c 100644
+index 4e620b2..669325a 100644
 --- a/proxy/tun/udp_fullcone_test.go
 +++ b/proxy/tun/udp_fullcone_test.go
-@@ -12,7 +12,7 @@ import (
- // inbound while it stays open: QUIC and DNS open many short flows, and each
- // one lives until the connection idle timeout.
- func BenchmarkUDPNewSession(b *testing.B) {
--	u := newUdpConnectionHandler(func(conn net.Conn, dest net.Destination) {}, nil)
-+	u := newUdpConnectionHandler(func(conn net.Conn, dest net.Destination) {}, nil, nil)
- 	dst := net.UDPDestination(net.ParseAddress("1.1.1.1"), 443)
- 	b.ReportAllocs()
- 	b.ResetTimer()
+@@ -89,7 +89,7 @@ func TestUDPHandlerCloseAllEndsFlows(t *testing.T) {
+ 				return
+ 			}
+ 		}
+-	}, func(data []byte, src net.Destination, dst net.Destination) error { return nil })
++	}, func(data []byte, src net.Destination, dst net.Destination) error { return nil }, nil)
+ 	dst := net.UDPDestination(net.IPAddress([]byte{10, 6, 0, 2}), 53)
+ 	for _, port := range []net.Port{40000, 40001} {
+ 		src := net.UDPDestination(net.IPAddress([]byte{10, 255, 0, 2}), port)

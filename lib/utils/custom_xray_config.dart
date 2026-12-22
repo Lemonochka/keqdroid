@@ -375,14 +375,19 @@ class CustomXrayConfig {
     }
     final wrapped = <String, dynamic>{'outbounds': out};
     stripRemovedTlsFields(wrapped);
+    // migrateDeprecatedXrayFields собирает новый список копий, читаем уже из wrapped
     migrateDeprecatedXrayFields(wrapped);
-    for (final copy in out) {
+    final migrated = [
+      for (final item in wrapped['outbounds'] as List)
+        if (item is Map<String, dynamic>) item,
+    ];
+    for (final copy in migrated) {
       _renameDialerProxies(copy, tags);
       if (domainStrategy != null && _topDialerProxyOf(copy) == null) {
         _ensureOutboundDomainStrategy(copy, domainStrategy);
       }
     }
-    return out;
+    return migrated;
   }
 
   // обратный прокси VLESS: сервер сам открывает соединения к пользователю, и direct-private пускает их в локальную сеть;
@@ -878,6 +883,9 @@ class CustomXrayConfig {
           }
           if (flow.isNotEmpty) break;
         }
+      }
+      if (flow.isEmpty && settings is Map) {
+        flow = settings['flow']?.toString() ?? '';
       }
       return '$proto|${ep.address}:${ep.port}|$net|$sec|$sni|$flow|$extraTransport|$dialer|$maskSig';
     }
@@ -1596,11 +1604,23 @@ class CustomXrayConfig {
     final security = streamMap?['security']?.toString().trim() ?? '';
 
     final mux = outbound['mux'];
-    final hasMux = mux is Map && mux['enabled'] == true;
+    final settings = outbound['settings'];
+    final multiplex = settings is Map ? settings['multiplex'] : null;
+    var hasMux = mux is Map && mux['enabled'] == true;
+    if (multiplex is Map) {
+      final maxInner = (multiplex['maxInnerConns'] as num?)?.toInt() ?? 0;
+      final xudpMaxInner =
+          (multiplex['xudpMaxInnerConns'] as num?)?.toInt() ?? 0;
+      hasMux = maxInner > 0 || xudpMaxInner > 0;
+    }
 
     var hasVision = false;
-    final settings = outbound['settings'];
     if (settings is Map) {
+      if ((settings['flow']?.toString().toLowerCase() ?? '').contains(
+        'vision',
+      )) {
+        hasVision = true;
+      }
       final vnext = settings['vnext'];
       if (vnext is List) {
         for (final entry in vnext) {

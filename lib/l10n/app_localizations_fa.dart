@@ -742,7 +742,7 @@ class AppLocalizationsFa extends AppLocalizations {
   String get settingsXrayMuxParamsTitle => 'تعداد جریان در هر اتصال';
 
   @override
-  String get settingsXrayMuxParamsHint => '‎-1‎ یعنی بدون مالتی‌پلکس. TCP تا 128، UDP تا 1024.';
+  String get settingsXrayMuxParamsHint => '‎-1‎ مالتی‌پلکس TCP را خاموش می‌کند. TCP تا 128، UDP تا 1024 (0 برای UDP مخزن مشترک با TCP).';
 
   @override
   String get settingsXrayMuxConcurrency => 'جریان‌های TCP';

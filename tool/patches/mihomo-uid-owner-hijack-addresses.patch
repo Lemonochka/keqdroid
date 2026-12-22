@@ -18,6 +18,7 @@ Applies after mihomo-uid-owner-handshake.patch; the name keeps it sorted
 after it.
 
 diff --git a/component/resolver/relay.go b/component/resolver/relay.go
+index aef6046..02762b7 100644
 --- a/component/resolver/relay.go
 +++ b/component/resolver/relay.go
 @@ -85,12 +85,35 @@ func RelayDnsConn(ctx context.Context, conn net.Conn, readTimeout time.Duration)
@@ -58,6 +59,7 @@ diff --git a/component/resolver/relay.go b/component/resolver/relay.go
  		m := new(D.Msg)
 diff --git a/component/resolver/relay_addresses_only_test.go b/component/resolver/relay_addresses_only_test.go
 new file mode 100644
+index 0000000..2b9a943
 --- /dev/null
 +++ b/component/resolver/relay_addresses_only_test.go
 @@ -0,0 +1,54 @@
@@ -116,6 +118,7 @@ new file mode 100644
 +	}
 +}
 diff --git a/listener/sing_tun/dns.go b/listener/sing_tun/dns.go
+index 6858a68..558ec22 100644
 --- a/listener/sing_tun/dns.go
 +++ b/listener/sing_tun/dns.go
 @@ -37,6 +37,9 @@ func (h *ListenerHandler) NewConnection(ctx context.Context, conn net.Conn, meta
@@ -149,6 +152,7 @@ diff --git a/listener/sing_tun/dns.go b/listener/sing_tun/dns.go
  		defer func() { _ = conn.Close() }()
  		mutex := sync.Mutex{}
 diff --git a/listener/sing_tun/owner_android.go b/listener/sing_tun/owner_android.go
+index 2e10afa..77b3ab3 100644
 --- a/listener/sing_tun/owner_android.go
 +++ b/listener/sing_tun/owner_android.go
 @@ -123,3 +123,16 @@ func dnsFromOutsideVPN(network string, metadata M.Metadata) bool {
@@ -169,6 +173,7 @@ diff --git a/listener/sing_tun/owner_android.go b/listener/sing_tun/owner_androi
 +	return err == nil && pkg == ""
 +}
 diff --git a/listener/sing_tun/owner_other.go b/listener/sing_tun/owner_other.go
+index 65d9c31..4099465 100644
 --- a/listener/sing_tun/owner_other.go
 +++ b/listener/sing_tun/owner_other.go
 @@ -6,4 +6,6 @@ import M "github.com/metacubex/sing/common/metadata"

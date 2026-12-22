@@ -10,6 +10,7 @@ or TLS it chops the initial padded flight (including XTLS-Vision padding) at a
 fixed boundary. Turn DynamicRecordSizingDisabled on in ca.GetTLSConfig,
 component/tls (Client, UClient, UConfig, GetRealityConn), and direct fallbacks
 so initial writes use the normal 16 KiB TLS record limit.
+
 diff --git a/component/ca/config.go b/component/ca/config.go
 index 0ee9995..734c74d 100644
 --- a/component/ca/config.go
@@ -23,7 +24,7 @@ index 0ee9995..734c74d 100644
  	if opt.ZeroTrust {
  		tlsConfig.RootCAs = zeroTrustCertPool()
 diff --git a/component/tls/reality.go b/component/tls/reality.go
-index 27d6737..821ed8f 100644
+index 04998fb..828df03 100644
 --- a/component/tls/reality.go
 +++ b/component/tls/reality.go
 @@ -41,11 +41,12 @@ func GetRealityConn(ctx context.Context, conn net.Conn, fingerprint UClientHello
@@ -43,7 +44,7 @@ index 27d6737..821ed8f 100644
 +			VerifyConnection:            verifier.VerifyConnection,
  		}
  
- 		uConn := UClient(conn, uConfig, fingerprint)
+ 		uConn := utls.UClient(conn, uConfig, fingerprint)
 diff --git a/component/tls/record_sizing_test.go b/component/tls/record_sizing_test.go
 new file mode 100644
 index 0000000..3b17a38
@@ -238,7 +239,7 @@ index 0000000..3b17a38
 +	}
 +}
 diff --git a/component/tls/utls.go b/component/tls/utls.go
-index 764a128..d2943ea 100644
+index 765bbb1..02c8686 100644
 --- a/component/tls/utls.go
 +++ b/component/tls/utls.go
 @@ -24,10 +24,24 @@ const VersionTLS12 = utls.VersionTLS12
@@ -263,10 +264,10 @@ index 764a128..d2943ea 100644
 +		config = config.Clone()
 +		config.DynamicRecordSizingDisabled = true
 +	}
- 	// keqdroid: HelloFirefox_148 is ours rather than a profile utls knows about,
- 	// so it has to be turned into a spec here - see firefox148.go. Every caller
- 	// that builds a uTLS connection goes through this function for that reason.
-@@ -203,9 +217,10 @@ func UConfig(config *tls.Config) *utls.Config {
+ 	return utls.UClient(c, config, fingerprint)
+ }
+ 
+@@ -188,9 +202,10 @@ func UConfig(config *tls.Config) *utls.Config {
  		CurvePreferences: utils.Map(config.CurvePreferences, func(it tls.CurveID) utls.CurveID {
  			return utls.CurveID(it)
  		}),
@@ -301,7 +302,7 @@ index 1ca20fa..fd02eb1 100644
  			Enable: true,
  			User:   config.User,
 diff --git a/transport/vmess/websocket.go b/transport/vmess/websocket.go
-index 0e4d38e..c5f32ab 100644
+index 3e8c3ee..0061564 100644
 --- a/transport/vmess/websocket.go
 +++ b/transport/vmess/websocket.go
 @@ -355,7 +355,7 @@ func streamWebsocketConn(ctx context.Context, conn net.Conn, c *WebsocketConfig,

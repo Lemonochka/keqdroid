@@ -877,12 +877,13 @@ proxies:
       final builtSession = jsonDecode(
         ConfigGeneratorV2.generateConfig(nestedReverse, const AppSettings()),
       ) as Map<String, dynamic>;
-      final users =
-          ((((builtSession['outbounds'] as List).first as Map)['settings']
-                      as Map)['vnext']
-                  as List)
-              .first['users'] as List;
-      expect((users.first as Map).containsKey('reverse'), isFalse);
+      final proxySettings =
+          (((builtSession['outbounds'] as List).first as Map)['settings']
+                  as Map)
+              .cast<String, dynamic>();
+      expect(proxySettings['id'], uuid);
+      expect(proxySettings.containsKey('reverse'), isFalse);
+      expect(jsonEncode(builtSession), isNot(contains('"reverse"')));
     });
 
     test('supports JSONC comments (//, /* */, #) without mangling URLs in strings', () {

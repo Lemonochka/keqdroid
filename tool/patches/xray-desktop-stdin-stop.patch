@@ -6,8 +6,10 @@ turned off on the physical interface stays off for good, and the DNS cache
 keeps the TUN's answers. keqdroid starts xray with the variable set and
 closes its stdin to stop it, which goes the same way as Ctrl+C. keqrnel had
 the same switch before the move to xray.
+
+Checked against xray-core v26.12.22.
 diff --git a/main/run.go b/main/run.go
-index b87ca63..d22d781 100644
+index 6ca9afb..73c04ad 100644
 --- a/main/run.go
 +++ b/main/run.go
 @@ -2,6 +2,7 @@ package main
@@ -18,7 +20,7 @@ index b87ca63..d22d781 100644
  	"log"
  	"os"
  	"os/signal"
-@@ -104,6 +105,13 @@ func executeRun(cmd *base.Command, args []string) {
+@@ -105,6 +106,13 @@ func executeRun(cmd *base.Command, args []string) {
  	{
  		osSignals := make(chan os.Signal, 1)
  		signal.Notify(osSignals, os.Interrupt, syscall.SIGTERM)

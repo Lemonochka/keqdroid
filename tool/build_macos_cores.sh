@@ -21,7 +21,7 @@ PATCH_DIR="$REPO_ROOT/tool/patches"
 DAEMON_DIR="$REPO_ROOT/tool/macos_tun_daemon"
 SIGN_IDENTITY="${MACOS_SIGN_IDENTITY:--}"
 
-DEFAULT_XRAY_VERSION="v1.260327.1-0.20261109052709-676eaf66f8f0"
+DEFAULT_XRAY_VERSION="v1.260327.1-0.20261222153708-cb0b20ee851d"
 if [ -z "${XRAY_VERSION:-}" ] && [ -f "$REPO_ROOT/../keqrnel/go.mod" ]; then
   XRAY_VERSION="$(awk '/github\.com\/xtls\/xray-core / {print $2; exit}' "$REPO_ROOT/../keqrnel/go.mod")"
 fi
@@ -30,7 +30,7 @@ XRAY_VERSION="${XRAY_VERSION:-$DEFAULT_XRAY_VERSION}"
 
 DEFAULT_MIHOMO_VERSION="$(awk -F '"' '/\[string\]\$Version = / {print $2; exit}' "$REPO_ROOT/tool/build_mihomo.ps1" | tr -d '\r')"
 MIHOMO_MODULE="github.com/metacubex/mihomo"
-MIHOMO_VERSION="${MIHOMO_VERSION:-${DEFAULT_MIHOMO_VERSION:-v1.19.34}}"
+MIHOMO_VERSION="${MIHOMO_VERSION:-${DEFAULT_MIHOMO_VERSION:-v1.19.35}}"
 MIHOMO_TAGS="with_gvisor,no_tailscale,no_zerotier,no_easytier"
 
 TARGET="${1:-all}"

@@ -819,14 +819,11 @@ class XrayCoreSettings {
 
   Map<String, dynamic>? buildMuxMap() {
     if (!muxEnabled) return null;
-    return {
-      'enabled': true,
-      'concurrency': muxConcurrency.clamp(-1, 128),
-      'xudpConcurrency': muxXudpConcurrency.clamp(-1, 1024),
-      'xudpProxyUDP443': muxUdp443Modes.contains(muxXudpProxyUDP443)
-          ? muxXudpProxyUDP443
-          : muxUdp443Reject,
-    };
+    return xrayMultiplexSettings(
+      concurrency: muxConcurrency.clamp(-1, 128),
+      xudpConcurrency: muxXudpConcurrency.clamp(-1, 1024),
+      xudpProxyUDP443: muxXudpProxyUDP443,
+    );
   }
 
   Map<String, dynamic>? buildXmuxMap() {
@@ -973,4 +970,24 @@ class XrayCoreSettings {
 
   factory XrayCoreSettings.fromJsonString(String s) =>
       XrayCoreSettings.fromJson(jsonDecode(s) as Map<String, dynamic>);
+}
+
+// settings.multiplex в xray 26.12 (infra/conf/vless.go MultiplexConfig): поля int16,
+// минусы роняют конфиг, а оба нуля выключают mux даже при наличии ключа
+Map<String, dynamic> xrayMultiplexSettings({
+  required int concurrency,
+  required int xudpConcurrency,
+  required String xudpProxyUDP443,
+}) {
+  final c = concurrency.clamp(-32768, 32767);
+  final x = xudpConcurrency.clamp(-32768, 32767);
+  return {
+    // concurrency 0 в старом ядре включало mux со 128 потоками, в новом 0 выключает пул
+    'maxInnerConns': c < 0 ? 0 : (c == 0 ? 128 : c),
+    // при 0 отдельного UDP-пула нет, и UDP идёт в общий пул c.tcp, если он есть
+    'xudpMaxInnerConns': x < 0 ? 0 : x,
+    'xudpProxyUDP443': XrayCoreSettings.muxUdp443Modes.contains(xudpProxyUDP443)
+        ? xudpProxyUDP443
+        : XrayCoreSettings.muxUdp443Reject,
+  };
 }

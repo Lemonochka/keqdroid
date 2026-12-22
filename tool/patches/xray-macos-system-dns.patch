@@ -17,11 +17,15 @@ localdns redirect queries aimed at the skipped TUN DNS address onto the saved
 physical upstream DNS on port 53 (falling back to 1.1.1.1/8.8.8.8 when empty)
 over sockets bound to the physical interface, and route monitoring survives
 EINTR and ENOBUFS bursts during Wi-Fi switches and sleep/wake cycles.
-diff --git a/features/dns/localdns/client.go b/features/dns/localdns/client.go
-index 4472e65..987db98 100644
---- a/features/dns/localdns/client.go
-+++ b/features/dns/localdns/client.go
-@@ -99,7 +99,11 @@ func New() *Client {
+
+Checked against xray-core v26.12.22: SkipDNSServers and IsSkippedDNSServer moved
+from transport/internet/dns_skip.go into transport/internet/dialer.go, and
+localdns is at app/dns/localdns/client.go. Paths in the patch are updated.
+diff --git a/app/dns/localdns/client.go b/app/dns/localdns/client.go
+index 89d6717..cdf5c9c 100644
+--- a/app/dns/localdns/client.go
++++ b/app/dns/localdns/client.go
+@@ -97,7 +97,11 @@ func New() *Client {
  		PreferGo: true,
  		Dial: func(ctx context.Context, network, address string) (net.Conn, error) {
  			if internet.IsSkippedDNSServer(address) {
@@ -99,7 +103,7 @@ index a005681..33ccbdd 100644
  
 diff --git a/proxy/tun/tun_darwin_dns.go b/proxy/tun/tun_darwin_dns.go
 new file mode 100644
-index 0000000..88a2f13
+index 0000000..4d8a28d
 --- /dev/null
 +++ b/proxy/tun/tun_darwin_dns.go
 @@ -0,0 +1,660 @@
@@ -784,7 +788,7 @@ index 0000000..37ea080
 +DATA	·libc_dlsym_trampoline_addr(SB)/8, $libc_dlsym_trampoline<>(SB)
 diff --git a/proxy/tun/tun_darwin_dns_test.go b/proxy/tun/tun_darwin_dns_test.go
 new file mode 100644
-index 0000000..4f0bc36
+index 0000000..871637d
 --- /dev/null
 +++ b/proxy/tun/tun_darwin_dns_test.go
 @@ -0,0 +1,111 @@
@@ -901,7 +905,7 @@ index 0000000..4f0bc36
 +}
 diff --git a/proxy/tun/tun_ios_dns.go b/proxy/tun/tun_ios_dns.go
 new file mode 100644
-index 0000000..7db91c6
+index 0000000..dd29737
 --- /dev/null
 +++ b/proxy/tun/tun_ios_dns.go
 @@ -0,0 +1,13 @@
@@ -918,13 +922,13 @@ index 0000000..7db91c6
 +func (t *DarwinTun) refreshUpstreamDNS() {}
 +
 +func (t *DarwinTun) unsetSystemDNS() {}
-diff --git a/transport/internet/dns_skip.go b/transport/internet/dns_skip.go
-index f7be474..8efcdc4 100644
---- a/transport/internet/dns_skip.go
-+++ b/transport/internet/dns_skip.go
-@@ -6,7 +6,10 @@ import (
- 	"sync/atomic"
- )
+diff --git a/transport/internet/dialer.go b/transport/internet/dialer.go
+index ee47a72..0ba8bca 100644
+--- a/transport/internet/dialer.go
++++ b/transport/internet/dialer.go
+@@ -263,7 +263,10 @@ func InitSystemDialer(dc dns.Client, om outbound.Manager) {
+ 	obm = om
+ }
  
 -var skippedDNSServers atomic.Pointer[[]netip.Addr]
 +var (
@@ -934,11 +938,10 @@ index f7be474..8efcdc4 100644
  
  // SkipDNSServers has the queries Xray sends to the system's DNS servers on its
  // own, like those of localdns, skip servers until it is called again. The DNS
-@@ -30,3 +33,30 @@ func IsSkippedDNSServer(address string) bool {
- 	server, err := netip.ParseAddrPort(address)
+@@ -288,6 +291,33 @@ func IsSkippedDNSServer(address string) bool {
  	return err == nil && slices.Contains(*skipped, server.Addr().Unmap())
  }
-+
+ 
 +// SetSkippedDNSFallbacks registers physical upstream DNS servers used when the
 +// OS overwrites /etc/resolv.conf with the TUN DNS address (Darwin SCDynamicStore).
 +func SetSkippedDNSFallbacks(servers []netip.Addr) {
@@ -965,3 +968,7 @@ index f7be474..8efcdc4 100644
 +	}
 +	return netip.AddrPortFrom((*fallbacks)[0], 53).String(), true
 +}
++
+ type result struct {
+ 	err   error
+ 	conn  net.Conn

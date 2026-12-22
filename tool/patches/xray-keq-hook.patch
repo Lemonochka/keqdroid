@@ -11,9 +11,12 @@ and TLS fatal access_denied blocking with stream chunk inspection in the
 dispatcher, and reports direct TCP dial failures and passive direct TCP observation in
 freedom.
 
-Built by tool/build_xray_cores.ps1. Checked against xray-core v26.11.9.
+Built by tool/build_xray_cores.ps1. Checked against xray-core v26.12.22. For the 26.12.22 layout links are buf.Link,
+SizeStatWriter lives in common/buf, components live in runtime.Instance, and
+freedom dials through Handler.parent and takes *policy.Instance (the writeAndShrink
+copy-on-write cleanup and ProcessNameMatcher OriginalTarget are now upstream).
 diff --git a/app/dispatcher/default.go b/app/dispatcher/default.go
-index ecfe41d..d20634b 100644
+index ee34be0..ebbe1eb 100644
 --- a/app/dispatcher/default.go
 +++ b/app/dispatcher/default.go
 @@ -2,8 +2,11 @@ package dispatcher
@@ -27,25 +30,19 @@ index ecfe41d..d20634b 100644
 +	"sync/atomic"
  	"time"
  
- 	"github.com/xtls/xray-core/common"
-@@ -12,6 +15,7 @@ import (
- 	"github.com/xtls/xray-core/common/log"
+ 	"github.com/xtls/xray-core/app/dns/types"
+@@ -19,7 +22,9 @@ import (
  	"github.com/xtls/xray-core/common/net"
+ 	"github.com/xtls/xray-core/common/pipe"
  	"github.com/xtls/xray-core/common/protocol"
 +	"github.com/xtls/xray-core/common/serial/ext"
  	"github.com/xtls/xray-core/common/session"
- 	"github.com/xtls/xray-core/core"
- 	"github.com/xtls/xray-core/features/dns"
-@@ -21,6 +25,7 @@ import (
- 	routing_session "github.com/xtls/xray-core/features/routing/session"
- 	"github.com/xtls/xray-core/features/stats"
- 	"github.com/xtls/xray-core/transport"
 +	"github.com/xtls/xray-core/transport/internet/stat"
- 	"github.com/xtls/xray-core/transport/pipe"
  )
  
-@@ -91,6 +96,216 @@ func (r *cachedReader) Interrupt() {
- 	}
+ var errSniffingTimeout = errors.New("timeout on sniffing")
+@@ -94,6 +99,216 @@ func (r *cachedReader) Interrupt() {
+ 	common.Interrupt(r.reader)
  }
  
 +func (r *cachedReader) CachedLen() int {
@@ -78,7 +75,7 @@ index ecfe41d..d20634b 100644
 +type streamGuard struct {
 +	stream    ext.Cursor
 +	ctx       context.Context
-+	origLink  transport.Link
++	origLink  buf.Link
 +	closeOnce sync.Once
 +	blocked   atomic.Bool
 +}
@@ -241,7 +238,7 @@ index ecfe41d..d20634b 100644
 +	return isFake, authDomain
 +}
 +
-+func resetAndCloseInbound(ctx context.Context, link *transport.Link) {
++func resetAndCloseInbound(ctx context.Context, link *buf.Link) {
 +	if rst, ok := link.Writer.(interface{ Reset() }); ok {
 +		rst.Reset()
 +	}
@@ -261,15 +258,15 @@ index ecfe41d..d20634b 100644
  // DefaultDispatcher is a default implementation of Dispatcher.
  type DefaultDispatcher struct {
  	ohm    outbound.Manager
-@@ -98,6 +313,7 @@ type DefaultDispatcher struct {
- 	policy policy.Manager
- 	stats  stats.Manager
+@@ -101,6 +316,7 @@ type DefaultDispatcher struct {
+ 	policy *policy.Instance
+ 	stats  *stats.Instance
  	fdns   dns.FakeDNSEngine
 +	rt     proxyRTState
  }
  
- func init() {
-@@ -130,12 +346,16 @@ func (*DefaultDispatcher) Type() interface{} {
+ // Init initializes DefaultDispatcher.
+@@ -113,12 +329,16 @@ func (d *DefaultDispatcher) Init(om outbound.Manager, router *router.Router, pm
  }
  
  // Start implements common.Runnable.
@@ -286,9 +283,9 @@ index ecfe41d..d20634b 100644
 +	return nil
 +}
  
- func (d *DefaultDispatcher) getLink(ctx context.Context) (*transport.Link, *transport.Link) {
+ func (d *DefaultDispatcher) getLink(ctx context.Context) (*buf.Link, *buf.Link) {
  	opt := pipe.OptionsFromContext(ctx)
-@@ -284,6 +504,15 @@ func (d *DefaultDispatcher) Dispatch(ctx context.Context, destination net.Destin
+@@ -270,6 +490,15 @@ func (d *DefaultDispatcher) Dispatch(ctx context.Context, destination net.Destin
  
  	sniffingRequest := content.SniffingRequest
  	inbound, outbound := d.getLink(ctx)
@@ -304,7 +301,7 @@ index ecfe41d..d20634b 100644
  	if !sniffingRequest.Enabled {
  		go d.routedDispatch(ctx, outbound, destination)
  	} else {
-@@ -296,7 +525,7 @@ func (d *DefaultDispatcher) Dispatch(ctx context.Context, destination net.Destin
+@@ -282,7 +511,7 @@ func (d *DefaultDispatcher) Dispatch(ctx context.Context, destination net.Destin
  			if err == nil {
  				content.Protocol = result.Protocol()
  			}
@@ -313,7 +310,7 @@ index ecfe41d..d20634b 100644
  				domain := result.Domain()
  				errors.LogInfo(ctx, "sniffed domain: ", domain)
  				destination.Address = net.ParseAddress(domain)
-@@ -304,11 +533,7 @@ func (d *DefaultDispatcher) Dispatch(ctx context.Context, destination net.Destin
+@@ -290,11 +519,7 @@ func (d *DefaultDispatcher) Dispatch(ctx context.Context, destination net.Destin
  				if resComp, ok := result.(SnifferResultComposite); ok {
  					protocol = resComp.ProtocolForDomainResult()
  				}
@@ -326,7 +323,7 @@ index ecfe41d..d20634b 100644
  					ob.RouteTarget = destination
  				} else {
  					ob.Target = destination
-@@ -339,6 +564,15 @@ func (d *DefaultDispatcher) DispatchLink(ctx context.Context, destination net.De
+@@ -325,6 +550,15 @@ func (d *DefaultDispatcher) DispatchLink(ctx context.Context, destination net.De
  		ctx = session.ContextWithContent(ctx, content)
  	}
  	outbound = WrapLink(ctx, d.policy, d.stats, outbound)
@@ -342,7 +339,7 @@ index ecfe41d..d20634b 100644
  	sniffingRequest := content.SniffingRequest
  	if !sniffingRequest.Enabled {
  		d.routedDispatch(ctx, outbound, destination)
-@@ -351,7 +585,7 @@ func (d *DefaultDispatcher) DispatchLink(ctx context.Context, destination net.De
+@@ -337,7 +571,7 @@ func (d *DefaultDispatcher) DispatchLink(ctx context.Context, destination net.De
  		if err == nil {
  			content.Protocol = result.Protocol()
  		}
@@ -351,7 +348,7 @@ index ecfe41d..d20634b 100644
  			domain := result.Domain()
  			errors.LogInfo(ctx, "sniffed domain: ", domain)
  			destination.Address = net.ParseAddress(domain)
-@@ -359,11 +593,7 @@ func (d *DefaultDispatcher) DispatchLink(ctx context.Context, destination net.De
+@@ -345,11 +579,7 @@ func (d *DefaultDispatcher) DispatchLink(ctx context.Context, destination net.De
  			if resComp, ok := result.(SnifferResultComposite); ok {
  				protocol = resComp.ProtocolForDomainResult()
  			}
@@ -364,7 +361,7 @@ index ecfe41d..d20634b 100644
  				ob.RouteTarget = destination
  			} else {
  				ob.Target = destination
-@@ -435,11 +665,33 @@ func (d *DefaultDispatcher) routedDispatch(ctx context.Context, link *transport.
+@@ -421,11 +651,33 @@ func (d *DefaultDispatcher) routedDispatch(ctx context.Context, link *buf.Link,
  	outbounds := session.OutboundsFromContext(ctx)
  	ob := outbounds[len(outbounds)-1]
  
@@ -398,7 +395,7 @@ index ecfe41d..d20634b 100644
  	if forcedOutboundTag := session.GetForcedOutboundTagFromContext(ctx); forcedOutboundTag != "" {
  		ctx = session.SetForcedOutboundTagToContext(ctx, "")
  		if h := d.ohm.GetHandler(forcedOutboundTag); h != nil {
-@@ -455,12 +707,17 @@ func (d *DefaultDispatcher) routedDispatch(ctx context.Context, link *transport.
+@@ -441,12 +693,17 @@ func (d *DefaultDispatcher) routedDispatch(ctx context.Context, link *buf.Link,
  	} else if d.router != nil {
  		if route, err := d.router.PickRoute(routingLink); err == nil {
  			outTag := route.GetOutboundTag()
@@ -418,7 +415,7 @@ index ecfe41d..d20634b 100644
  				}
  				handler = h
  			} else {
-@@ -488,6 +745,144 @@ func (d *DefaultDispatcher) routedDispatch(ctx context.Context, link *transport.
+@@ -474,6 +731,144 @@ func (d *DefaultDispatcher) routedDispatch(ctx context.Context, link *buf.Link,
  		return
  	}
  
@@ -565,10 +562,10 @@ index ecfe41d..d20634b 100644
  		accessMessage.Process = d.connProcess(ctx, ob, destination)
 diff --git a/app/dispatcher/ext_hook_test.go b/app/dispatcher/ext_hook_test.go
 new file mode 100644
-index 0000000..97eabf1
+index 0000000..a6a41ed
 --- /dev/null
 +++ b/app/dispatcher/ext_hook_test.go
-@@ -0,0 +1,436 @@
+@@ -0,0 +1,434 @@
 +package dispatcher
 +
 +import (
@@ -580,23 +577,21 @@ index 0000000..97eabf1
 +	"sync"
 +	"sync/atomic"
 +	"testing"
-+	"time"
 +
++	"github.com/xtls/xray-core/app/dns/types"
++	"github.com/xtls/xray-core/app/outbound"
++	"github.com/xtls/xray-core/app/policy"
++	"github.com/xtls/xray-core/app/stats"
 +	"github.com/xtls/xray-core/common/buf"
 +	"github.com/xtls/xray-core/common/net"
 +	"github.com/xtls/xray-core/common/serial"
 +	"github.com/xtls/xray-core/common/serial/ext"
 +	"github.com/xtls/xray-core/common/session"
-+	"github.com/xtls/xray-core/features/dns"
-+	"github.com/xtls/xray-core/features/outbound"
-+	"github.com/xtls/xray-core/features/policy"
-+	"github.com/xtls/xray-core/features/stats"
-+	"github.com/xtls/xray-core/transport"
 +)
 +
 +type fakeOutboundHandler struct {
 +	tag    string
-+	fn     func(ctx context.Context, link *transport.Link)
++	fn     func(ctx context.Context, link *buf.Link)
 +	called atomic.Bool
 +}
 +
@@ -605,7 +600,7 @@ index 0000000..97eabf1
 +func (h *fakeOutboundHandler) Close() error                         { return nil }
 +func (h *fakeOutboundHandler) SenderSettings() *serial.TypedMessage { return nil }
 +func (h *fakeOutboundHandler) ProxySettings() *serial.TypedMessage  { return nil }
-+func (h *fakeOutboundHandler) Dispatch(ctx context.Context, link *transport.Link) {
++func (h *fakeOutboundHandler) Dispatch(ctx context.Context, link *buf.Link) {
 +	h.called.Store(true)
 +	if h.fn != nil {
 +		h.fn(ctx, link)
@@ -617,7 +612,7 @@ index 0000000..97eabf1
 +	byTag    map[string]outbound.Handler
 +}
 +
-+func (m *fakeOutboundManager) Type() interface{}                                  { return outbound.ManagerType() }
++func (m *fakeOutboundManager) Select([]string) []string                           { return nil }
 +func (m *fakeOutboundManager) Start() error                                       { return nil }
 +func (m *fakeOutboundManager) Close() error                                       { return nil }
 +func (m *fakeOutboundManager) GetDefaultHandler() outbound.Handler                { return m.defaultH }
@@ -626,24 +621,24 @@ index 0000000..97eabf1
 +func (m *fakeOutboundManager) RemoveHandler(context.Context, string) error        { return nil }
 +func (m *fakeOutboundManager) ListHandlers(context.Context) []outbound.Handler    { return nil }
 +
-+type fakePolicyManager struct{}
++func dispatcherTestPolicy() *policy.Instance {
++	pm, _ := policy.New(context.Background(), &policy.Config{})
++	return pm
++}
 +
-+func (fakePolicyManager) Type() interface{}        { return policy.ManagerType() }
-+func (fakePolicyManager) Start() error             { return nil }
-+func (fakePolicyManager) Close() error             { return nil }
-+func (fakePolicyManager) ForSystem() policy.System { return policy.System{} }
-+func (fakePolicyManager) ForLevel(uint32) policy.Session {
-+	return policy.Session{Timeouts: policy.Timeout{ConnectionIdle: time.Minute}}
++func dispatcherTestStats() *stats.Instance {
++	sm, _ := stats.NewManager(context.Background(), &stats.Config{})
++	return sm
 +}
 +
 +type fakeFakeDNS struct {
 +	pool netip.Prefix
 +}
 +
-+func (f *fakeFakeDNS) Type() interface{}                                    { return (*dns.FakeDNSEngine)(nil) }
-+func (f *fakeFakeDNS) Start() error                                         { return nil }
-+func (f *fakeFakeDNS) Close() error                                         { return nil }
-+func (f *fakeFakeDNS) GetFakeIPForDomain(string) []net.Address              { return nil }
++func (f *fakeFakeDNS) Type() interface{}                       { return (*dns.FakeDNSEngine)(nil) }
++func (f *fakeFakeDNS) Start() error                            { return nil }
++func (f *fakeFakeDNS) Close() error                            { return nil }
++func (f *fakeFakeDNS) GetFakeIPForDomain(string) []net.Address { return nil }
 +func (f *fakeFakeDNS) GetDomainFromFakeDNS(ip net.Address) string {
 +	if ip != nil && ip.String() == "198.18.0.42" {
 +		return "ads.example.com"
@@ -752,8 +747,8 @@ index 0000000..97eabf1
 +	}
 +	d := &DefaultDispatcher{
 +		ohm:    ohm,
-+		policy: fakePolicyManager{},
-+		stats:  stats.NoopManager{},
++		policy: dispatcherTestPolicy(),
++		stats:  dispatcherTestStats(),
 +		fdns:   &fakeFakeDNS{pool: netip.MustParsePrefix("198.18.0.0/15")},
 +	}
 +	return d, directH, proxyH
@@ -790,7 +785,7 @@ index 0000000..97eabf1
 +	}})
 +	ctx = session.ContextWithContent(ctx, &session.Content{Protocol: "tls"})
 +
-+	d.routedDispatch(ctx, &transport.Link{Reader: cr, Writer: cw}, sniffedDest)
++	d.routedDispatch(ctx, &buf.Link{Reader: cr, Writer: cw}, sniffedDest)
 +
 +	if directH.called.Load() {
 +		t.Fatalf("direct handler must not run on ActBlockTLSAlert")
@@ -820,7 +815,7 @@ index 0000000..97eabf1
 +		OriginalTarget: realTarget,
 +		Target:         realTarget,
 +	}})
-+	d.routedDispatch(ctx2, &transport.Link{
++	d.routedDispatch(ctx2, &buf.Link{
 +		Reader: &buf.TimeoutWrapperReader{Reader: &sliceReader{}},
 +		Writer: cw2,
 +	}, realTarget)
@@ -842,7 +837,7 @@ index 0000000..97eabf1
 +		OriginalTarget: realTarget,
 +		Target:         realTarget,
 +	}})
-+	d.routedDispatch(ctx3, &transport.Link{
++	d.routedDispatch(ctx3, &buf.Link{
 +		Reader: &buf.TimeoutWrapperReader{Reader: &sliceReader{}},
 +		Writer: &captureWriter{},
 +	}, realTarget)
@@ -883,7 +878,7 @@ index 0000000..97eabf1
 +	var outboundReceived [][]byte
 +	var sawSplice int
 +	var hasTimeoutReader bool
-+	directH.fn = func(innerCtx context.Context, link *transport.Link) {
++	directH.fn = func(innerCtx context.Context, link *buf.Link) {
 +		sawSplice = session.InboundFromContext(innerCtx).CanSpliceCopy
 +		_, hasTimeoutReader = link.Reader.(buf.TimeoutReader)
 +		for {
@@ -899,7 +894,7 @@ index 0000000..97eabf1
 +		}
 +	}
 +
-+	d.routedDispatch(ctx, &transport.Link{Reader: cr, Writer: cw}, dest)
++	d.routedDispatch(ctx, &buf.Link{Reader: cr, Writer: cw}, dest)
 +
 +	if origInbound.CanSpliceCopy != 1 {
 +		t.Fatalf("original session.Inbound was mutated in-place")
@@ -939,7 +934,7 @@ index 0000000..97eabf1
 +func TestDispatcherRoundTripProxyOnlyAndPingIsolation(t *testing.T) {
 +	dMain, directH, proxyH := newTestDispatcher()
 +	want32 := bytes.Repeat([]byte{0xAB}, 32)
-+	proxyH.fn = func(ctx context.Context, link *transport.Link) {
++	proxyH.fn = func(ctx context.Context, link *buf.Link) {
 +		mb, err := link.Reader.ReadMultiBuffer()
 +		if err != nil {
 +			return
@@ -961,8 +956,8 @@ index 0000000..97eabf1
 +			defaultH: pingH,
 +			byTag:    map[string]outbound.Handler{"ping_a": pingH},
 +		},
-+		policy: fakePolicyManager{},
-+		stats:  stats.NoopManager{},
++		policy: dispatcherTestPolicy(),
++		stats:  dispatcherTestStats(),
 +	}
 +	_ = dPing.Start()
 +	_ = dPing.Close()
@@ -992,8 +987,8 @@ index 0000000..97eabf1
 +				"proxy":  freedomProxy,
 +			},
 +		},
-+		policy: fakePolicyManager{},
-+		stats:  stats.NoopManager{},
++		policy: dispatcherTestPolicy(),
++		stats:  dispatcherTestStats(),
 +	}
 +	_ = dMain.Close()
 +	_ = dBad.Start()
@@ -1007,7 +1002,7 @@ index 0000000..97eabf1
 +}
 diff --git a/app/dispatcher/ext_roundtrip.go b/app/dispatcher/ext_roundtrip.go
 new file mode 100644
-index 0000000..7a73409
+index 0000000..7a83dc4
 --- /dev/null
 +++ b/app/dispatcher/ext_roundtrip.go
 @@ -0,0 +1,207 @@
@@ -1028,12 +1023,12 @@ index 0000000..7a73409
 +	"sync/atomic"
 +	"time"
 +
++	"github.com/xtls/xray-core/app/outbound"
 +	"github.com/xtls/xray-core/common/errors"
 +	"github.com/xtls/xray-core/common/net"
 +	"github.com/xtls/xray-core/common/net/cnc"
 +	"github.com/xtls/xray-core/common/serial/ext"
 +	"github.com/xtls/xray-core/common/session"
-+	"github.com/xtls/xray-core/features/outbound"
 +)
 +
 +var (
@@ -1220,10 +1215,10 @@ index 0000000..7a73409
 +}
 diff --git a/app/dispatcher/fakeip_guard_test.go b/app/dispatcher/fakeip_guard_test.go
 new file mode 100644
-index 0000000..3e9b2e3
+index 0000000..26f09a4
 --- /dev/null
 +++ b/app/dispatcher/fakeip_guard_test.go
-@@ -0,0 +1,525 @@
+@@ -0,0 +1,517 @@
 +package dispatcher
 +
 +import (
@@ -1237,17 +1232,15 @@ index 0000000..3e9b2e3
 +	"testing"
 +	"time"
 +
++	"github.com/xtls/xray-core/app/dns/types"
++	"github.com/xtls/xray-core/app/outbound"
 +	"github.com/xtls/xray-core/common"
 +	"github.com/xtls/xray-core/common/buf"
 +	"github.com/xtls/xray-core/common/net"
 +	"github.com/xtls/xray-core/common/serial"
 +	"github.com/xtls/xray-core/common/serial/ext"
 +	"github.com/xtls/xray-core/common/session"
-+	"github.com/xtls/xray-core/core"
-+	"github.com/xtls/xray-core/features/dns"
-+	"github.com/xtls/xray-core/features/outbound"
-+	"github.com/xtls/xray-core/features/policy"
-+	"github.com/xtls/xray-core/transport"
++	xruntime "github.com/xtls/xray-core/core/runtime"
 +)
 +
 +type stubFakeDNS struct {
@@ -1270,8 +1263,8 @@ index 0000000..3e9b2e3
 +	}
 +	return false
 +}
-+func (f *stubFakeDNS) GetFakeIPForDomain(string) []net.Address               { return nil }
-+func (f *stubFakeDNS) GetFakeIPForDomain3(string, bool, bool) []net.Address  { return nil }
++func (f *stubFakeDNS) GetFakeIPForDomain(string) []net.Address              { return nil }
++func (f *stubFakeDNS) GetFakeIPForDomain3(string, bool, bool) []net.Address { return nil }
 +func (f *stubFakeDNS) GetDomainFromFakeDNS(ip net.Address) string {
 +	norm := normalizeFakeLookupAddr(ip)
 +	if norm == nil {
@@ -1286,15 +1279,15 @@ index 0000000..3e9b2e3
 +	mu    sync.Mutex
 +	last  session.Outbound
 +	done  chan struct{}
-+	fn    func(ctx context.Context, link *transport.Link)
++	fn    func(ctx context.Context, link *buf.Link)
 +}
 +
-+func (h *stubOutHandler) Tag() string                         { return h.tag }
-+func (h *stubOutHandler) Start() error                        { return nil }
-+func (h *stubOutHandler) Close() error                        { return nil }
++func (h *stubOutHandler) Tag() string                          { return h.tag }
++func (h *stubOutHandler) Start() error                         { return nil }
++func (h *stubOutHandler) Close() error                         { return nil }
 +func (h *stubOutHandler) SenderSettings() *serial.TypedMessage { return nil }
 +func (h *stubOutHandler) ProxySettings() *serial.TypedMessage  { return nil }
-+func (h *stubOutHandler) Dispatch(ctx context.Context, link *transport.Link) {
++func (h *stubOutHandler) Dispatch(ctx context.Context, link *buf.Link) {
 +	h.calls.Add(1)
 +	if obs := session.OutboundsFromContext(ctx); len(obs) > 0 {
 +		h.mu.Lock()
@@ -1319,22 +1312,16 @@ index 0000000..3e9b2e3
 +	def outbound.Handler
 +}
 +
-+func (m *stubOutMgr) Type() interface{}                                  { return outbound.ManagerType() }
++func (m *stubOutMgr) Select([]string) []string                           { return nil }
 +func (m *stubOutMgr) Start() error                                       { return nil }
 +func (m *stubOutMgr) Close() error                                       { return nil }
 +func (m *stubOutMgr) GetHandler(tag string) outbound.Handler             { return m.def }
 +func (m *stubOutMgr) GetDefaultHandler() outbound.Handler                { return m.def }
 +func (m *stubOutMgr) AddHandler(context.Context, outbound.Handler) error { return nil }
 +func (m *stubOutMgr) RemoveHandler(context.Context, string) error        { return nil }
-+func (m *stubOutMgr) ListHandlers(context.Context) []outbound.Handler    { return []outbound.Handler{m.def} }
-+
-+type stubPolicyMgr struct{}
-+
-+func (stubPolicyMgr) Type() interface{}              { return policy.ManagerType() }
-+func (stubPolicyMgr) Start() error                   { return nil }
-+func (stubPolicyMgr) Close() error                   { return nil }
-+func (stubPolicyMgr) ForLevel(uint32) policy.Session { return policy.SessionDefault() }
-+func (stubPolicyMgr) ForSystem() policy.System       { return policy.System{} }
++func (m *stubOutMgr) ListHandlers(context.Context) []outbound.Handler {
++	return []outbound.Handler{m.def}
++}
 +
 +func buildTestTLSClientHello(sni string) []byte {
 +	sb := []byte(sni)
@@ -1423,7 +1410,7 @@ index 0000000..3e9b2e3
 +	h := &stubOutHandler{tag: "proxy", done: make(chan struct{}, 4)}
 +	d := &DefaultDispatcher{
 +		ohm:    &stubOutMgr{def: h},
-+		policy: stubPolicyMgr{},
++		policy: dispatcherTestPolicy(),
 +		fdns: &stubFakeDNS{
 +			pool: netip.MustParsePrefix("100.120.0.0/16"),
 +			m: map[string]string{
@@ -1433,9 +1420,9 @@ index 0000000..3e9b2e3
 +		},
 +	}
 +
-+	inst := new(core.Instance)
++	inst := xruntime.NewInstance(context.Background())
 +	mkCtx := func() context.Context {
-+		base := context.WithValue(context.Background(), core.XrayKey(1), inst)
++		base := xruntime.ContextWithInstance(context.Background(), inst)
 +		return session.ContextWithContent(base, &session.Content{
 +			SniffingRequest: session.SniffingRequest{
 +				Enabled:                        true,
@@ -1551,8 +1538,8 @@ index 0000000..3e9b2e3
 +func (c *testInspectCodec) MatchAddr(string, string) (func(netip.Addr) bool, bool) {
 +	return nil, false
 +}
-+func (c *testInspectCodec) Put(string, []string, []netip.Addr, uint32)      {}
-+func (c *testInspectCodec) Note(string, netip.Addr, error)                  {}
++func (c *testInspectCodec) Put(string, []string, []netip.Addr, uint32) {}
++func (c *testInspectCodec) Note(string, netip.Addr, error)             {}
 +func (c *testInspectCodec) Wrap(conn stdnet.Conn, _ string, _ netip.Addr, _ func()) stdnet.Conn {
 +	return conn
 +}
@@ -1588,9 +1575,9 @@ index 0000000..3e9b2e3
 +func TestRound6WireEdgeCasesUnderRace(t *testing.T) {
 +	defer ext.Bind(nil)
 +
-+	inst := new(core.Instance)
++	inst := xruntime.NewInstance(context.Background())
 +	mkCtx := func(sniff bool) context.Context {
-+		base := context.WithValue(context.Background(), core.XrayKey(1), inst)
++		base := xruntime.ContextWithInstance(context.Background(), inst)
 +		return session.ContextWithContent(base, &session.Content{
 +			SniffingRequest: session.SniffingRequest{
 +				Enabled:                        sniff,
@@ -1612,7 +1599,7 @@ index 0000000..3e9b2e3
 +	sshHandler := &stubOutHandler{
 +		tag:  "proxy",
 +		done: make(chan struct{}, 2),
-+		fn: func(_ context.Context, link *transport.Link) {
++		fn: func(_ context.Context, link *buf.Link) {
 +			_ = link.Writer.WriteMultiBuffer(buf.MultiBuffer{buf.FromBytes([]byte("SSH-2.0-OpenSSH_9.9\r\n"))})
 +			reqBytes, _ := readAllMultiBuffer(link.Reader)
 +			if string(reqBytes) == "HALF_CLOSE_CLIENT_EOF" {
@@ -1624,7 +1611,7 @@ index 0000000..3e9b2e3
 +	}
 +	d := &DefaultDispatcher{
 +		ohm:    &stubOutMgr{def: sshHandler},
-+		policy: stubPolicyMgr{},
++		policy: dispatcherTestPolicy(),
 +	}
 +
 +	inLink, err := d.Dispatch(mkCtx(true), net.TCPDestination(net.ParseAddress("198.51.100.25"), 22))
@@ -1664,7 +1651,7 @@ index 0000000..3e9b2e3
 +	btHandler := &stubOutHandler{
 +		tag:  "proxy",
 +		done: make(chan struct{}, 2),
-+		fn: func(_ context.Context, link *transport.Link) {
++		fn: func(_ context.Context, link *buf.Link) {
 +			for {
 +				mb, rErr := link.Reader.ReadMultiBuffer()
 +				for _, b := range mb {
@@ -1680,7 +1667,7 @@ index 0000000..3e9b2e3
 +			common.Close(link.Writer)
 +		},
 +	}
-+	dBT := &DefaultDispatcher{ohm: &stubOutMgr{def: btHandler}, policy: stubPolicyMgr{}}
++	dBT := &DefaultDispatcher{ohm: &stubOutMgr{def: btHandler}, policy: dispatcherTestPolicy()}
 +	btLink, err := dBT.Dispatch(mkCtx(false), net.TCPDestination(net.ParseAddress("198.51.100.30"), 6881))
 +	if err != nil {
 +		t.Fatal(err)
@@ -1703,7 +1690,7 @@ index 0000000..3e9b2e3
 +	recHandler := &stubOutHandler{tag: "proxy", done: make(chan struct{}, 4)}
 +	dRec := &DefaultDispatcher{
 +		ohm:    &stubOutMgr{def: recHandler},
-+		policy: stubPolicyMgr{},
++		policy: dispatcherTestPolicy(),
 +		fdns: &stubFakeDNS{
 +			pool: netip.MustParsePrefix("100.120.0.0/16"),
 +			m:    map[string]string{"100.120.0.77": "inner-ech-protected.example"},
@@ -1749,25 +1736,11 @@ index 0000000..3e9b2e3
 +		t.Fatal("timed out on QUIC Initial overflow datagram")
 +	}
 +}
-diff --git a/app/dispatcher/stats.go b/app/dispatcher/stats.go
-index 8fac019..da2ff4b 100644
---- a/app/dispatcher/stats.go
-+++ b/app/dispatcher/stats.go
-@@ -23,3 +23,9 @@ func (w *SizeStatWriter) Close() error {
- func (w *SizeStatWriter) Interrupt() {
- 	common.Interrupt(w.Writer)
- }
-+
-+func (w *SizeStatWriter) Reset() {
-+	if r, ok := w.Writer.(interface{ Reset() }); ok {
-+		r.Reset()
-+	}
-+}
 diff --git a/app/dns/cache_controller.go b/app/dns/cache_controller.go
-index 6e2fd6c..ca9cc59 100644
+index 5973c83..bc1f331 100644
 --- a/app/dns/cache_controller.go
 +++ b/app/dns/cache_controller.go
-@@ -3,12 +3,16 @@ package dns
+@@ -3,13 +3,17 @@ package dns
  import (
  	"context"
  	go_errors "errors"
@@ -1778,37 +1751,14 @@ index 6e2fd6c..ca9cc59 100644
  	"sync"
  	"time"
  
+ 	dns_feature "github.com/xtls/xray-core/app/dns/types"
  	"github.com/xtls/xray-core/common"
  	"github.com/xtls/xray-core/common/errors"
 +	"github.com/xtls/xray-core/common/serial/ext"
  	"github.com/xtls/xray-core/common/signal/pubsub"
  	"github.com/xtls/xray-core/common/task"
- 	dns_feature "github.com/xtls/xray-core/features/dns"
-@@ -124,14 +128,18 @@ func (c *CacheController) writeAndShrink(expiredKeys []string) {
- 		if rec == nil {
- 			continue
- 		}
--		if rec.A != nil && rec.A.Expire.Before(now) {
--			rec.A = nil
-+		// Readers keep snapshots beyond RUnlock; never mutate a published record.
-+		a, aaaa := rec.A, rec.AAAA
-+		if a != nil && a.Expire.Before(now) {
-+			a = nil
- 		}
--		if rec.AAAA != nil && rec.AAAA.Expire.Before(now) {
--			rec.AAAA = nil
-+		if aaaa != nil && aaaa.Expire.Before(now) {
-+			aaaa = nil
- 		}
--		if rec.A == nil && rec.AAAA == nil {
-+		if a == nil && aaaa == nil {
- 			delete(c.ips, domain)
-+		} else if a != rec.A || aaaa != rec.AAAA {
-+			c.ips[domain] = &record{A: a, AAAA: aaaa}
- 		}
- 	}
  
-@@ -244,6 +252,12 @@ func (c *CacheController) flush(batch []migrationEntry) {
+@@ -252,6 +256,12 @@ func (c *CacheController) flush(batch []migrationEntry) {
  
  func (c *CacheController) updateRecord(req *dnsRequest, rep *IPRecord) {
  	rtt := time.Since(req.start)
@@ -1821,7 +1771,7 @@ index 6e2fd6c..ca9cc59 100644
  
  	switch req.reqType {
  	case dnsmessage.TypeA:
-@@ -252,6 +266,26 @@ func (c *CacheController) updateRecord(req *dnsRequest, rep *IPRecord) {
+@@ -260,6 +270,26 @@ func (c *CacheController) updateRecord(req *dnsRequest, rep *IPRecord) {
  		c.pub.Publish(req.domain+"6", rep)
  	}
  
@@ -1848,7 +1798,7 @@ index 6e2fd6c..ca9cc59 100644
  	if c.disableCache {
  		errors.LogInfo(context.Background(), c.name, " got answer: ", req.domain, " ", req.reqType, " -> ", rep.IP, ", rtt: ", rtt)
  		return
-@@ -267,6 +301,26 @@ func (c *CacheController) updateRecord(req *dnsRequest, rep *IPRecord) {
+@@ -275,6 +305,26 @@ func (c *CacheController) updateRecord(req *dnsRequest, rep *IPRecord) {
  		dirtyRec = c.dirtyips[req.domain]
  	}
  
@@ -1875,7 +1825,7 @@ index 6e2fd6c..ca9cc59 100644
  	var pubRecord *IPRecord
  	var pubSuffix string
  
-@@ -316,6 +370,22 @@ func (c *CacheController) findRecords(domain string) *record {
+@@ -324,6 +374,22 @@ func (c *CacheController) findRecords(domain string) *record {
  	if rec == nil && c.dirtyips != nil {
  		rec = c.dirtyips[domain]
  	}
@@ -1899,10 +1849,10 @@ index 6e2fd6c..ca9cc59 100644
  }
  
 diff --git a/app/dns/dnscommon.go b/app/dns/dnscommon.go
-index 10597d5..b097e81 100644
+index e346009..3d0018c 100644
 --- a/app/dns/dnscommon.go
 +++ b/app/dns/dnscommon.go
-@@ -39,6 +39,7 @@ type IPRecord struct {
+@@ -37,6 +37,7 @@ type IPRecord struct {
  	Expire    time.Time
  	RCode     dnsmessage.RCode
  	RawHeader *dnsmessage.Header
@@ -1910,7 +1860,7 @@ index 10597d5..b097e81 100644
  }
  
  func (r *IPRecord) getIPs() ([]net.IP, int32, error) {
-@@ -244,6 +245,16 @@ L:
+@@ -242,6 +243,16 @@ L:
  			if len(newIP) == net.IPv6len {
  				ipRecord.IP = append(ipRecord.IP, newIP)
  			}
@@ -1928,7 +1878,7 @@ index 10597d5..b097e81 100644
  			if err := parser.SkipAnswer(); err != nil {
  				errors.LogInfoInner(context.Background(), err, "failed to skip answer")
 diff --git a/app/dns/dnscommon_test.go b/app/dns/dnscommon_test.go
-index 64e9876..7f449a0 100644
+index 6a1e167..357055c 100644
 --- a/app/dns/dnscommon_test.go
 +++ b/app/dns/dnscommon_test.go
 @@ -54,7 +54,7 @@ func Test_parseResponse(t *testing.T) {
@@ -2140,6 +2090,20 @@ index 0000000..f15a1ad
 +	c.updateRecord(req, rep)
 +	if got := c.findRecords(domain); got == nil || got.AAAA != live {
 +		t.Error("late SERVFAIL overwrote a fresh successful answer")
++	}
++}
+diff --git a/common/buf/stats.go b/common/buf/stats.go
+index c8ce636..e8c726f 100644
+--- a/common/buf/stats.go
++++ b/common/buf/stats.go
+@@ -20,3 +20,9 @@ func (w *SizeStatWriter) Close() error {
+ func (w *SizeStatWriter) Interrupt() {
+ 	common.Interrupt(w.Writer)
+ }
++
++func (w *SizeStatWriter) Reset() {
++	if r, ok := w.Writer.(interface{ Reset() }); ok {
++		r.Reset()
 +	}
 +}
 diff --git a/common/geodata/domain_registry.go b/common/geodata/domain_registry.go
@@ -2464,7 +2428,7 @@ diff --git a/common/geodata/ip_matcher.go b/common/geodata/ip_matcher.go
 index 703b649..2ed53e5 100644
 --- a/common/geodata/ip_matcher.go
 +++ b/common/geodata/ip_matcher.go
-@@ -11,6 +11,7 @@
+@@ -11,6 +11,7 @@ import (
  
  	"github.com/xtls/xray-core/common/errors"
  	"github.com/xtls/xray-core/common/net"
@@ -2472,7 +2436,7 @@ index 703b649..2ed53e5 100644
  	"github.com/xtls/xray-core/common/utils"
  
  	"go4.org/netipx"
-@@ -975,6 +976,7 @@
+@@ -975,6 +976,7 @@ func buildOptimizedIPMatcher(f *IPSetFactory, rules []*IPRule) (IPMatcher, error
  	}
  
  	subs := make([]*HeuristicIPMatcher, 0, 4)
@@ -2480,7 +2444,7 @@ index 703b649..2ed53e5 100644
  
  	if len(posCustom) > 0 {
  		ipset, err := f.CreateFromCIDRs(posCustom)
-@@ -992,20 +994,101 @@
+@@ -992,20 +994,101 @@ func buildOptimizedIPMatcher(f *IPSetFactory, rules []*IPRule) (IPMatcher, error
  		subs = append(subs, &HeuristicIPMatcher{ipset: ipset, reverse: true})
  	}
  
@@ -2500,8 +2464,6 @@ index 703b649..2ed53e5 100644
 -		ipset, err := f.GetOrCreateFromGeoIPRules(posGeoip)
 -		if err != nil {
 -			return nil, err
--		}
--		subs = append(subs, &HeuristicIPMatcher{ipset: ipset, reverse: false})
 +		if geoActive {
 +			var fns []func(netip.Addr) bool
 +			var disk []*GeoIPRule
@@ -2528,15 +2490,14 @@ index 703b649..2ed53e5 100644
 +				return nil, err
 +			}
 +			subs = append(subs, &HeuristicIPMatcher{ipset: ipset, reverse: false})
-+		}
+ 		}
+-		subs = append(subs, &HeuristicIPMatcher{ipset: ipset, reverse: false})
  	}
  
  	if len(negGeoip) > 0 {
 -		ipset, err := f.GetOrCreateFromGeoIPRules(negGeoip)
 -		if err != nil {
 -			return nil, err
--		}
--		subs = append(subs, &HeuristicIPMatcher{ipset: ipset, reverse: true})
 +		if geoActive {
 +			var fns []func(netip.Addr) bool
 +			var disk []*GeoIPRule
@@ -2573,7 +2534,8 @@ index 703b649..2ed53e5 100644
 +				return nil, err
 +			}
 +			subs = append(subs, &HeuristicIPMatcher{ipset: ipset, reverse: true})
-+		}
+ 		}
+-		subs = append(subs, &HeuristicIPMatcher{ipset: ipset, reverse: true})
 +	}
 +
 +	if len(hookSubs) > 0 {
@@ -2592,7 +2554,7 @@ index 703b649..2ed53e5 100644
  	}
  
  	switch len(subs) {
-@@ -1018,6 +1101,96 @@
+@@ -1018,6 +1101,96 @@ func buildOptimizedIPMatcher(f *IPSetFactory, rules []*IPRule) (IPMatcher, error
  	}
  }
  
@@ -2921,7 +2883,7 @@ index 0000000..75a6782
 +	}
 +}
 diff --git a/infra/conf/serial/loader.go b/infra/conf/serial/loader.go
-index d7d0d46..e91a51b 100644
+index 1659bcb..6d2d13b 100644
 --- a/infra/conf/serial/loader.go
 +++ b/infra/conf/serial/loader.go
 @@ -8,6 +8,7 @@ import (
@@ -2929,7 +2891,7 @@ index d7d0d46..e91a51b 100644
  	"github.com/pelletier/go-toml"
  	"github.com/xtls/xray-core/common/errors"
 +	"github.com/xtls/xray-core/common/serial/ext"
- 	"github.com/xtls/xray-core/core"
+ 	"github.com/xtls/xray-core/core/configpb"
  	"github.com/xtls/xray-core/infra/conf"
  	json_reader "github.com/xtls/xray-core/infra/conf/json"
 @@ -69,6 +70,10 @@ func DecodeJSONConfig(reader io.Reader) (*conf.Config, error) {
@@ -2954,7 +2916,7 @@ index d7d0d46..e91a51b 100644
  }
  
 diff --git a/main/main.go b/main/main.go
-index e8824e6..cdaa67e 100644
+index 2c16854..a814fab 100644
 --- a/main/main.go
 +++ b/main/main.go
 @@ -4,11 +4,17 @@ import (
@@ -2962,8 +2924,8 @@ index e8824e6..cdaa67e 100644
  	"os"
  
 +	"github.com/xtls/xray-core/common/serial/ext"
+ 	"github.com/xtls/xray-core/main/commands/all"
  	"github.com/xtls/xray-core/main/commands/base"
- 	_ "github.com/xtls/xray-core/main/distro/all"
  )
  
  func main() {
@@ -2977,10 +2939,10 @@ index e8824e6..cdaa67e 100644
  	base.RootCommand.Long = "Xray is a platform for building proxies."
 diff --git a/proxy/freedom/ext_hook_test.go b/proxy/freedom/ext_hook_test.go
 new file mode 100644
-index 0000000..d0058c4
+index 0000000..a723271
 --- /dev/null
 +++ b/proxy/freedom/ext_hook_test.go
-@@ -0,0 +1,371 @@
+@@ -0,0 +1,370 @@
 +package freedom
 +
 +import (
@@ -2993,31 +2955,26 @@ index 0000000..d0058c4
 +	"testing"
 +	"time"
 +
++	"github.com/xtls/xray-core/app/dns/types"
++	"github.com/xtls/xray-core/app/policy"
++	proxyman "github.com/xtls/xray-core/app/proxyman/outbound"
 +	"github.com/xtls/xray-core/common/buf"
 +	"github.com/xtls/xray-core/common/net"
 +	"github.com/xtls/xray-core/common/protocol"
 +	"github.com/xtls/xray-core/common/serial/ext"
 +	"github.com/xtls/xray-core/common/session"
 +	"github.com/xtls/xray-core/common/utils"
-+	"github.com/xtls/xray-core/features/dns"
-+	"github.com/xtls/xray-core/features/policy"
-+	"github.com/xtls/xray-core/transport"
 +	"github.com/xtls/xray-core/transport/internet"
 +	"github.com/xtls/xray-core/transport/internet/stat"
 +)
 +
-+type freedomTestPolicy struct{}
-+
-+func (freedomTestPolicy) Type() interface{}        { return policy.ManagerType() }
-+func (freedomTestPolicy) Start() error             { return nil }
-+func (freedomTestPolicy) Close() error             { return nil }
-+func (freedomTestPolicy) ForSystem() policy.System { return policy.System{} }
-+func (freedomTestPolicy) ForLevel(uint32) policy.Session {
-+	return policy.Session{Timeouts: policy.Timeout{
-+		ConnectionIdle: 5 * time.Second,
-+		DownlinkOnly:   time.Second,
-+		UplinkOnly:     time.Second,
-+	}}
++func freedomTestPolicy(t *testing.T) *policy.Instance {
++	t.Helper()
++	pm, err := policy.New(context.Background(), &policy.Config{})
++	if err != nil {
++		t.Fatal(err)
++	}
++	return pm
 +}
 +
 +type freedomTestDialer struct {
@@ -3114,13 +3071,11 @@ index 0000000..d0058c4
 +func (c *passiveSpyConn) SetReadDeadline(t time.Time) error  { return c.conn.SetReadDeadline(t) }
 +func (c *passiveSpyConn) SetWriteDeadline(t time.Time) error { return c.conn.SetWriteDeadline(t) }
 +
-+var _ internet.Dialer = freedomTestDialer{}
-+
 +func TestFreedomObserveDialErrRouteOnlyAndPassiveWrap(t *testing.T) {
 +	defer ext.Bind(nil)
 +
-+	h := &Handler{}
-+	if err := h.Init(&Config{}, freedomTestPolicy{}); err != nil {
++	h := &Handler{parent: &proxyman.Handler{StreamSettings: &internet.MemoryStreamConfig{}}}
++	if err := h.Init(&Config{}, freedomTestPolicy(t)); err != nil {
 +		t.Fatal(err)
 +	}
 +
@@ -3137,14 +3092,15 @@ index 0000000..d0058c4
 +		Target:         ipDest,
 +		RouteTarget:    routeDest,
 +	}})
-+	_ = h.Process(ctxErr, &transport.Link{
-+		Reader: &blockingEOFReader{ch: make(chan struct{})},
-+		Writer: &resettableDiscardWriter{},
-+	}, freedomTestDialer{
++	h.parent.Transport = freedomTestDialer{
 +		dial: func(context.Context, net.Destination) (stat.Connection, error) {
 +			cancelErr()
 +			return nil, dialErr
 +		},
++	}
++	_ = h.Process(ctxErr, &buf.Link{
++		Reader: &blockingEOFReader{ch: make(chan struct{})},
++		Writer: &resettableDiscardWriter{},
 +	})
 +	if spy.errHost != "stalled.video.test" || spy.errIP != netip.MustParseAddr("203.0.113.10") || spy.gotErr == nil {
 +		t.Fatalf("Note got host=%q ip=%v err=%v", spy.errHost, spy.errIP, spy.gotErr)
@@ -3164,11 +3120,12 @@ index 0000000..d0058c4
 +		Target:         ipDest,
 +		RouteTarget:    routeDest,
 +	}})
-+	_ = h.Process(ctxOk, &transport.Link{Reader: br, Writer: rw}, freedomTestDialer{
++	h.parent.Transport = freedomTestDialer{
 +		dial: func(context.Context, net.Destination) (stat.Connection, error) {
 +			return c1, nil
 +		},
-+	})
++	}
++	_ = h.Process(ctxOk, &buf.Link{Reader: br, Writer: rw})
 +	if spy.wrapHost != "stalled.video.test" || spy.wrapIP != netip.MustParseAddr("203.0.113.10") {
 +		t.Fatalf("Wrap got host=%q ip=%v", spy.wrapHost, spy.wrapIP)
 +	}
@@ -3188,11 +3145,11 @@ index 0000000..d0058c4
 +	m    map[string]string
 +}
 +
-+func (f *stubFreedomFakeDNS) Type() interface{}                                     { return (*dns.FakeDNSEngine)(nil) }
-+func (f *stubFreedomFakeDNS) Start() error                                          { return nil }
-+func (f *stubFreedomFakeDNS) Close() error                                          { return nil }
-+func (f *stubFreedomFakeDNS) GetFakeIPForDomain(string) []net.Address               { return nil }
-+func (f *stubFreedomFakeDNS) GetFakeIPForDomain3(string, bool, bool) []net.Address  { return nil }
++func (f *stubFreedomFakeDNS) Type() interface{}                                    { return (*dns.FakeDNSEngine)(nil) }
++func (f *stubFreedomFakeDNS) Start() error                                         { return nil }
++func (f *stubFreedomFakeDNS) Close() error                                         { return nil }
++func (f *stubFreedomFakeDNS) GetFakeIPForDomain(string) []net.Address              { return nil }
++func (f *stubFreedomFakeDNS) GetFakeIPForDomain3(string, bool, bool) []net.Address { return nil }
 +func (f *stubFreedomFakeDNS) IsIPInIPPool(a net.Address) bool {
 +	norm := normalizeFreedomIPAddr(a)
 +	if isFreedomSyntheticFakeAddr(norm) {
@@ -3233,6 +3190,7 @@ index 0000000..d0058c4
 +	ext.Bind(spy)
 +
 +	h := &Handler{
++		parent: &proxyman.Handler{StreamSettings: &internet.MemoryStreamConfig{}},
 +		fdns: &stubFreedomFakeDNS{
 +			pool: netip.MustParsePrefix("100.120.0.0/16"),
 +			m: map[string]string{
@@ -3240,7 +3198,7 @@ index 0000000..d0058c4
 +			},
 +		},
 +	}
-+	if err := h.Init(&Config{}, freedomTestPolicy{}); err != nil {
++	if err := h.Init(&Config{}, freedomTestPolicy(t)); err != nil {
 +		t.Fatal(err)
 +	}
 +
@@ -3251,14 +3209,15 @@ index 0000000..d0058c4
 +			OriginalTarget: dest,
 +			Target:         dest,
 +		}})
-+		err := h.Process(ctx, &transport.Link{
-+			Reader: &blockingEOFReader{ch: make(chan struct{})},
-+			Writer: &resettableDiscardWriter{},
-+		}, freedomTestDialer{
++		h.parent.Transport = freedomTestDialer{
 +			dial: func(context.Context, net.Destination) (stat.Connection, error) {
 +				dials.Add(1)
 +				return nil, errors.New("unexpected dial")
 +			},
++		}
++		err := h.Process(ctx, &buf.Link{
++			Reader: &blockingEOFReader{ch: make(chan struct{})},
++			Writer: &resettableDiscardWriter{},
 +		})
 +		if err == nil {
 +			t.Fatalf("expected error for synthetic/custom-pool FakeIP %s", raw)
@@ -3275,14 +3234,15 @@ index 0000000..d0058c4
 +		OriginalTarget: origFake,
 +		Target:         domTarget,
 +	}})
-+	_ = h.Process(ctxFail, &transport.Link{
-+		Reader: &blockingEOFReader{ch: make(chan struct{})},
-+		Writer: &resettableDiscardWriter{},
-+	}, freedomTestDialer{
++	h.parent.Transport = freedomTestDialer{
 +		dial: func(context.Context, net.Destination) (stat.Connection, error) {
 +			cancelFail()
 +			return nil, errors.New("timeout")
 +		},
++	}
++	_ = h.Process(ctxFail, &buf.Link{
++		Reader: &blockingEOFReader{ch: make(chan struct{})},
++		Writer: &resettableDiscardWriter{},
 +	})
 +	if spy.errIP.IsValid() {
 +		t.Fatalf("OriginalTarget FakeIP leaked into ext.Note: got %v, want invalid/empty netip.Addr", spy.errIP)
@@ -3294,7 +3254,7 @@ index 0000000..d0058c4
 +	}
 +	defer rawUDP.Close()
 +	spyPC := &spyPacketConn{PacketConn: rawUDP}
-+	resolvedMap := utils.NewTypedSyncMap[string, net.Address]()
++	resolvedMap := &utils.TypedSyncMap[string, net.Address]{}
 +	resolvedMap.Store("mapped-udp.example", net.ParseAddress("93.184.216.34"))
 +	pw := &PacketWriter{
 +		PacketConnWrapper: &net.PacketConnWrapper{PacketConn: spyPC},
@@ -3328,11 +3288,11 @@ index 0000000..d0058c4
 +
 +func TestFreedomRejectsSyntheticOverrideBeforeDial(t *testing.T) {
 +	for _, raw := range []string{"198.18.0.1", "2001:2::7", "fc00::42", "100.120.0.99"} {
-+		h := &Handler{fdns: &stubFreedomFakeDNS{pool: netip.MustParsePrefix("100.120.0.0/16")}}
++		h := &Handler{parent: &proxyman.Handler{StreamSettings: &internet.MemoryStreamConfig{}}, fdns: &stubFreedomFakeDNS{pool: netip.MustParsePrefix("100.120.0.0/16")}}
 +		config := &Config{DestinationOverride: &DestinationOverride{Server: &protocol.ServerEndpoint{
 +			Address: net.NewIPOrDomain(net.ParseAddress(raw)),
 +		}}}
-+		if err := h.Init(config, freedomTestPolicy{}); err != nil {
++		if err := h.Init(config, freedomTestPolicy(t)); err != nil {
 +			t.Fatal(err)
 +		}
 +		for _, dest := range []net.Destination{
@@ -3340,12 +3300,13 @@ index 0000000..d0058c4
 +			net.UDPDestination(net.DomainAddress("override.example"), 443),
 +		} {
 +			ctx := session.ContextWithOutbounds(context.Background(), []*session.Outbound{{Target: dest}})
-+			err := h.Process(ctx, &transport.Link{}, freedomTestDialer{
++			h.parent.Transport = freedomTestDialer{
 +				dial: func(context.Context, net.Destination) (stat.Connection, error) {
 +					t.Fatalf("%v override %s reached dialer", dest.Network, raw)
 +					return nil, errors.New("unexpected dial")
 +				},
-+			})
++			}
++			err := h.Process(ctx, &buf.Link{})
 +			if err == nil {
 +				t.Fatalf("%v override %s was accepted", dest.Network, raw)
 +			}
@@ -3353,18 +3314,23 @@ index 0000000..d0058c4
 +	}
 +}
 diff --git a/proxy/freedom/freedom.go b/proxy/freedom/freedom.go
-index 6215647..e435b0d 100644
+index e163b1d..f834293 100644
 --- a/proxy/freedom/freedom.go
 +++ b/proxy/freedom/freedom.go
-@@ -4,6 +4,7 @@ import (
- 	"context"
+@@ -6,10 +6,12 @@ import (
  	"crypto/rand"
  	"io"
+ 	"net/http"
 +	"net/netip"
  	"strings"
  	"sync/atomic"
  	"time"
-@@ -19,11 +20,13 @@ import (
+ 
++	dns "github.com/xtls/xray-core/app/dns/types"
+ 	"github.com/xtls/xray-core/app/policy"
+ 	proxyman "github.com/xtls/xray-core/app/proxyman/outbound"
+ 	"github.com/xtls/xray-core/app/stats"
+@@ -23,6 +25,7 @@ import (
  	"github.com/xtls/xray-core/common/net"
  	"github.com/xtls/xray-core/common/platform"
  	"github.com/xtls/xray-core/common/retry"
@@ -3372,31 +3338,23 @@ index 6215647..e435b0d 100644
  	"github.com/xtls/xray-core/common/session"
  	"github.com/xtls/xray-core/common/signal"
  	"github.com/xtls/xray-core/common/task"
- 	"github.com/xtls/xray-core/common/utils"
- 	"github.com/xtls/xray-core/core"
-+	"github.com/xtls/xray-core/features/dns"
- 	"github.com/xtls/xray-core/features/policy"
- 	"github.com/xtls/xray-core/features/stats"
- 	"github.com/xtls/xray-core/proxy"
-@@ -59,6 +62,9 @@ func init() {
- 			h.usesDialerProxy = len(streamSettings.SocketSettings.DialerProxy) > 0
- 		}
- 		if err := core.RequireFeatures(ctx, func(pm policy.Manager) error {
-+			core.OptionalFeatures(ctx, func(fdns dns.FakeDNSEngine) {
-+				h.fdns = fdns
-+			})
- 			return h.Init(config.(*Config), pm)
- 		}); err != nil {
- 			return nil, err
-@@ -98,6 +104,7 @@ type FinalRule struct {
- // Handler handles Freedom connections.
+@@ -67,6 +70,7 @@ func New(ctx context.Context, config *Config) (*Handler, error) {
+ 	instance := runtime.MustFromContext(ctx)
+ 	streamSettings := parent.StreamSettings
+ 	h := &Handler{parent: parent}
++	h.fdns = instance.FakeDNS
+ 	if streamSettings != nil && streamSettings.SocketSettings != nil {
+ 		h.resolveStrategy = streamSettings.SocketSettings.DomainStrategy
+ 		h.usesDialerProxy = len(streamSettings.SocketSettings.DialerProxy) > 0
+@@ -112,6 +116,7 @@ type Firewall struct {
  type Handler struct {
- 	policyManager   policy.Manager
+ 	parent          *proxyman.Handler
+ 	policyManager   *policy.Instance
 +	fdns            dns.FakeDNSEngine
  	config          *Config
- 	finalRules      []*FinalRule
+ 	firewall        []*Firewall
  	resolveStrategy internet.DomainStrategy
-@@ -276,6 +283,78 @@ func isValidAddress(addr *net.IPOrDomain) bool {
+@@ -311,6 +316,78 @@ func isValidAddress(addr *net.IPOrDomain) bool {
  	return a != net.AnyIP && a != net.AnyIPv6
  }
  
@@ -3473,9 +3431,9 @@ index 6215647..e435b0d 100644
 +}
 +
  // Process implements proxy.Outbound.
- func (h *Handler) Process(ctx context.Context, link *transport.Link, dialer internet.Dialer) error {
+ func (h *Handler) Process(ctx context.Context, link *buf.Link) error {
  	outbounds := session.OutboundsFromContext(ctx)
-@@ -292,6 +371,9 @@ func (h *Handler) Process(ctx context.Context, link *transport.Link, dialer inte
+@@ -334,6 +411,9 @@ func (h *Handler) Process(ctx context.Context, link *buf.Link) error {
  	}
  
  	destination := ob.Target
@@ -3485,7 +3443,7 @@ index 6215647..e435b0d 100644
  	origTargetAddr := ob.OriginalTarget.Address
  	if origTargetAddr == nil {
  		origTargetAddr = ob.Target.Address
-@@ -314,6 +396,33 @@ func (h *Handler) Process(ctx context.Context, link *transport.Link, dialer inte
+@@ -359,6 +439,33 @@ func (h *Handler) Process(ctx context.Context, link *buf.Link) error {
  	input := link.Reader
  	output := link.Writer
  
@@ -3518,8 +3476,8 @@ index 6215647..e435b0d 100644
 +
  	var conn stat.Connection
  	var blockedDest *net.Destination
- 	var blockedRule *FinalRule
-@@ -367,11 +476,18 @@ func (h *Handler) Process(ctx context.Context, link *transport.Link, dialer inte
+ 	var blockedRule *Firewall
+@@ -418,11 +525,18 @@ func (h *Handler) Process(ctx context.Context, link *buf.Link) error {
  		if err != nil {
  			return err
  		}
@@ -3528,7 +3486,7 @@ index 6215647..e435b0d 100644
 +			return errors.New("refusing resolved freedom outbound to synthetic fake ip: ", rAddr)
 +		}
  
- 		conn = rawConn
+ 		conn = h.parent.WrapStatConn(rawConn)
  		return nil
  	})
  	if err != nil {
@@ -3538,7 +3496,7 @@ index 6215647..e435b0d 100644
  		return errors.New("failed to open connection to ", destination).Base(err)
  	}
  	if blockedDest != nil {
-@@ -386,6 +502,28 @@ func (h *Handler) Process(ctx context.Context, link *transport.Link, dialer inte
+@@ -437,6 +551,28 @@ func (h *Handler) Process(ctx context.Context, link *buf.Link) error {
  		}
  	}
  
@@ -3564,10 +3522,10 @@ index 6215647..e435b0d 100644
 +		}
 +	}
 +
- 	if h.config.ProxyProtocol > 0 && h.config.ProxyProtocol <= 2 {
- 		version := byte(h.config.ProxyProtocol)
- 		srcAddr := inbound.Source.RawNetAddr()
-@@ -620,6 +758,12 @@ func (w *PacketWriter) WriteMultiBuffer(mb buf.MultiBuffer) error {
+ 	defer conn.Close()
+ 	errors.LogInfo(ctx, "connection opened to ", destination, ", local endpoint ", conn.LocalAddr(), ", remote endpoint ", conn.RemoteAddr())
+ 
+@@ -648,6 +784,12 @@ func (w *PacketWriter) WriteMultiBuffer(mb buf.MultiBuffer) error {
  			if w.UDPOverride.Port != 0 {
  				b.UDP.Port = w.UDPOverride.Port
  			}
@@ -3580,7 +3538,7 @@ index 6215647..e435b0d 100644
  			if b.UDP.Address.Family().IsDomain() {
  				if ip, ok := w.ResolvedUDPAddr.Load(b.UDP.Address.Domain()); ok {
  					b.UDP.Address = ip
-@@ -652,6 +796,10 @@ func (w *PacketWriter) WriteMultiBuffer(mb buf.MultiBuffer) error {
+@@ -680,6 +822,10 @@ func (w *PacketWriter) WriteMultiBuffer(mb buf.MultiBuffer) error {
  					}
  				}
  			}
@@ -3588,7 +3546,7 @@ index 6215647..e435b0d 100644
 +				b.Release()
 +				continue
 +			}
- 			if rule := w.matchFinalRule(net.Network_UDP, b.UDP.Address, b.UDP.Port, w.DefaultRule); rule != nil && rule.action == RuleAction_Block {
+ 			if rule := w.matchRule(net.Network_UDP, b.UDP.Address, b.UDP.Port, w.DefaultRule); rule != nil && rule.action == RuleAction_Block {
  				b.Release()
  				continue
 diff --git a/proxy/tun/ext_reset_test.go b/proxy/tun/ext_reset_test.go
@@ -3626,10 +3584,10 @@ index 0000000..a82c176
 +	_ = net.TCPDestination(net.LocalHostIP, 443)
 +}
 diff --git a/proxy/tun/handler.go b/proxy/tun/handler.go
-index 1029b3c..02902e5 100644
+index 6f7c383..b4d60a3 100644
 --- a/proxy/tun/handler.go
 +++ b/proxy/tun/handler.go
-@@ -67,6 +67,17 @@ type TCPWriter struct {
+@@ -86,6 +86,17 @@ type TCPWriter struct {
  	Writer buf.Writer
  	// Counter counts what is written, if there is one
  	Counter stats.Counter
@@ -3647,7 +3605,7 @@ index 1029b3c..02902e5 100644
  }
  
  func (w *TCPWriter) WriteMultiBuffer(mb buf.MultiBuffer) error {
-@@ -280,7 +291,7 @@ func (t *Handler) HandleConnection(conn net.Conn, destination net.Destination) {
+@@ -267,7 +278,7 @@ func (t *Handler) HandleConnection(conn net.Conn, destination net.Destination) {
  	reader := &buf.TimeoutWrapperReader{Reader: buf.NewReader(conn), Counter: t.uplinkCounter}
  	writer := buf.NewWriter(conn)
  	if destination.Network != net.Network_UDP {

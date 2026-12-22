@@ -746,7 +746,7 @@ class AppLocalizationsEn extends AppLocalizations {
   String get settingsXrayMuxParamsTitle => 'Streams per connection';
 
   @override
-  String get settingsXrayMuxParamsHint => '-1 turns multiplexing off. TCP up to 128, UDP up to 1024.';
+  String get settingsXrayMuxParamsHint => '-1 turns off TCP multiplexing. TCP up to 128, UDP up to 1024 (0 for UDP shares the TCP pool).';
 
   @override
   String get settingsXrayMuxConcurrency => 'TCP streams';

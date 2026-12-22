@@ -2490,12 +2490,12 @@ class ConfigGeneratorV2 {
     return path.contains('?') ? '$path&ed=$size' : '$path?ed=$size';
   }
 
-  // mux понимает общий обработчик сервера, поэтому vless, vmess и trojan. ss уедет к серверу,
-  // который mux.cool не знает, а XHTTP мультиплексирует сам через xmux
+  // с xray 26.12 mux живёт в settings.multiplex и есть только у vless и vmess;
+  // XHTTP мультиплексирует сам через xmux
   static void _applyMux(Map<String, dynamic> outbound, XrayCoreSettings core) {
     final mux = core.buildMuxMap();
     if (mux == null) return;
-    const muxable = {'vless', 'vmess', 'trojan'};
+    const muxable = {'vless', 'vmess'};
     if (!muxable.contains(outbound['protocol']?.toString())) return;
     final stream = outbound['streamSettings'];
     final network = stream is Map<String, dynamic>
@@ -2503,10 +2503,13 @@ class ConfigGeneratorV2 {
         : null;
     if (network == 'xhttp' || network == 'splithttp') return;
 
-    // vision пускает в пачку только UDP, TCP внутри рвёт всё mux-соединение (common/mux/server.go)
-    outbound['mux'] = _hasVisionFlow(outbound)
-        ? {...mux, 'concurrency': -1}
-        : mux;
+    // vision-сервер пускает в mux только UDP и рвёт пачку с TCP (proxy/vless/inbound/inbound.go)
+    if (_hasVisionFlow(outbound)) mux['maxInnerConns'] = 0;
+    final settings = outbound['settings'] is Map
+        ? Map<String, dynamic>.from(outbound['settings'] as Map)
+        : <String, dynamic>{};
+    settings['multiplex'] = mux;
+    outbound['settings'] = settings;
   }
 
   static bool _hasVisionFlow(Map<String, dynamic> outbound) {

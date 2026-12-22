@@ -154,18 +154,10 @@
       "tag": "proxy",
       "protocol": "vless",
       "settings": {
-        "vnext": [
-          {
-            "address": "198.51.100.40",
-            "port": 443,
-            "users": [
-              {
-                "id": "00000000-0000-4000-8000-000000000000",
-                "encryption": "none"
-              }
-            ]
-          }
-        ]
+        "id": "00000000-0000-4000-8000-000000000000",
+        "encryption": "none",
+        "address": "198.51.100.40",
+        "port": 443
       },
       "streamSettings": {
         "network": "tcp",
@@ -182,18 +174,10 @@
       "tag": "proxy-fast",
       "protocol": "vless",
       "settings": {
-        "vnext": [
-          {
-            "address": "198.51.100.41",
-            "port": 443,
-            "users": [
-              {
-                "id": "00000000-0000-4000-8000-000000000000",
-                "encryption": "none"
-              }
-            ]
-          }
-        ]
+        "id": "00000000-0000-4000-8000-000000000000",
+        "encryption": "none",
+        "address": "198.51.100.41",
+        "port": 443
       },
       "streamSettings": {
         "network": "tcp",

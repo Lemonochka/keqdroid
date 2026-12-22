@@ -14,63 +14,11 @@ dstport", one line back with the package name, empty when unknown.
 The router asks again for every rule with a process condition, so answers are
 kept for two seconds.
 
-app/router/condition.go: the system finds a TCP connection only by both ends,
-and the matcher passed the target, which sniffing (destOverride without
-routeOnly, and fakedns always) has already turned into a domain. The lookup
-then went out with no destination and failed for every site xray sniffed. The
-matcher now passes the address the connection was opened to,
-Outbound.OriginalTarget, the same field app/router/webhook.go reads.
+In xray 26.12.22 ProcessNameMatcher already passes Outbound.OriginalTarget
+(app/router/condition.go), so the condition.go hunk is no longer needed and only
+main/owner_android.go remains here.
 
-Built by tool/build_xray_cores.ps1. Checked against xray-core v26.10.10:
-neither file changed upstream.
-
-diff --git a/app/router/condition.go b/app/router/condition.go
-index 4375a8f..99ab6eb 100644
---- a/app/router/condition.go
-+++ b/app/router/condition.go
-@@ -14,6 +14,7 @@ import (
- 	"github.com/xtls/xray-core/common/net"
- 	"github.com/xtls/xray-core/features/routing"
- 	"github.com/xtls/xray-core/features/routing/dns"
-+	routing_session "github.com/xtls/xray-core/features/routing/session"
- )
- 
- type Condition interface {
-@@ -364,6 +365,9 @@ func (m *ProcessNameMatcher) Apply(ctx routing.Context) bool {
- 	if ok && len(resolvableContext.Context.GetTargetIPs()) > 0 {
- 		dstIP = resolvableContext.Context.GetTargetIPs()[0].String()
- 		dstPort = uint16(resolvableContext.Context.GetTargetPort())
-+	} else if ip, port, ok := originalTargetIP(ctx); ok {
-+		dstIP = ip
-+		dstPort = port
- 	} else if len(ctx.GetTargetIPs()) > 0 {
- 		dstIP = ctx.GetTargetIPs()[0].String()
- 		dstPort = uint16(ctx.GetTargetPort())
-@@ -395,6 +399,24 @@ func (m *ProcessNameMatcher) Apply(ctx routing.Context) bool {
- 	return false
- }
- 
-+// originalTargetIP is the address the connection was opened to, before
-+// sniffing replaced the target with a domain. keqdroid patch, see
-+// tool/patches/xray-android-uid-owner.patch.
-+func originalTargetIP(ctx routing.Context) (string, uint16, bool) {
-+	if resolvable, ok := ctx.(*dns.ResolvableContext); ok {
-+		ctx = resolvable.Context
-+	}
-+	sctx, ok := ctx.(*routing_session.Context)
-+	if !ok || sctx.Outbound == nil {
-+		return "", 0, false
-+	}
-+	target := sctx.Outbound.OriginalTarget
-+	if target.Address == nil || !target.Address.Family().IsIP() {
-+		return "", 0, false
-+	}
-+	return target.Address.IP().String(), uint16(target.Port), true
-+}
-+
- // LocalOSMatcher matches the operating system Xray itself is running on. That never
- // changes while Xray is running, so the result is resolved when the rule is built.
- type LocalOSMatcher struct {
+Built by tool/build_xray_cores.ps1. Checked against xray-core v26.12.22.
 diff --git a/main/owner_android.go b/main/owner_android.go
 new file mode 100644
 index 0000000..94f5797

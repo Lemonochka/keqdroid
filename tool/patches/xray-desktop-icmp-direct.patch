@@ -21,6 +21,7 @@ on every other platform, Android included, the stack answers locally as
 upstream does. Only the stack of the tun inbound sends echo out: WireGuard runs
 on the same stack since 26.10.21 and keeps answering for its peers itself.
 
+Checked against xray-core v26.12.22.
 diff --git a/proxy/tun/icmp_direct.go b/proxy/tun/icmp_direct.go
 new file mode 100644
 index 0000000..08be313
@@ -622,7 +623,7 @@ index 697d20e..7263fe7 100644
  		p.dst = netip.AddrFrom16([16]byte(b[24:40]))
  		p.payload, p.rest = b[ipv6HeaderSize:min(total, len(b))], max(total-len(b), 0)
 diff --git a/proxy/tun/stack.go b/proxy/tun/stack.go
-index b6712d2..8f98890 100644
+index ca060b0..f39b6f5 100644
 --- a/proxy/tun/stack.go
 +++ b/proxy/tun/stack.go
 @@ -89,6 +89,8 @@ type stack struct {
@@ -651,7 +652,7 @@ index b6712d2..8f98890 100644
  	for _, c := range conns {
  		c.mu.Lock()
  		if c.err == nil {
-@@ -581,6 +586,10 @@ func (s *stack) handleICMP(p packet) {
+@@ -590,6 +595,10 @@ func (s *stack) handleICMP(p packet) {
  		// a stack that takes no connections is one host, not all of them
  		return
  	}

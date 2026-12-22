@@ -756,7 +756,7 @@ class AppLocalizationsRu extends AppLocalizations {
   String get settingsXrayMuxParamsTitle => 'Потоков в одном соединении';
 
   @override
-  String get settingsXrayMuxParamsHint => '-1 отключает мультиплексирование. TCP до 128, UDP до 1024.';
+  String get settingsXrayMuxParamsHint => '-1 отключает мультиплексирование TCP. TCP до 128, UDP до 1024 (0 у UDP: общий пул с TCP).';
 
   @override
   String get settingsXrayMuxConcurrency => 'TCP-потоки';

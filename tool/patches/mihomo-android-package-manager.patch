@@ -37,11 +37,12 @@ package manager: should sing-tun learn a third package-shaped option, it has to
 be listed here too, or that option would silently do nothing.
 
 diff --git a/listener/sing_tun/server_android.go b/listener/sing_tun/server_android.go
+index f180bd3..85be0b4 100644
 --- a/listener/sing_tun/server_android.go
 +++ b/listener/sing_tun/server_android.go
-@@ -47,6 +47,18 @@
+@@ -47,6 +47,18 @@ func getPackageManager() (tun.PackageManager, error) {
  }
-
+ 
  func (l *Listener) buildAndroidRules(tunOptions *tun.Options) error {
 +	// keqdroid: the package manager exists to turn package names into UIDs.
 +	// With no package rules there is nothing to turn, and reading the list is

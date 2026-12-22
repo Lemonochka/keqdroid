@@ -22,7 +22,7 @@ Applies after mihomo-uid-owner-handshake.patch, which brings
 RejectTCPBeforeHandshake; the name keeps it sorted after it.
 
 diff --git a/config/config.go b/config/config.go
-index f32f75e..3a79f5b 100644
+index 3fefcde..a08b13e 100644
 --- a/config/config.go
 +++ b/config/config.go
 @@ -63,6 +63,7 @@ type General struct {
@@ -33,7 +33,7 @@ index f32f75e..3a79f5b 100644
  	Sniffing          bool                    `json:"sniffing"`
  	GlobalUA          string                  `json:"global-ua"`
  	ETagSupport       bool                    `json:"etag-support"`
-@@ -446,6 +447,7 @@ type RawConfig struct {
+@@ -448,6 +449,7 @@ type RawConfig struct {
  	FindProcessMode               process.FindProcessMode `yaml:"find-process-mode" json:"find-process-mode"`
  	KeqdroidUDPPerExit            bool                    `yaml:"keqdroid-udp-per-exit" json:"keqdroid-udp-per-exit"`
  	KeqdroidOwnerGuard            string                  `yaml:"keqdroid-owner-guard" json:"keqdroid-owner-guard"`
@@ -41,7 +41,7 @@ index f32f75e..3a79f5b 100644
  	GlobalClientFingerprint       string                  `yaml:"global-client-fingerprint" json:"global-client-fingerprint"`
  	GlobalUA                      string                  `yaml:"global-ua" json:"global-ua"`
  	ETagSupport                   bool                    `yaml:"etag-support" json:"etag-support"`
-@@ -804,6 +806,7 @@ func parseGeneral(cfg *RawConfig) (*General, error) {
+@@ -806,6 +808,7 @@ func parseGeneral(cfg *RawConfig) (*General, error) {
  		FindProcessMode:   cfg.FindProcessMode,
  		KeqdroidUDPPerExit: cfg.KeqdroidUDPPerExit,
  		KeqdroidOwnerGuard: cfg.KeqdroidOwnerGuard,
@@ -50,10 +50,10 @@ index f32f75e..3a79f5b 100644
  		ETagSupport:       cfg.ETagSupport,
  		KeepAliveIdle:     cfg.KeepAliveIdle,
 diff --git a/hub/executor/executor.go b/hub/executor/executor.go
-index a373ce6..2933aef 100644
+index 2d22ef2..2597f10 100644
 --- a/hub/executor/executor.go
 +++ b/hub/executor/executor.go
-@@ -396,6 +396,7 @@ func updateGeneral(general *config.General, logging bool) {
+@@ -397,6 +397,7 @@ func updateGeneral(general *config.General, logging bool) {
  	tunnel.SetFindProcessMode(general.FindProcessMode)
  	tunnel.SetUDPPerExit(general.KeqdroidUDPPerExit)
  	sing_tun.SetOwnerGuard(general.KeqdroidOwnerGuard)

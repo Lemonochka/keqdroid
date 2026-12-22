@@ -59,7 +59,7 @@ abstract final class ClientUaPresets {
     'sing-box',
     'sing-box 1.14.10',
     'mihomo/1.19.35',
-    'Xray/26.11.9',
+    'Xray/26.12.22',
     'v2ray/5.53.0',
     'curl/8.24.0',
     'Go-http-client/2.0',

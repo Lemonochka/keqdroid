@@ -742,7 +742,7 @@ class AppLocalizationsZh extends AppLocalizations {
   String get settingsXrayMuxParamsTitle => '每条连接的子连接数';
 
   @override
-  String get settingsXrayMuxParamsHint => '-1 表示不复用。TCP 最大 128，UDP 最大 1024。';
+  String get settingsXrayMuxParamsHint => '-1 关闭 TCP 复用。TCP 最大 128，UDP 最大 1024（UDP 为 0 时与 TCP 共用连接池）。';
 
   @override
   String get settingsXrayMuxConcurrency => 'TCP 子连接';

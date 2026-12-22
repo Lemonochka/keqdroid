@@ -540,7 +540,7 @@
   "settingsXrayMuxEnable": "Enable Mux",
   "settingsXrayMuxEnableHint": "Many connections inside one: fewer handshakes, but usually worse on downloads and speed tests.",
   "settingsXrayMuxParamsTitle": "Streams per connection",
-  "settingsXrayMuxParamsHint": "-1 turns multiplexing off. TCP up to 128, UDP up to 1024.",
+  "settingsXrayMuxParamsHint": "-1 turns off TCP multiplexing. TCP up to 128, UDP up to 1024 (0 for UDP shares the TCP pool).",
   "settingsXrayMuxConcurrency": "TCP streams",
   "settingsXrayMuxXudpConcurrency": "UDP streams (XUDP)",
   "settingsXrayMuxUdp443Title": "QUIC (UDP/443)",

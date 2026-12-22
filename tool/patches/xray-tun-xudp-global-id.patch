@@ -9,24 +9,24 @@ Reconnecting the same exit retains its ID and can still reattach that session.
 SOCKS and other inbounds are unchanged. PacketWriter and common/mux/frame.go
 stay upstream: every nonzero GlobalID is written exactly as before.
 
+Checked against xray-core v26.12.22.
 diff --git a/common/xudp/xudp.go b/common/xudp/xudp.go
+index 2a8ec05..6481475 100644
 --- a/common/xudp/xudp.go
 +++ b/common/xudp/xudp.go
-@@ -62,6 +62,13 @@
+@@ -62,11 +62,22 @@ func init() {
  	platform.RegisterEnvReload(reloadEnvSettings)
  }
  
 +type globalIDScopeKey struct{}
 +
-+// keqdroid: no scope keeps the upstream hash; an empty scope is still scoped.
++// keqdroid: без scope хеш остаётся апстримным, пустой scope тоже свой
 +func ContextWithGlobalIDScope(ctx context.Context, scope string) context.Context {
 +	return context.WithValue(ctx, globalIDScopeKey{}, scope)
 +}
 +
  func GetGlobalID(ctx context.Context) (globalID [8]byte) {
- 	if cone := ctx.Value("cone"); cone == nil || !cone.(bool) { // cone is nil only in some unit tests
- 		return
-@@ -70,6 +77,10 @@
+ 	if inbound := session.InboundFromContext(ctx); inbound != nil && inbound.Source.Network == net.Network_UDP &&
  		(inbound.Name == "dokodemo-door" || inbound.Name == "socks" || inbound.Name == "shadowsocks" || inbound.Name == "tun") {
  		h := blake3.New(8, ensureBaseKey())
  		h.Write([]byte(inbound.Source.String()))
@@ -37,8 +37,8 @@ diff --git a/common/xudp/xudp.go b/common/xudp/xudp.go
  		copy(globalID[:], h.Sum(nil))
  		if Show.Load() {
  			errors.LogInfo(ctx, fmt.Sprintf("XUDP inbound.Source.String(): %v\tglobalID: %v\n", inbound.Source.String(), globalID))
-
 diff --git a/common/xudp/xudp_test.go b/common/xudp/xudp_test.go
+index 78ddfa2..478ea73 100644
 --- a/common/xudp/xudp_test.go
 +++ b/common/xudp/xudp_test.go
 @@ -1,11 +1,16 @@
@@ -58,7 +58,7 @@ diff --git a/common/xudp/xudp_test.go b/common/xudp/xudp_test.go
  )
  
  func TestXudpReadWrite(t *testing.T) {
-@@ -34,3 +39,75 @@
+@@ -34,3 +39,75 @@ func TestXudpReadWrite(t *testing.T) {
  		t.Error("failed to parse xudp buffer")
  	}
  }
@@ -134,55 +134,49 @@ diff --git a/common/xudp/xudp_test.go b/common/xudp/xudp_test.go
 +		})
 +	}
 +}
-
 diff --git a/proxy/tun/handler.go b/proxy/tun/handler.go
+index b4d60a3..4fb71f1 100644
 --- a/proxy/tun/handler.go
 +++ b/proxy/tun/handler.go
-@@ -15,6 +15,7 @@
+@@ -20,6 +20,7 @@ import (
  	"github.com/xtls/xray-core/common/protocol"
  	"github.com/xtls/xray-core/common/session"
  	"github.com/xtls/xray-core/common/signal"
 +	"github.com/xtls/xray-core/common/xudp"
- 	"github.com/xtls/xray-core/core"
- 	"github.com/xtls/xray-core/features/policy"
- 	"github.com/xtls/xray-core/features/routing"
-@@ -251,6 +252,10 @@
+ 	"github.com/xtls/xray-core/core/runtime"
+ 	"github.com/xtls/xray-core/transport/internet"
+ 	"github.com/xtls/xray-core/transport/internet/stat"
+@@ -249,6 +250,10 @@ func (t *Handler) HandleConnection(conn net.Conn, destination net.Destination) {
+ 	ctx, cancel := context.WithCancel(t.ctx)
+ 	defer cancel()
  	ctx = c.ContextWithID(ctx, session.NewID())
- 
- 	source := net.DestinationFromAddr(conn.RemoteAddr())
-+	// keqdroid: one source can have independent full-cone flows on different exits.
-+	if conn, ok := conn.(*udpConn); ok && conn.handler.exitOf != nil {
-+		ctx = xudp.ContextWithGlobalIDScope(ctx, conn.key.exit)
++	// keqdroid: независимые потоки одного источника на разных выходах не делят XUDP
++	if uconn, ok := conn.(*udpConn); ok && uconn.handler.exitOf != nil {
++		ctx = xudp.ContextWithGlobalIDScope(ctx, uconn.key.exit)
 +	}
  
  	inbound := session.Inbound{
  		Name:          "tun",
-
 diff --git a/proxy/tun/handler_test.go b/proxy/tun/handler_test.go
+index 192ad69..7b1fc44 100644
 --- a/proxy/tun/handler_test.go
 +++ b/proxy/tun/handler_test.go
-@@ -11,6 +11,8 @@
+@@ -14,6 +14,7 @@ import (
  	"github.com/xtls/xray-core/common"
  	"github.com/xtls/xray-core/common/buf"
  	xnet "github.com/xtls/xray-core/common/net"
 +	"github.com/xtls/xray-core/common/xudp"
-+	"github.com/xtls/xray-core/features/policy"
- 	"github.com/xtls/xray-core/features/routing"
- 	"github.com/xtls/xray-core/transport"
+ 	"github.com/xtls/xray-core/core/runtime"
  )
-@@ -179,3 +181,79 @@
- 		t.Fatalf("connection write mismatch: got %q, want %q", got, "downlink")
+ 
+@@ -280,3 +281,71 @@ func TestInitRetainsDNSDependenciesForStartup(t *testing.T) {
+ 		t.Fatalf("startup DNS client = %v, want %v", got, client)
  	}
  }
 +
-+type globalIDPolicyManager struct{}
-+
-+func (globalIDPolicyManager) Type() interface{}        { return policy.ManagerType() }
-+func (globalIDPolicyManager) Start() error             { return nil }
-+func (globalIDPolicyManager) Close() error             { return nil }
-+func (globalIDPolicyManager) ForSystem() policy.System { return policy.System{} }
-+func (globalIDPolicyManager) ForLevel(uint32) policy.Session {
-+	return policy.Session{Timeouts: policy.Timeout{ConnectionIdle: time.Minute}}
++func globalIDTestPolicy() *policy.Instance {
++	pm, _ := policy.New(context.Background(), &policy.Config{})
++	return pm
 +}
 +
 +type globalIDDispatcher struct {
@@ -190,13 +184,10 @@ diff --git a/proxy/tun/handler_test.go b/proxy/tun/handler_test.go
 +	id     [8]byte
 +}
 +
-+func (*globalIDDispatcher) Type() interface{} { return routing.DispatcherType() }
-+func (*globalIDDispatcher) Start() error      { return nil }
-+func (*globalIDDispatcher) Close() error      { return nil }
-+func (*globalIDDispatcher) Dispatch(context.Context, xnet.Destination) (*transport.Link, error) {
++func (*globalIDDispatcher) Dispatch(context.Context, xnet.Destination) (*buf.Link, error) {
 +	return nil, nil
 +}
-+func (d *globalIDDispatcher) DispatchLink(ctx context.Context, _ xnet.Destination, _ *transport.Link) error {
++func (d *globalIDDispatcher) DispatchLink(ctx context.Context, _ xnet.Destination, _ *buf.Link) error {
 +	d.called = true
 +	d.id = xudp.GetGlobalID(ctx)
 +	return nil
@@ -224,7 +215,7 @@ diff --git a/proxy/tun/handler_test.go b/proxy/tun/handler_test.go
 +	handler := &Handler{
 +		ctx:           context.WithValue(context.Background(), "cone", true),
 +		config:        &Config{},
-+		policyManager: globalIDPolicyManager{},
++		policyManager: globalIDTestPolicy(),
 +		dispatcher:    dispatcher,
 +	}
 +	handler.HandleConnection(conn, destination)

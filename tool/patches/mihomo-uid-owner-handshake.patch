@@ -13,6 +13,7 @@ xray-android-uid-owner.patch.
 Applies after mihomo-uid-owner-guard.patch; the name keeps it sorted after it.
 
 diff --git a/listener/sing_tun/owner_android.go b/listener/sing_tun/owner_android.go
+index 5465b45..2e10afa 100644
 --- a/listener/sing_tun/owner_android.go
 +++ b/listener/sing_tun/owner_android.go
 @@ -10,6 +10,7 @@ import (
@@ -101,6 +102,7 @@ diff --git a/listener/sing_tun/owner_android.go b/listener/sing_tun/owner_androi
  // checked as well. The hijack answers before any rule runs, and through the
  // core's resolver an app outside the VPN could ask, via the server, who is
 diff --git a/listener/sing_tun/owner_other.go b/listener/sing_tun/owner_other.go
+index f6e7316..65d9c31 100644
 --- a/listener/sing_tun/owner_other.go
 +++ b/listener/sing_tun/owner_other.go
 @@ -5,3 +5,5 @@ package sing_tun

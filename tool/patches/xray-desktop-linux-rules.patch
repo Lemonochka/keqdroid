@@ -36,6 +36,8 @@ the table are removed before they are added, so a crashed run leaves nothing
 that the next one keeps; a table left behind only marks replies, and without
 the rule the mark leads nowhere. Linux desktop only: Android gets the TUN
 descriptor and never adds routes, and Windows keeps its own code.
+
+Checked against xray-core v26.12.22.
 diff --git a/proxy/tun/tun_linux.go b/proxy/tun/tun_linux.go
 index 970cb4c..6f44be1 100644
 --- a/proxy/tun/tun_linux.go

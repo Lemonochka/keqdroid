@@ -2,6 +2,8 @@
 // а то, что ядро отвергло бы и сегодня, не трогаем
 library;
 
+import '../models/xray_core_settings.dart';
+
 int migrateDeprecatedXrayFields(Map<String, dynamic> config) {
   final rawOutbounds = config['outbounds'];
   if (rawOutbounds is! List) return 0;
@@ -17,6 +19,12 @@ int migrateDeprecatedXrayFields(Map<String, dynamic> config) {
     if (protocol == 'freedom' && _migrateFreedomStrategy(outbound)) migrated++;
     if (!const {'freedom', 'blackhole', 'dns', 'loopback'}.contains(protocol) &&
         _migrateProxySettings(outbound)) {
+      migrated++;
+    }
+    if (protocol != null && _migrateNestedServers(outbound, protocol)) {
+      migrated++;
+    }
+    if (protocol != null && _migrateLegacyMux(outbound, protocol)) {
       migrated++;
     }
     final rawStream = outbound['streamSettings'];
@@ -54,7 +62,9 @@ bool _migrateDnsOutbound(Map<String, dynamic> outbound) {
     types.add(t);
   }
 
-  final settings = outbound['settings'] = Map<String, dynamic>.from(rawSettings);
+  final settings = outbound['settings'] = Map<String, dynamic>.from(
+    rawSettings,
+  );
   settings
     ..remove('nonIPQuery')
     ..remove('blockTypes')
@@ -107,7 +117,9 @@ bool _migrateFreedomStrategy(Map<String, dynamic> outbound) {
       : (domain is String ? domain : '');
   if (!_strategies.contains(value.toLowerCase())) return false;
 
-  final settings = outbound['settings'] = Map<String, dynamic>.from(rawSettings);
+  final settings = outbound['settings'] = Map<String, dynamic>.from(
+    rawSettings,
+  );
   settings
     ..remove('targetStrategy')
     ..remove('domainStrategy');
@@ -254,5 +266,176 @@ bool _extractHostHeaderInto(
   } else {
     headersOwner['headers'] = headers;
   }
+  return true;
+}
+
+const _nestedEndpointKey = {
+  'vless': 'vnext',
+  'vmess': 'vnext',
+  'trojan': 'servers',
+  'shadowsocks': 'servers',
+  'socks': 'servers',
+  'http': 'servers',
+};
+
+// плоские address/port вместо vnext и servers с xray 26.12 (infra/conf vless, vmess, trojan,
+// shadowsocks, socks, http): переносим только форму, которую принимало и старое ядро
+bool _migrateNestedServers(Map<String, dynamic> outbound, String protocol) {
+  final nestedKey = _nestedEndpointKey[protocol];
+  if (nestedKey == null) return false;
+  final rawSettings = outbound['settings'];
+  if (rawSettings is! Map) return false;
+  final legacyKeys = [
+    for (final k in rawSettings.keys)
+      if (k.toLowerCase() == nestedKey) k,
+  ];
+  if (legacyKeys.isEmpty) return false;
+
+  final settings = Map<String, dynamic>.from(rawSettings);
+  for (final k in legacyKeys) {
+    settings.remove(k);
+  }
+  // плоский address у старого ядра вытеснял vnext/servers целиком, даже не один элемент
+  if (settings['address'] != null) {
+    outbound['settings'] = settings;
+    return true;
+  }
+
+  final list = rawSettings[legacyKeys.first];
+  if (list is! List || list.length != 1 || list.first is! Map) return false;
+  final entry = list.first as Map;
+  if (entry['address'] == null) return false;
+
+  void putIfPresent(String key, Object? value) {
+    if (value != null) settings[key] = value;
+  }
+
+  void putEndpoint() {
+    settings['address'] = entry['address'];
+    settings.remove('port');
+    putIfPresent('port', entry['port']);
+  }
+
+  void clearUserFields(List<String> keys) {
+    settings.removeWhere((k, _) => keys.contains(k.toLowerCase()));
+  }
+
+  switch (protocol) {
+    case 'vless':
+      final u = _singleNestedUser(entry['users']);
+      if (u == null) return false;
+      clearUserFields(const [
+        'level',
+        'email',
+        'id',
+        'flow',
+        'encryption',
+        'seed',
+      ]);
+      putIfPresent('level', u['level']);
+      putIfPresent('email', u['email']);
+      putIfPresent('id', u['id']);
+      putIfPresent('flow', u['flow']);
+      putIfPresent('encryption', u['encryption']);
+      putIfPresent('seed', u['seed']);
+      putEndpoint();
+    case 'vmess':
+      final u = _singleNestedUser(entry['users']);
+      if (u == null) return false;
+      clearUserFields(const [
+        'level',
+        'email',
+        'id',
+        'security',
+        'experiments',
+      ]);
+      putIfPresent('level', u['level']);
+      putIfPresent('email', u['email']);
+      putIfPresent('id', u['id']);
+      putIfPresent('security', u['security']);
+      putIfPresent('experiments', u['experiments']);
+      putEndpoint();
+    case 'trojan':
+      clearUserFields(const ['level', 'email', 'password']);
+      putIfPresent('level', entry['level']);
+      putIfPresent('email', entry['email']);
+      putIfPresent('password', entry['password']);
+      putEndpoint();
+    case 'shadowsocks':
+      clearUserFields(const ['level', 'email', 'method', 'password']);
+      putIfPresent('level', entry['level']);
+      putIfPresent('email', entry['email']);
+      putIfPresent('method', entry['method']);
+      putIfPresent('password', entry['password']);
+      putEndpoint();
+    case 'socks' || 'http':
+      final rawUsers = entry['users'];
+      if (rawUsers != null && rawUsers is! List) return false;
+      final users = (rawUsers as List?) ?? const [];
+      if (users.length > 1) return false;
+      clearUserFields(const ['level', 'email', 'user', 'pass']);
+      if (users.isNotEmpty) {
+        final u = users.first;
+        if (u is! Map) return false;
+        putIfPresent('level', u['level']);
+        putIfPresent('email', u['email']);
+        putIfPresent('user', u['user']);
+        putIfPresent('pass', u['pass']);
+      }
+      putEndpoint();
+    default:
+      return false;
+  }
+
+  outbound['settings'] = settings;
+  return true;
+}
+
+Map<dynamic, dynamic>? _singleNestedUser(Object? rawUsers) {
+  if (rawUsers is! List || rawUsers.length != 1) return null;
+  final u = rawUsers.first;
+  return u is Map ? u : null;
+}
+
+const _muxProtocols = {'vless', 'vmess'};
+
+// верхнеуровневый outbound.mux в xray 26.12 лишь печатает warning и не включается;
+// settings.multiplex есть только у vless и vmess (infra/conf/vless.go, vmess.go)
+bool _migrateLegacyMux(Map<String, dynamic> outbound, String protocol) {
+  final muxKeys = [
+    for (final k in outbound.keys)
+      if (k.toLowerCase() == 'mux') k,
+  ];
+  if (muxKeys.isEmpty) return false;
+  final rawMux = outbound[muxKeys.first];
+  if (rawMux != null && rawMux is! Map) return false;
+  for (final k in muxKeys) {
+    outbound.remove(k);
+  }
+  if (rawMux is! Map || rawMux['enabled'] != true) return true;
+  if (!_muxProtocols.contains(protocol)) return true;
+
+  final rawSettings = outbound['settings'];
+  final settings = rawSettings is Map
+      ? Map<String, dynamic>.from(rawSettings)
+      : <String, dynamic>{};
+  if (settings['multiplex'] == null) {
+    int asInt(Object? v) => v is num ? v.toInt().clamp(-32768, 32767) : 0;
+    final multiplex = xrayMultiplexSettings(
+      concurrency: asInt(rawMux['concurrency']),
+      xudpConcurrency: asInt(rawMux['xudpConcurrency']),
+      xudpProxyUDP443: rawMux['xudpProxyUDP443'] is String
+          ? rawMux['xudpProxyUDP443'] as String
+          : '',
+    );
+    // и здесь vision-сервер принимает в mux только UDP
+    if ((settings['flow']?.toString().trim() ?? '').startsWith(
+      'xtls-rprx-vision',
+    )) {
+      multiplex['maxInnerConns'] = 0;
+    }
+    settings['multiplex'] = multiplex;
+  }
+  outbound['settings'] = settings;
   return true;
 }

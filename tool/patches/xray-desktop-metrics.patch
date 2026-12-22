@@ -4,8 +4,10 @@ keqdroid reads traffic counters from the metrics endpoint (/debug/vars) on
 127.0.0.1. Any program on the machine can reach that port, and upstream also
 serves net/http/pprof there: goroutine and heap profiles, a CPU profile, the
 command line. Only /debug/vars stays.
+
+Checked against xray-core v26.12.22.
 diff --git a/app/metrics/metrics.go b/app/metrics/metrics.go
-index 6d1cff7..ab87961 100644
+index f548edf..7354379 100644
 --- a/app/metrics/metrics.go
 +++ b/app/metrics/metrics.go
 @@ -7,7 +7,6 @@ import (
@@ -35,17 +37,17 @@ index 6d1cff7..ab87961 100644
  }
  
 diff --git a/app/metrics/metrics_test.go b/app/metrics/metrics_test.go
-index a493887..d448cb9 100644
+index 17ca461..4e484e9 100644
 --- a/app/metrics/metrics_test.go
 +++ b/app/metrics/metrics_test.go
-@@ -144,8 +144,8 @@ func readMetricsPprof(t *testing.T, server *core.Instance) {
- 		httptest.NewRequest(http.MethodGet, "/debug/pprof/goroutine?debug=1", nil),
- 	)
+@@ -135,8 +135,8 @@ func readMetricsPprof(t *testing.T, server *core.Instance) {
  
--	if recorder.Code != http.StatusOK {
--		t.Fatalf("unexpected metrics pprof status: %d", recorder.Code)
-+	if recorder.Code != http.StatusNotFound {
-+		t.Fatalf("the profiler answered on the metrics port: %d", recorder.Code)
+ 	response := requestMetrics(t, server, "/debug/pprof/goroutine?debug=1")
+ 
+-	if response.StatusCode != http.StatusOK {
+-		t.Fatalf("unexpected metrics pprof status: %d", response.StatusCode)
++	if response.StatusCode != http.StatusNotFound {
++		t.Fatalf("the profiler answered on the metrics port: %d", response.StatusCode)
  	}
  }
  

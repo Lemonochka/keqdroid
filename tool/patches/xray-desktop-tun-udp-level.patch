@@ -9,19 +9,21 @@ no datagram either way. The outbound's timer still runs, so the flow ends at
 the shorter of the two, as it did when sing-box handed UDP to xray over SOCKS.
 A level the config does not set has xray's defaults, 300 s, the outbound's
 own, so nothing changes until the config sets one.
+
+Checked against xray-core v26.12.22.
 diff --git a/proxy/tun/handler.go b/proxy/tun/handler.go
-index 733aa7b..1029b3c 100644
+index 963eb0c..6f7c383 100644
 --- a/proxy/tun/handler.go
 +++ b/proxy/tun/handler.go
-@@ -14,6 +14,7 @@ import (
+@@ -19,6 +19,7 @@ import (
  	"github.com/xtls/xray-core/common/net"
  	"github.com/xtls/xray-core/common/protocol"
  	"github.com/xtls/xray-core/common/session"
 +	"github.com/xtls/xray-core/common/signal"
- 	"github.com/xtls/xray-core/core"
- 	"github.com/xtls/xray-core/features/policy"
- 	"github.com/xtls/xray-core/features/routing"
-@@ -79,6 +80,31 @@ func (w *TCPWriter) WriteMultiBuffer(mb buf.MultiBuffer) error {
+ 	"github.com/xtls/xray-core/core/runtime"
+ 	"github.com/xtls/xray-core/transport/internet"
+ 	"github.com/xtls/xray-core/transport/internet/stat"
+@@ -98,6 +99,31 @@ func (w *TCPWriter) WriteMultiBuffer(mb buf.MultiBuffer) error {
  	return nil
  }
  
@@ -53,7 +55,7 @@ index 733aa7b..1029b3c 100644
  // ConnectionHandler interface with the only method that stack is going to push new connections to
  type ConnectionHandler interface {
  	HandleConnection(conn net.Conn, destination net.Destination)
-@@ -255,8 +281,16 @@ func (t *Handler) HandleConnection(conn net.Conn, destination net.Destination) {
+@@ -242,8 +268,16 @@ func (t *Handler) HandleConnection(conn net.Conn, destination net.Destination) {
  	writer := buf.NewWriter(conn)
  	if destination.Network != net.Network_UDP {
  		writer = &TCPWriter{Writer: writer, Counter: t.downlinkCounter}
@@ -71,4 +73,4 @@ index 733aa7b..1029b3c 100644
 +		writer = &udpActivityWriter{Writer: writer, timer: timer}
  	}
  
- 	link := &transport.Link{
+ 	link := &buf.Link{

@@ -24,6 +24,8 @@ sing-box's find_process did there, and for local SOCKS and HTTP clients only
 when the config has an outbound tagged keq-process-log (routed to by nothing),
 as sing-box looked those up only in debug mode. Not on Android, where the app
 asks the VPN service for connection owners.
+
+Checked against xray-core v26.12.22.
 diff --git a/app/dispatcher/conn_process.go b/app/dispatcher/conn_process.go
 new file mode 100644
 index 0000000..592b864
@@ -86,10 +88,10 @@ index 0000000..592b864
 +	return path
 +}
 diff --git a/app/dispatcher/default.go b/app/dispatcher/default.go
-index cae9735..ecfe41d 100644
+index f7811ab..ee34be0 100644
 --- a/app/dispatcher/default.go
 +++ b/app/dispatcher/default.go
-@@ -490,6 +490,7 @@ func (d *DefaultDispatcher) routedDispatch(ctx context.Context, link *transport.
+@@ -476,6 +476,7 @@ func (d *DefaultDispatcher) routedDispatch(ctx context.Context, link *buf.Link,
  
  	ob.Tag = handler.Tag()
  	if accessMessage := log.AccessMessageFromContext(ctx); accessMessage != nil {
@@ -98,10 +100,10 @@ index cae9735..ecfe41d 100644
  			if inTag == "" {
  				accessMessage.Detour = tag
 diff --git a/app/router/condition.go b/app/router/condition.go
-index 99ab6eb..06cc5fb 100644
+index c4a0e91..26e9616 100644
 --- a/app/router/condition.go
 +++ b/app/router/condition.go
-@@ -296,6 +296,10 @@ type ProcessNameMatcher struct {
+@@ -295,6 +295,10 @@ type ProcessNameMatcher struct {
  	AbsPaths      []string
  	Folders       []string
  	MatchXraySelf bool
@@ -112,7 +114,7 @@ index 99ab6eb..06cc5fb 100644
  }
  
  func NewProcessNameMatcher(names []string) *ProcessNameMatcher {
-@@ -303,7 +307,12 @@ func NewProcessNameMatcher(names []string) *ProcessNameMatcher {
+@@ -302,7 +306,12 @@ func NewProcessNameMatcher(names []string) *ProcessNameMatcher {
  	folders := []string{}
  	absPaths := []string{}
  	matchXraySelf := false
@@ -125,7 +127,7 @@ index 99ab6eb..06cc5fb 100644
  		if name == "self/" {
  			matchXraySelf = true
  			continue
-@@ -329,19 +338,81 @@ func NewProcessNameMatcher(names []string) *ProcessNameMatcher {
+@@ -328,19 +337,81 @@ func NewProcessNameMatcher(names []string) *ProcessNameMatcher {
  			continue
  		}
  		// curl.exe or curl
@@ -210,7 +212,7 @@ index 99ab6eb..06cc5fb 100644
  	}
  
  	srcPort := uint16(ctx.GetSourcePort())
-@@ -354,7 +425,7 @@ func (m *ProcessNameMatcher) Apply(ctx routing.Context) bool {
+@@ -353,7 +424,7 @@ func (m *ProcessNameMatcher) Apply(ctx routing.Context) bool {
  	case net.Network_UDP:
  		network = "udp"
  	default:
@@ -218,13 +220,13 @@ index 99ab6eb..06cc5fb 100644
 +		return 0, "", "", false
  	}
  
- 	var dstIP string
-@@ -373,30 +444,14 @@ func (m *ProcessNameMatcher) Apply(ctx routing.Context) bool {
- 		dstPort = uint16(ctx.GetTargetPort())
+ 	if resolved, ok := ctx.(*ResolvableContext); ok {
+@@ -368,30 +439,14 @@ func (m *ProcessNameMatcher) Apply(ctx routing.Context) bool {
+ 			dstIP, dstPort = dst.Address.IP().String(), uint16(dst.Port)
+ 		}
  	}
- 
--	pid, name, absPath, err := net.FindProcess(network, srcIP, uint16(srcPort), dstIP, uint16(dstPort))
-+	pid, name, absPath, err := net.FindProcessCached(network, srcIP, uint16(srcPort), dstIP, uint16(dstPort))
+-	pid, name, absPath, err := net.FindProcess(network, srcIP, srcPort, dstIP, dstPort)
++	pid, name, absPath, err := net.FindProcessCached(network, srcIP, srcPort, dstIP, dstPort)
  	if err != nil {
  		if err != net.ErrNotLocal {
  			errors.LogError(context.Background(), "Unables to find local process name: ", err)
@@ -252,13 +254,13 @@ index 99ab6eb..06cc5fb 100644
 +	return pid, trimExe(name), absPath, true
  }
  
- // originalTargetIP is the address the connection was opened to, before
+ // LocalOSMatcher matches the operating system Xray itself is running on. That never
 diff --git a/app/router/condition_process_test.go b/app/router/condition_process_test.go
 new file mode 100644
-index 0000000..e152a8c
+index 0000000..03da0c9
 --- /dev/null
 +++ b/app/router/condition_process_test.go
-@@ -0,0 +1,98 @@
+@@ -0,0 +1,99 @@
 +//go:build windows || linux || darwin
 +
 +package router_test
@@ -271,9 +273,9 @@ index 0000000..e152a8c
 +	"testing"
 +
 +	. "github.com/xtls/xray-core/app/router"
++	routing_session "github.com/xtls/xray-core/app/router/session"
 +	"github.com/xtls/xray-core/common/net"
 +	"github.com/xtls/xray-core/common/session"
-+	routing_session "github.com/xtls/xray-core/features/routing/session"
 +)
 +
 +// keqdroid patch, see tool/patches/xray-desktop-process.patch. The test opens a
@@ -298,7 +300,8 @@ index 0000000..e152a8c
 +	return &routing_session.Context{
 +		Inbound: &session.Inbound{Source: net.DestinationFromAddr(c.LocalAddr())},
 +		Outbound: &session.Outbound{
-+			Target: net.DestinationFromAddr(c.RemoteAddr()),
++			Target:         net.DestinationFromAddr(c.RemoteAddr()),
++			OriginalTarget: net.DestinationFromAddr(c.RemoteAddr()),
 +		},
 +	}
 +}
@@ -418,7 +421,7 @@ index 204212d..bd92523 100644
  
 diff --git a/common/net/find_process_cached.go b/common/net/find_process_cached.go
 new file mode 100644
-index 0000000..ee0b808
+index 0000000..64ea97d
 --- /dev/null
 +++ b/common/net/find_process_cached.go
 @@ -0,0 +1,66 @@
@@ -490,7 +493,7 @@ index 0000000..ee0b808
 +}
 diff --git a/common/net/find_process_cached_test.go b/common/net/find_process_cached_test.go
 new file mode 100644
-index 0000000..f4055e9
+index 0000000..9a4f58f
 --- /dev/null
 +++ b/common/net/find_process_cached_test.go
 @@ -0,0 +1,44 @@

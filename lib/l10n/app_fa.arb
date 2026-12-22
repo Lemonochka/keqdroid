@@ -224,7 +224,7 @@
   "settingsXrayMuxEnable": "فعال‌سازی Mux",
   "settingsXrayMuxEnableHint": "چند اتصال درون یک اتصال: دست‌دادن کمتر، اما معمولاً در دانلود و تست سرعت بدتر است.",
   "settingsXrayMuxParamsTitle": "تعداد جریان در هر اتصال",
-  "settingsXrayMuxParamsHint": "\u200e-1\u200e یعنی بدون مالتی‌پلکس. TCP تا 128، UDP تا 1024.",
+  "settingsXrayMuxParamsHint": "\u200e-1\u200e مالتی‌پلکس TCP را خاموش می‌کند. TCP تا 128، UDP تا 1024 (0 برای UDP مخزن مشترک با TCP).",
   "settingsXrayMuxConcurrency": "جریان‌های TCP",
   "settingsXrayMuxXudpConcurrency": "جریان‌های UDP (XUDP)",
   "settingsXrayMuxUdp443Title": "QUIC (UDP/443)",

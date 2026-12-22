@@ -488,7 +488,7 @@
   "settingsXrayMuxEnable": "Включить Mux",
   "settingsXrayMuxEnableHint": "Несколько соединений внутри одного: меньше рукопожатий, но на загрузках и замерах скорости обычно хуже.",
   "settingsXrayMuxParamsTitle": "Потоков в одном соединении",
-  "settingsXrayMuxParamsHint": "-1 отключает мультиплексирование. TCP до 128, UDP до 1024.",
+  "settingsXrayMuxParamsHint": "-1 отключает мультиплексирование TCP. TCP до 128, UDP до 1024 (0 у UDP: общий пул с TCP).",
   "settingsXrayMuxConcurrency": "TCP-потоки",
   "settingsXrayMuxXudpConcurrency": "UDP-потоки (XUDP)",
   "settingsXrayMuxUdp443Title": "QUIC (UDP/443)",

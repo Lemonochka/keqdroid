@@ -1364,7 +1364,7 @@ abstract class AppLocalizations {
   /// No description provided for @settingsXrayMuxParamsHint.
   ///
   /// In en, this message translates to:
-  /// **'-1 turns multiplexing off. TCP up to 128, UDP up to 1024.'**
+  /// **'-1 turns off TCP multiplexing. TCP up to 128, UDP up to 1024 (0 for UDP shares the TCP pool).'**
   String get settingsXrayMuxParamsHint;
 
   /// No description provided for @settingsXrayMuxConcurrency.

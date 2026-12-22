@@ -12,7 +12,9 @@ Implements the multiplexed 8-byte binary protocol (opcodes 0x01..0x08) with a
 matches and normal-mode DNS IP-to-host recovery. Applies after the existing
 mihomo-*.patch set (including mihomo-geodata-memory.patch).
 
-Built by tool/build_mihomo.ps1. Checked against mihomo v1.19.34.
+Built by tool/build_mihomo.ps1. Checked against mihomo v1.19.35. ResetConnection detaches
+r.group under groupMu instead of Group.Reset so late answers fail the group == r.group check.
+
 diff --git a/adapter/outbound/base.go b/adapter/outbound/base.go
 index d6942ba..105bb7d 100644
 --- a/adapter/outbound/base.go
@@ -27,20 +29,21 @@ index d6942ba..105bb7d 100644
  			return fmt.Errorf("can't resolve ip: %w", err)
  		}
 diff --git a/adapter/outbound/direct.go b/adapter/outbound/direct.go
-index 1e2b2ef..662a5ca 100644
+index 57653b7..f647600 100644
 --- a/adapter/outbound/direct.go
 +++ b/adapter/outbound/direct.go
-@@ -2,14 +2,28 @@ package outbound
+@@ -2,16 +2,29 @@ package outbound
  
  import (
  	"context"
 +	"errors"
  	"fmt"
 +	"net"
-+	"net/netip"
+ 	"net/netip"
+ 	"runtime"
  
-+	"github.com/metacubex/mihomo/component/geobridge"
  	"github.com/metacubex/mihomo/component/dialer"
++	"github.com/metacubex/mihomo/component/geobridge"
  	"github.com/metacubex/mihomo/component/loopback"
  	"github.com/metacubex/mihomo/component/resolver"
  	C "github.com/metacubex/mihomo/constant"
@@ -59,7 +62,7 @@ index 1e2b2ef..662a5ca 100644
  type Direct struct {
  	*Base
  	loopBack *loopback.Detector
-@@ -22,26 +36,43 @@ type DirectOption struct {
+@@ -24,26 +37,43 @@ type DirectOption struct {
  
  // DialContext implements C.ProxyAdapter
  func (d *Direct) DialContext(ctx context.Context, metadata *C.Metadata) (C.Conn, error) {
@@ -102,10 +105,10 @@ index 1e2b2ef..662a5ca 100644
 +	if isDirectSyntheticOrPoolFakeIP(metadata.DstIP) {
 +		return nil, errDirectSyntheticFakeIP
 +	}
- 	pc, err := dialer.NewDialer(d.DialOptions()...).ListenPacket(ctx, "udp", "", metadata.AddrPort())
+ 	packetDialer := dialer.NewDialer(d.DialOptions()...)
+ 	pc, err := packetDialer.ListenPacket(ctx, "udp", "", metadata.AddrPort())
  	if err != nil {
- 		return nil, err
-@@ -50,8 +81,9 @@ func (d *Direct) ListenPacketContext(ctx context.Context, metadata *C.Metadata)
+@@ -67,8 +97,9 @@ func (d *Direct) ListenPacketContext(ctx context.Context, metadata *C.Metadata)
  }
  
  func (d *Direct) ResolveUDP(ctx context.Context, metadata *C.Metadata) error {
@@ -231,10 +234,10 @@ index 3c7b1e6..3ba07de 100644
  		ip, err := resolveIPWithResolver(ctx, metadata.Host, o.prefer, r)
  		if err != nil {
 diff --git a/adapter/outbound/tailscale.go b/adapter/outbound/tailscale.go
-index 2d487da..de2d36e 100644
+index 3f862a3..75187e2 100644
 --- a/adapter/outbound/tailscale.go
 +++ b/adapter/outbound/tailscale.go
-@@ -166,7 +166,7 @@ func NewTailscale(option TailscaleOption) (*Tailscale, error) {
+@@ -172,7 +172,7 @@ func NewTailscale(option TailscaleOption) (*Tailscale, error) {
  		ExtraRootCAs: ca.GetCertPool(),
  		LookupHook: func(ctx context.Context, host string) ([]netip.Addr, error) {
  			log.Debugln("[Tailscale](%s) LookupHook: start lookup %s", option.Name, host)
@@ -5179,7 +5182,7 @@ index 0000000..2d1793b
 +	return LoadSnapshot().DefaultResolver
 +}
 diff --git a/config/config.go b/config/config.go
-index 3a79f5b..84e3a96 100644
+index a08b13e..9568f8e 100644
 --- a/config/config.go
 +++ b/config/config.go
 @@ -20,6 +20,7 @@ import (
@@ -5243,7 +5246,7 @@ index 3a79f5b..84e3a96 100644
  }
  
  // Inbound config
-@@ -475,6 +476,7 @@ type RawConfig struct {
+@@ -477,6 +478,7 @@ type RawConfig struct {
  	TLS           RawTLS                    `yaml:"tls" json:"tls"`
  
  	ClashForAndroid RawClashForAndroid `yaml:"clash-for-android" json:"clash-for-android"`
@@ -5251,7 +5254,7 @@ index 3a79f5b..84e3a96 100644
  }
  
  // Parse config
-@@ -688,6 +690,13 @@ func ParseRawConfig(rawCfg *RawConfig) (*Config, error) {
+@@ -690,6 +692,13 @@ func ParseRawConfig(rawCfg *RawConfig) (*Config, error) {
  	config.Proxies = proxies
  	config.Providers = providers
  
@@ -5265,7 +5268,7 @@ index 3a79f5b..84e3a96 100644
  	listeners, err := parseListeners(rawCfg)
  	if err != nil {
  		return nil, err
-@@ -797,21 +806,21 @@ func parseGeneral(cfg *RawConfig) (*General, error) {
+@@ -799,21 +808,21 @@ func parseGeneral(cfg *RawConfig) (*General, error) {
  			ASN:     cfg.GeoXUrl.ASN,
  			GeoSite: cfg.GeoXUrl.GeoSite,
  		},
@@ -5301,7 +5304,7 @@ index 3a79f5b..84e3a96 100644
  	}, nil
  }
  
-@@ -886,6 +895,31 @@ func parseTLS(cfg *RawConfig) (*TLS, error) {
+@@ -888,6 +897,31 @@ func parseTLS(cfg *RawConfig) (*TLS, error) {
  	}, nil
  }
  
@@ -5418,7 +5421,7 @@ index 0000000..0197788
 +	}
 +}
 diff --git a/dns/enhancer.go b/dns/enhancer.go
-index 9cf3e19..eb31159 100644
+index ab097a0..0541609 100644
 --- a/dns/enhancer.go
 +++ b/dns/enhancer.go
 @@ -3,13 +3,17 @@ package dns
@@ -5434,12 +5437,12 @@ index 9cf3e19..eb31159 100644
  )
  
  type ResolverEnhancer struct {
-+	leaseMu       sync.RWMutex
-+	retired       bool
- 	ipv6          bool
- 	mode          C.DNSMode
- 	fakeIPPool    *fakeip.Pool
-@@ -88,6 +92,26 @@ func (h *ResolverEnhancer) IsFakeBroadcastIP(ip netip.Addr) bool {
++	leaseMu              sync.RWMutex
++	retired              bool
+ 	ipv6                 bool
+ 	mode                 C.DNSMode
+ 	fakeIPPool           *fakeip.Pool
+@@ -89,6 +93,26 @@ func (h *ResolverEnhancer) IsFakeBroadcastIP(ip netip.Addr) bool {
  	return false
  }
  
@@ -5466,7 +5469,7 @@ index 9cf3e19..eb31159 100644
  func (h *ResolverEnhancer) FindHostByIP(ip netip.Addr) (string, bool) {
  	if pool := h.fakeIPPool; pool != nil {
  		if host, existed := pool.LookBack(ip); existed {
-@@ -135,15 +159,25 @@ func (h *ResolverEnhancer) FlushFakeIP() error {
+@@ -136,15 +160,25 @@ func (h *ResolverEnhancer) FlushFakeIP() error {
  }
  
  func (h *ResolverEnhancer) PatchFrom(o *ResolverEnhancer) {
@@ -5495,7 +5498,7 @@ index 9cf3e19..eb31159 100644
  		h.fakeIPPool6.CloneFrom(o.fakeIPPool6)
  	}
  }
-@@ -175,6 +209,13 @@ func NewEnhancer(cfg EnhancerConfig) *ResolverEnhancer {
+@@ -177,6 +211,13 @@ func NewEnhancer(cfg EnhancerConfig) *ResolverEnhancer {
  		useHosts: cfg.UseHosts,
  	}
  
@@ -5510,7 +5513,7 @@ index 9cf3e19..eb31159 100644
  		e.fakeIPPool = cfg.FakeIPPool
  		if cfg.IPv6 {
 diff --git a/dns/middleware.go b/dns/middleware.go
-index fa6cb68..7139c93 100644
+index cdf95c8..79b40bd 100644
 --- a/dns/middleware.go
 +++ b/dns/middleware.go
 @@ -1,12 +1,12 @@
@@ -5560,15 +5563,15 @@ index fa6cb68..7139c93 100644
  			var rr D.RR
  			switch q.Qtype {
  			case D.TypeA:
-@@ -238,7 +246,7 @@ func newHandler(resolver resolver.Resolver, mapper *ResolverEnhancer) handler {
- 	}
+@@ -239,7 +247,7 @@ func newHandler(resolver resolver.Resolver, mapper *ResolverEnhancer) handler {
  
+ 	disableMapping := false
  	if mapper.mode == C.DNSFakeIP {
 -		middlewares = append(middlewares, withFakeIP(mapper.fakeIPSkipper, mapper.fakeIPPool, mapper.fakeIPPool6, mapper.fakeIPTTL))
 +		middlewares = append(middlewares, withFakeIP(mapper))
+ 		disableMapping = mapper.fakeIPDisableMapping
  	}
  
- 	if mapper.mode != C.DNSNormal {
 diff --git a/dns/rcode.go b/dns/rcode.go
 index 901d101..f4a41da 100644
 --- a/dns/rcode.go
@@ -5582,7 +5585,7 @@ index 901d101..f4a41da 100644
  	m.Rcode = r.rcode
  	return m, nil
 diff --git a/dns/resolver.go b/dns/resolver.go
-index b8742f2..504bc57 100644
+index eb3f356..a9e9a5d 100644
 --- a/dns/resolver.go
 +++ b/dns/resolver.go
 @@ -4,11 +4,13 @@ import (
@@ -5679,7 +5682,18 @@ index b8742f2..504bc57 100644
  	}
  }
  
-@@ -404,6 +426,9 @@ func (r *Resolver) ResetConnection() {
+@@ -401,19 +423,27 @@ func (r *Resolver) ResetConnection() {
+ 		// The network changed: lookups still in flight went out on the old network and may never be
+ 		// answered. Forget them before resetting the clients, which can block (DoH waits for clientMu),
+ 		// so new requests start a fresh lookup right away instead of joining the old ones.
+-		r.group.Reset()
++		// Detach the group instead of Reset(): in-flight lookups check group == r.group before caching.
++		r.groupMu.Lock()
++		r.group = nil
++		r.groupMu.Unlock()
+ 		for _, c := range r.main {
+ 			c.ResetConnection()
+ 		}
  		for _, c := range r.fallback {
  			c.ResetConnection()
  		}
@@ -5689,7 +5703,16 @@ index b8742f2..504bc57 100644
  		if dr := r.defaultResolver; dr != nil {
  			dr.ResetConnection()
  		}
-@@ -534,6 +559,7 @@ func NewResolver(config Config) (rs Resolvers) {
+ 		// Forget them again after: a lookup that started while the clients were being reset may be using
+ 		// a connection from before the change, and requests made after ResetConnection must not join it.
+-		r.group.Reset()
++		r.groupMu.Lock()
++		r.group = nil
++		r.groupMu.Unlock()
+ 	}
+ }
+ 
+@@ -541,6 +571,7 @@ func NewResolver(config Config) (rs Resolvers) {
  		NameServer
  		dnsClient
  	}
@@ -5697,7 +5720,7 @@ index b8742f2..504bc57 100644
  	cacheTransform := func(nameserver []NameServer) (result []dnsClient) {
  	LOOP:
  		for _, ns := range nameserver {
-@@ -555,6 +581,9 @@ func NewResolver(config Config) (rs Resolvers) {
+@@ -562,6 +593,9 @@ func NewResolver(config Config) (rs Resolvers) {
  					continue
  				}
  				dc = built[0]
@@ -5707,7 +5730,7 @@ index b8742f2..504bc57 100644
  			}
  			nameServerCache = append(nameServerCache, struct {
  				NameServer
-@@ -599,7 +628,6 @@ func NewResolver(config Config) (rs Resolvers) {
+@@ -606,7 +640,6 @@ func NewResolver(config Config) (rs Resolvers) {
  		main:        cacheTransform(config.Main),
  		cache:       config.newCache(),
  		ipv6Timeout: time.Duration(config.IPv6Timeout) * time.Millisecond,
@@ -5715,7 +5738,7 @@ index b8742f2..504bc57 100644
  	}
  	r.defaultResolver = defaultResolver
  	rs.Resolver = r
-@@ -610,7 +638,6 @@ func NewResolver(config Config) (rs Resolvers) {
+@@ -617,7 +650,6 @@ func NewResolver(config Config) (rs Resolvers) {
  			main:        cacheTransform(config.ProxyServer),
  			cache:       config.newCache(),
  			ipv6Timeout: time.Duration(config.IPv6Timeout) * time.Millisecond,
@@ -5723,7 +5746,7 @@ index b8742f2..504bc57 100644
  		}
  	}
  
-@@ -621,9 +648,6 @@ func NewResolver(config Config) (rs Resolvers) {
+@@ -628,9 +660,6 @@ func NewResolver(config Config) (rs Resolvers) {
  			cache:       config.newCache(),
  			ipv6Timeout: time.Duration(config.IPv6Timeout) * time.Millisecond,
  		}
@@ -5733,7 +5756,7 @@ index b8742f2..504bc57 100644
  	}
  
  	if len(config.Fallback) != 0 {
-@@ -632,6 +656,17 @@ func NewResolver(config Config) (rs Resolvers) {
+@@ -639,6 +668,17 @@ func NewResolver(config Config) (rs Resolvers) {
  		r.fallbackDomainFilters = config.FallbackDomainFilter
  		r.fallbackLazyQuery = config.FallbackLazyQuery
  	}
@@ -6517,7 +6540,7 @@ index 0a0c6e4..f0630c5 100644
  		fast.Go(func() (*D.Msg, error) {
  			log.Debugln("[DNS] resolve %s %s from %s", domain, qTypeStr, client.Address())
 diff --git a/hub/executor/executor.go b/hub/executor/executor.go
-index 2933aef..78e3dfc 100644
+index 2597f10..5e8bc3f 100644
 --- a/hub/executor/executor.go
 +++ b/hub/executor/executor.go
 @@ -157,7 +157,7 @@ func GetGeneral() *config.General {
@@ -6542,7 +6565,7 @@ index 2933aef..78e3dfc 100644
  		dns.ReCreateServer("", nil, nil)
  		return
  	}
-@@ -276,36 +272,31 @@ func updateDNS(c *config.DNS, generalIPv6 bool) {
+@@ -277,36 +273,31 @@ func updateDNS(c *config.DNS, generalIPv6 bool) {
  	})
  
  	// reuse cache of old host mapper
@@ -6587,7 +6610,7 @@ index 2933aef..78e3dfc 100644
  }
  
  func updateProxies(proxies map[string]C.Proxy, providers map[string]P.ProxyProvider) {
-@@ -397,7 +388,7 @@ func updateGeneral(general *config.General, logging bool) {
+@@ -398,7 +389,7 @@ func updateGeneral(general *config.General, logging bool) {
  	tunnel.SetUDPPerExit(general.KeqdroidUDPPerExit)
  	sing_tun.SetOwnerGuard(general.KeqdroidOwnerGuard)
  	sing_tun.SetTunCloseIPv6(general.KeqdroidTunCloseIPv6)
@@ -9689,7 +9712,7 @@ index 0000000..75316c6
 +	}
 +}
 diff --git a/tunnel/tunnel.go b/tunnel/tunnel.go
-index f461222..bde9153 100644
+index 1f54b4b..6190f26 100644
 --- a/tunnel/tunnel.go
 +++ b/tunnel/tunnel.go
 @@ -10,11 +10,13 @@ import (
@@ -9770,11 +9793,12 @@ index f461222..bde9153 100644
  	return listeners
  }
  
-@@ -209,20 +225,27 @@ func UpdateRules(newRules []C.Rule, newSubRule map[string][]C.Rule, rp map[strin
- 	ruleProviders = rp
+@@ -212,21 +228,28 @@ func UpdateRules(newRules []C.Rule, newSubRule map[string][]C.Rule, newRuleProvi
+ 	ruleProviders = newRuleProviders
  	subRules = newSubRule
  	configMux.Unlock()
 +	clearUDPExits()
+ 	return
  }
  
  // Proxies return all proxies
@@ -9798,15 +9822,15 @@ index f461222..bde9153 100644
  	return ruleProviders
  }
  
-@@ -232,6 +255,7 @@ func UpdateProxies(newProxies map[string]C.Proxy, newProviders map[string]P.Prox
+@@ -238,6 +261,7 @@ func UpdateProxies(newProxies map[string]C.Proxy, newProviders map[string]P.Prox
  	proxies = newProxies
  	providers = newProviders
  	configMux.Unlock()
 +	clearUDPExits()
+ 	return
  }
  
- func UpdateListeners(newListeners map[string]C.InboundListener) {
-@@ -249,12 +273,18 @@ func UpdateSniffer(dispatcher *sniffer.Dispatcher) {
+@@ -256,12 +280,18 @@ func UpdateSniffer(dispatcher *sniffer.Dispatcher) {
  
  // Mode return current mode
  func Mode() TunnelMode {
@@ -9826,7 +9850,7 @@ index f461222..bde9153 100644
  }
  
  func FindProcessMode() process.FindProcessMode {
-@@ -297,7 +327,7 @@ func preHandleMetadata(metadata *C.Metadata) error {
+@@ -304,7 +334,7 @@ func preHandleMetadata(metadata *C.Metadata) error {
  				// only clear dstIP if it is confirmed to be a fake IP
  				metadata.DstIP = netip.Addr{}
  				metadata.DNSMode = C.DNSFakeIP
@@ -9835,7 +9859,7 @@ index f461222..bde9153 100644
  				// redir-host should lookup the hosts
  				metadata.DstIP, _ = node.RandIP()
  			} else if node != nil && node.IsDomain {
-@@ -306,7 +336,7 @@ func preHandleMetadata(metadata *C.Metadata) error {
+@@ -313,7 +343,7 @@ func preHandleMetadata(metadata *C.Metadata) error {
  		} else if resolver.IsFakeIP(metadata.DstIP) {
  			return fmt.Errorf("fake DNS record %s missing", metadata.DstIP)
  		}
@@ -9844,7 +9868,7 @@ index f461222..bde9153 100644
  		// try use domain mapping
  		metadata.Host = node.Domain
  	}
-@@ -316,8 +346,10 @@ func preHandleMetadata(metadata *C.Metadata) error {
+@@ -323,8 +353,10 @@ func preHandleMetadata(metadata *C.Metadata) error {
  
  func resolveMetadata(metadata *C.Metadata) (proxy C.Proxy, rule C.Rule, err error) {
  	if metadata.SpecialProxy != "" {
@@ -9855,7 +9879,7 @@ index f461222..bde9153 100644
  		if !exist {
  			err = fmt.Errorf("proxy %s not found", metadata.SpecialProxy)
  		}
-@@ -328,7 +360,7 @@ func resolveMetadata(metadata *C.Metadata) (proxy C.Proxy, rule C.Rule, err erro
+@@ -335,7 +367,7 @@ func resolveMetadata(metadata *C.Metadata) (proxy C.Proxy, rule C.Rule, err erro
  		attemptProcessLookup = metadata.Type != C.INNER
  	)
  
@@ -9864,7 +9888,7 @@ index f461222..bde9153 100644
  		metadata.DstIP, _ = node.RandIP()
  		resolved = true
  	}
-@@ -377,7 +409,9 @@ func resolveMetadata(metadata *C.Metadata) (proxy C.Proxy, rule C.Rule, err erro
+@@ -384,7 +416,9 @@ func resolveMetadata(metadata *C.Metadata) (proxy C.Proxy, rule C.Rule, err erro
  			}
  		},
  		CheckPassRule: func(adapterName string) bool {
@@ -9874,7 +9898,7 @@ index f461222..bde9153 100644
  			if !ok {
  				return false
  			}
-@@ -398,11 +432,15 @@ func resolveMetadata(metadata *C.Metadata) (proxy C.Proxy, rule C.Rule, err erro
+@@ -405,11 +439,15 @@ func resolveMetadata(metadata *C.Metadata) (proxy C.Proxy, rule C.Rule, err erro
  		helper.FindProcess = nil
  	}
  
@@ -9891,7 +9915,7 @@ index f461222..bde9153 100644
  	// Rule
  	default:
  		proxy, rule, err = match(metadata, helper)
-@@ -424,44 +462,132 @@ func processUDP(queue chan C.PacketAdapter) {
+@@ -431,44 +469,132 @@ func processUDP(queue chan C.PacketAdapter) {
  // session (one external port for P2P), and an address that the rules send
  // elsewhere gets its own. Off by default: P2P whose peer and STUN server the
  // rules send to different exits no longer gets through directly.
@@ -10048,7 +10072,7 @@ index f461222..bde9153 100644
  }
  
  func handleUDPConn(packet C.PacketAdapter) {
-@@ -478,34 +604,84 @@ func handleUDPConn(packet C.PacketAdapter) {
+@@ -485,34 +611,84 @@ func handleUDPConn(packet C.PacketAdapter) {
  	}
  	fixMetadata(metadata) // fix some metadata not set via metadata.SetRemoteAddr or metadata.SetRemoteAddress
  
@@ -10140,7 +10164,7 @@ index f461222..bde9153 100644
  
  			proxy, rule, err := resolveMetadata(metadata)
  			if err != nil {
-@@ -513,26 +689,109 @@ func handleUDPConn(packet C.PacketAdapter) {
+@@ -520,26 +696,109 @@ func handleUDPConn(packet C.PacketAdapter) {
  				return nil, nil, err
  			}
  
@@ -10252,7 +10276,7 @@ index f461222..bde9153 100644
  			return pc, writeBackProxy, nil
  		}
  
-@@ -540,7 +799,10 @@ func handleUDPConn(packet C.PacketAdapter) {
+@@ -547,7 +806,10 @@ func handleUDPConn(packet C.PacketAdapter) {
  			pc, proxy, err := dial()
  			if err != nil {
  				sender.Close()
@@ -10264,7 +10288,7 @@ index f461222..bde9153 100644
  				return
  			}
  			sender.Process(pc, proxy)
-@@ -566,36 +828,58 @@ func handleTCPConn(connCtx C.ConnContext) {
+@@ -573,36 +835,58 @@ func handleTCPConn(connCtx C.ConnContext) {
  	}
  	fixMetadata(metadata) // fix some metadata not set via metadata.SetRemoteAddr or metadata.SetRemoteAddress
  
@@ -10339,7 +10363,7 @@ index f461222..bde9153 100644
  			_, _ = conn.Peek(1)
  			_ = conn.SetReadDeadline(time.Time{})
  		}()
-@@ -607,10 +891,100 @@ func handleTCPConn(connCtx C.ConnContext) {
+@@ -614,10 +898,100 @@ func handleTCPConn(connCtx C.ConnContext) {
  		return
  	}
  
@@ -10442,7 +10466,7 @@ index f461222..bde9153 100644
  				dialMetadata.DstIP = dstIp
  				dialMetadata.DNSMode = C.DNSHosts
  				dialMetadata = dialMetadata.Pure()
-@@ -621,9 +995,21 @@ func handleTCPConn(connCtx C.ConnContext) {
+@@ -628,9 +1002,21 @@ func handleTCPConn(connCtx C.ConnContext) {
  	var peekBytes []byte
  	var peekLen int
  
@@ -10465,7 +10489,7 @@ index f461222..bde9153 100644
  		remoteConn, err = proxy.DialContext(ctx, dialMetadata)
  		if err != nil {
  			return
-@@ -658,10 +1044,48 @@ func handleTCPConn(connCtx C.ConnContext) {
+@@ -665,10 +1051,48 @@ func handleTCPConn(connCtx C.ConnContext) {
  		logMetadataErr(metadata, rule, proxy, err)
  	})
  	if err != nil {
@@ -10514,7 +10538,7 @@ index f461222..bde9153 100644
  	remoteConn = statistic.NewTCPTracker(remoteConn, statistic.DefaultManager, metadata, rule, int64(peekLen), 0, true)
  	defer func(remoteConn C.Conn) {
  		_ = remoteConn.Close()
-@@ -683,6 +1107,7 @@ func logMetadataErr(metadata *C.Metadata, rule C.Rule, proxy C.ProxyAdapter, err
+@@ -690,6 +1114,7 @@ func logMetadataErr(metadata *C.Metadata, rule C.Rule, proxy C.ProxyAdapter, err
  }
  
  func logMetadata(metadata *C.Metadata, rule C.Rule, remoteConn C.Connection) {
@@ -10522,7 +10546,7 @@ index f461222..bde9153 100644
  	switch {
  	case metadata.SpecialProxy != "":
  		log.Infoln("[%s] %s --> %s using %s", strings.ToUpper(metadata.NetWork.String()), metadata.SourceDetail(), metadata.RemoteAddress(), remoteConn.Chains().String())
-@@ -692,9 +1117,9 @@ func logMetadata(metadata *C.Metadata, rule C.Rule, remoteConn C.Connection) {
+@@ -699,9 +1124,9 @@ func logMetadata(metadata *C.Metadata, rule C.Rule, remoteConn C.Connection) {
  		} else {
  			log.Infoln("[%s] %s --> %s match %s using %s", strings.ToUpper(metadata.NetWork.String()), metadata.SourceDetail(), metadata.RemoteAddress(), rule.RuleType().String(), remoteConn.Chains().String())
  		}
@@ -10534,7 +10558,7 @@ index f461222..bde9153 100644
  		log.Infoln("[%s] %s --> %s using DIRECT", strings.ToUpper(metadata.NetWork.String()), metadata.SourceDetail(), metadata.RemoteAddress())
  	default:
  		log.Infoln("[%s] %s --> %s doesn't match any rule using %s", strings.ToUpper(metadata.NetWork.String()), metadata.SourceDetail(), metadata.RemoteAddress(), remoteConn.Chains().String())
-@@ -702,17 +1127,25 @@ func logMetadata(metadata *C.Metadata, rule C.Rule, remoteConn C.Connection) {
+@@ -709,17 +1134,25 @@ func logMetadata(metadata *C.Metadata, rule C.Rule, remoteConn C.Connection) {
  }
  
  func match(metadata *C.Metadata, helper C.RuleMatchHelper) (C.Proxy, C.Rule, error) {
@@ -10565,7 +10589,7 @@ index f461222..bde9153 100644
  				if !ok {
  					continue
  				}
-@@ -756,17 +1189,7 @@ func match(metadata *C.Metadata, helper C.RuleMatchHelper) (C.Proxy, C.Rule, err
+@@ -763,17 +1196,7 @@ func match(metadata *C.Metadata, helper C.RuleMatchHelper) (C.Proxy, C.Rule, err
  			log.Debugln("[Rule] rematch proxy %s update metadata to rematch-name=%q sub-rule=%q", rematchProxy.Name(), metadata.InName, metadata.SpecialRules)
  			continue
  		}
@@ -10584,7 +10608,7 @@ index f461222..bde9153 100644
  	}
  }
  
-@@ -783,6 +1206,9 @@ func shouldStopRetry(err error) bool {
+@@ -790,6 +1213,9 @@ func shouldStopRetry(err error) bool {
  	if errors.Is(err, loopback.ErrReject) {
  		return true
  	}
@@ -10594,7 +10618,7 @@ index f461222..bde9153 100644
  	return false
  }
  
-@@ -808,3 +1234,217 @@ func retry[T any](ctx context.Context, ft func(context.Context) (T, error), fe f
+@@ -815,3 +1241,217 @@ func retry[T any](ctx context.Context, ft func(context.Context) (T, error), fe f
  	}
  	return
  }

@@ -22,7 +22,7 @@ declaring the same revision as the Xray we ship beside it is accurate.
 Keep this number in step with the bundled libxray.so when the core is updated.
 
 diff --git a/component/tls/reality.go b/component/tls/reality.go
-index ff6a0a3..16743af 100644
+index ff6a0a3..04998fb 100644
 --- a/component/tls/reality.go
 +++ b/component/tls/reality.go
 @@ -71,9 +71,12 @@ func GetRealityConn(ctx context.Context, conn net.Conn, fingerprint UClientHello
@@ -33,11 +33,11 @@ index ff6a0a3..16743af 100644
 -		hello.SessionId[1] = 8
 -		hello.SessionId[2] = 2
 +		// keqdroid: REALITY revision we speak, matching the bundled Xray
-+		// (libxray.so 26.10.10). Upstream hardcodes 1.8.2, which servers with
++		// (libxray.so 26.12.22). Upstream hardcodes 1.8.2, which servers with
 +		// `minClient` set reject as an ancient client.
 +		hello.SessionId[0] = 26
-+		hello.SessionId[1] = 10
-+		hello.SessionId[2] = 10
++		hello.SessionId[1] = 12
++		hello.SessionId[2] = 22
  
  		//log.Debugln("REALITY hello.sessionId[:16]: %v", hello.SessionId[:16])
  

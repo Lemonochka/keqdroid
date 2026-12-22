@@ -21,11 +21,10 @@ so echo requests cannot leave via a raw ip6:ipv6-icmp socket when IPv6 is closed
 
 Applies after xray-owner-guard.patch (file names sort that way).
 
-Built by tool/build_xray_cores.ps1. Checked against xray-core v26.11.9.
-
+Built by tool/build_xray_cores.ps1. Checked against xray-core v26.12.22
 diff --git a/app/router/match_rule_tag_ipv6_test.go b/app/router/match_rule_tag_ipv6_test.go
 new file mode 100644
-index 0000000..d916a45
+index 0000000..39b5be3
 --- /dev/null
 +++ b/app/router/match_rule_tag_ipv6_test.go
 @@ -0,0 +1,64 @@
@@ -37,12 +36,12 @@ index 0000000..d916a45
 +
 +	"github.com/golang/mock/gomock"
 +	. "github.com/xtls/xray-core/app/router"
++	routing_session "github.com/xtls/xray-core/app/router/session"
++	"github.com/xtls/xray-core/app/routing"
 +	"github.com/xtls/xray-core/common"
 +	"github.com/xtls/xray-core/common/geodata"
 +	"github.com/xtls/xray-core/common/net"
 +	"github.com/xtls/xray-core/common/session"
-+	"github.com/xtls/xray-core/features/routing"
-+	routing_session "github.com/xtls/xray-core/features/routing/session"
 +	"github.com/xtls/xray-core/testing/mocks"
 +)
 +
@@ -95,17 +94,17 @@ index 0000000..d916a45
 +}
 diff --git a/proxy/tun/refuse_rule.go b/proxy/tun/refuse_rule.go
 new file mode 100644
-index 0000000..d8f01e3
+index 0000000..027b7c1
 --- /dev/null
 +++ b/proxy/tun/refuse_rule.go
 @@ -0,0 +1,33 @@
 +package tun
 +
 +import (
++	routing_session "github.com/xtls/xray-core/app/router/session"
++	"github.com/xtls/xray-core/app/routing"
 +	"github.com/xtls/xray-core/common/net"
 +	"github.com/xtls/xray-core/common/session"
-+	"github.com/xtls/xray-core/features/routing"
-+	routing_session "github.com/xtls/xray-core/features/routing/session"
 +)
 +
 +// keqdroid, see tool/patches/xray-tun-refuse-before-handshake.patch: the rule
@@ -124,7 +123,7 @@ index 0000000..d8f01e3
 +	if t.instance == nil {
 +		return false
 +	}
-+	router, _ := t.instance.GetFeature(routing.RouterType()).(tagRouter)
++	router := t.instance.Router
 +	if router == nil || !router.HasRuleTag(refusedRuleTag) {
 +		return false
 +	}
@@ -134,7 +133,7 @@ index 0000000..d8f01e3
 +}
 diff --git a/proxy/tun/refuse_rule_test.go b/proxy/tun/refuse_rule_test.go
 new file mode 100644
-index 0000000..1169ec2
+index 0000000..97142ef
 --- /dev/null
 +++ b/proxy/tun/refuse_rule_test.go
 @@ -0,0 +1,69 @@
@@ -208,7 +207,7 @@ index 0000000..1169ec2
 +	}
 +}
 diff --git a/proxy/tun/stack.go b/proxy/tun/stack.go
-index 3291516..01ac8f8 100644
+index 198fc35..0006e14 100644
 --- a/proxy/tun/stack.go
 +++ b/proxy/tun/stack.go
 @@ -95,6 +95,14 @@ type stack struct {
@@ -234,7 +233,7 @@ index 3291516..01ac8f8 100644
  		}
  		s.udp = newUdpConnectionHandler(s.handle, s.writeUDP, exitOf)
  	}
-@@ -352,6 +361,17 @@ func (s *stack) handleTCP(p packet) {
+@@ -361,6 +370,17 @@ func (s *stack) handleTCP(p packet) {
  		return
  	}
  
@@ -252,7 +251,7 @@ index 3291516..01ac8f8 100644
  	if s.opening.Load() >= tcpOpening {
  		return
  	}
-@@ -633,6 +653,15 @@ func (s *stack) handleICMP(p packet) {
+@@ -642,6 +662,15 @@ func (s *stack) handleICMP(p packet) {
  		// a stack that takes no connections is one host, not all of them
  		return
  	}

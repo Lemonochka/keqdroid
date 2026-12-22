@@ -97,7 +97,12 @@
         "port": 443,
         "id": "00000000-0000-4000-8000-000000000000",
         "encryption": "none",
-        "level": 0
+        "level": 0,
+        "multiplex": {
+          "maxInnerConns": 8,
+          "xudpMaxInnerConns": 16,
+          "xudpProxyUDP443": "reject"
+        }
       },
       "streamSettings": {
         "network": "ws",
@@ -110,12 +115,6 @@
           "path": "/m",
           "host": "mux.example"
         }
-      },
-      "mux": {
-        "enabled": true,
-        "concurrency": 8,
-        "xudpConcurrency": 16,
-        "xudpProxyUDP443": "reject"
       }
     },
     {
