@@ -1,5 +1,6 @@
 package com.keqdroid.keqdroid
 
+import android.appwidget.AppWidgetHostView
 import android.appwidget.AppWidgetManager
 import android.content.Context
 import android.content.res.Configuration
@@ -13,7 +14,7 @@ import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.RemoteViews
 import android.widget.TextView
-import com.keqdroid.keqdroid.HomeWidget.Kind
+import com.keqdroid.keqdroid.HomeWidget.Layout
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -25,7 +26,10 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows
 import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
+import org.robolectric.shadow.api.Shadow
 import org.robolectric.shadows.ShadowSystemClock
+import org.robolectric.util.ReflectionHelpers.ClassParameter
 import java.time.Duration
 
 @RunWith(RobolectricTestRunner::class)
@@ -364,50 +368,162 @@ class HomeWidgetTest {
     }
 
     @Test
-    fun `widget size maps 1-col to drop, 1-row strip to plaque, and 2x2 or larger to glass`() {
-        assertEquals(Kind.DROP, HomeWidget.kindFor(57, 50))
-        assertEquals(Kind.DROP, HomeWidget.kindFor(76, 174))
-        assertEquals(Kind.PLAQUE, HomeWidget.kindFor(145, 60))
-        assertEquals(Kind.PLAQUE, HomeWidget.kindFor(250, 76))
-        assertEquals(Kind.PLAQUE, HomeWidget.kindFor(363, 76))
-        assertEquals(Kind.GLASS, HomeWidget.kindFor(105, 100))
-        assertEquals(Kind.GLASS, HomeWidget.kindFor(130, 120))
-        assertEquals(Kind.GLASS, HomeWidget.kindFor(174, 174))
-        assertEquals(Kind.GLASS, HomeWidget.kindFor(268, 174))
-        assertEquals(Kind.GLASS, HomeWidget.kindFor(330, 110))
-        assertEquals(Kind.GLASS, HomeWidget.kindFor(363, 174))
-        assertEquals(Kind.GLASS, HomeWidget.kindFor(363, 260))
-        assertEquals(Kind.GLASS, HomeWidget.kindFor(458, 458))
+    fun `connected strips and columns keep ping and time separate and fit the button`() {
+        val app = RoboSession.context
+        val manager = AppWidgetManager.getInstance(app)
+        setVpnConnected("Finland")
+        val id = Shadows.shadowOf(manager).createWidget(HomeWidgetProvider::class.java, R.layout.widget_glass)
+        HomeWidget.store(app, null, mapOf("key" to "Finland", "name" to "Finland", "flag" to "FI", "ping" to "128 ms"))
+        HomeWidget.render(app, intArrayOf(id))
+        val rv = extractLastRemoteViews(manager, id)!!
+        val sizes = listOf(146 to 60, 210 to 68, 363 to 76, 60 to 156, 60 to 332,
+            120 to 100, 140 to 140, 162 to 156, 162 to 244, 162 to 332)
+        for ((w, h) in sizes) {
+            val view = inflateSized(app, rv, w.toFloat(), h.toFloat())
+            val density = app.resources.displayMetrics.density
+            fun exact(dp: Int) = View.MeasureSpec.makeMeasureSpec((dp * density).toInt(), View.MeasureSpec.EXACTLY)
+            view.measure(exact(w), exact(h))
+            view.layout(0, 0, view.measuredWidth, view.measuredHeight)
+            val ping = view.findViewById<TextView>(R.id.w_a_ping)
+            val clock = view.findViewById<Chronometer>(R.id.w_a_clock)
+            assertNotNull("$w x $h", ping)
+            assertEquals("$w x $h", View.VISIBLE, ping.visibility)
+            assertTrue("$w x $h", ping.text.startsWith("128 "))
+            assertEquals("$w x $h", 0, ping.layout.getEllipsisCount(0))
+            assertTrue("$w x $h", clock.width > 0 && clock.height > 0)
+            val button = view.findViewById<View>(R.id.w_a_btn)
+            fun bounds(child: View) = android.graphics.Rect().also {
+                child.getDrawingRect(it)
+                (view as ViewGroup).offsetDescendantRectToMyCoords(child, it)
+            }
+            val box = bounds(view)
+            for (child in listOf(button, clock, ping)) assertTrue("$w x $h: ${bounds(child)}", box.contains(bounds(child)))
+            assertFalse("$w x $h", android.graphics.Rect.intersects(bounds(button), bounds(ping)))
+            assertFalse("$w x $h", android.graphics.Rect.intersects(bounds(clock), bounds(ping)))
+        }
     }
 
     @Test
-    fun `API 31 sized RemoteViews inflates glass for 2x2, 3x2, 4x2, 4x3 and plaque only for 1-row strips`() {
+    @Config(qualifiers = "ru-rRU-night-xxhdpi")
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    fun `launcher can stretch one widget into a column and back after an hour online`() {
         val app = RoboSession.context
         val manager = AppWidgetManager.getInstance(app)
-        val id = Shadows.shadowOf(manager)
-            .createWidget(HomeWidgetProvider::class.java, R.layout.widget_glass)
+        setVpnConnected("Finland")
+        val id = Shadows.shadowOf(manager).createWidget(HomeWidgetProvider::class.java, R.layout.widget_glass)
+        HomeWidget.store(app, null, mapOf(
+            "key" to "Finland", "name" to "Финляндия", "flag" to "FI", "ping" to "128 ms",
+            "id" to "a", "subscriptionId" to "one", "allowPing" to true,
+        ))
         HomeWidget.render(app, intArrayOf(id))
-        val rv = extractLastRemoteViews(manager, id) ?: error("No RemoteViews posted for $id")
-        val host = themedContext(night = true)
-
-        // DROP has no name TextView; PLAQUE has clock outside w_a_on_row; GLASS has w_a_on_row
-        fun layoutKind(w: Float, h: Float): Kind {
-            val v = inflateSized(host, rv, w, h)
-            if (v.findViewById<View?>(R.id.w_a_name) == null) return Kind.DROP
-            return if (v.findViewById<View?>(R.id.w_a_on_row) != null) Kind.GLASS else Kind.PLAQUE
+        val host = AppWidgetHostView(app)
+        host.setPadding(0, 0, 0, 0)
+        // ShadowAppWidgetHostView 4.17 всегда берёт самый маленький макет и не обрабатывает смену размера
+        Shadow.directlyOn<Void?, AppWidgetHostView>(
+            host, AppWidgetHostView::class.java, "updateAppWidget",
+            ClassParameter.from(RemoteViews::class.java, extractLastRemoteViews(manager, id)!!),
+        )
+        val sizes = listOf(60 to 60, 44 to 156, 60 to 156, 60 to 332, 146 to 60, 210 to 68,
+            363 to 76, 120 to 96, 162 to 156, 162 to 244, 162 to 332, 278 to 156, 60 to 332, 60 to 60)
+        for ((w, h) in sizes) {
+            val density = app.resources.displayMetrics.density
+            fun exact(dp: Int) = View.MeasureSpec.makeMeasureSpec((dp * density).toInt(), View.MeasureSpec.EXACTLY)
+            fun resize() {
+                host.measure(exact(w), exact(h))
+                host.layout(0, 0, host.measuredWidth, host.measuredHeight)
+            }
+            resize()
+            assertNotNull("$w x $h", host.findViewById<View>(R.id.w_root))
+            if (w == 60 && h == 60) continue
+            val clock = checkNotNull(host.findViewById<Chronometer>(R.id.w_a_clock)) { "$w x $h" }
+            clock.base = SystemClock.elapsedRealtime() - 5048000L
+            resize()
+            val ping = host.findViewById<TextView>(R.id.w_a_ping)
+            if (w >= 162) {
+                val title = host.findViewById<TextView>(R.id.w_a_name)
+                assertEquals("$w x $h", 0, title.layout.getEllipsisCount(0))
+            }
+            assertEquals("$w x $h", "128 мс", ping.text.toString())
+            for (field in listOf(clock, ping)) {
+                assertEquals("$w x $h: ${field.text}", 0, field.layout.getEllipsisCount(0))
+            }
+            clock.base = SystemClock.elapsedRealtime() - 44648000L
+            resize()
+            assertEquals("$w x $h: ${clock.text}", 0, clock.layout.getEllipsisCount(0))
         }
+    }
 
-        assertEquals(Kind.DROP, layoutKind(55f, 55f))
-        assertEquals(Kind.DROP, layoutKind(76f, 174f))
-        assertEquals(Kind.PLAQUE, layoutKind(145f, 60f))
-        assertEquals(Kind.PLAQUE, layoutKind(250f, 76f))
-        assertEquals(Kind.PLAQUE, layoutKind(363f, 76f))
-        assertEquals(Kind.GLASS, layoutKind(102f, 98f))
-        assertEquals(Kind.GLASS, layoutKind(174f, 174f))
-        assertEquals(Kind.GLASS, layoutKind(268f, 174f))
-        assertEquals(Kind.GLASS, layoutKind(356f, 172f))
-        assertEquals(Kind.GLASS, layoutKind(356f, 240f))
-        assertEquals(Kind.GLASS, layoutKind(458f, 458f))
+    @Test
+    fun `Android 12 and older launchers select the same layout at each size`() {
+        val app = RoboSession.context
+        val manager = AppWidgetManager.getInstance(app)
+        val id = Shadows.shadowOf(manager).createWidget(HomeWidgetProvider::class.java, R.layout.widget_glass)
+        HomeWidget.render(app, intArrayOf(id))
+        val rv = extractLastRemoteViews(manager, id)!!
+        val host = themedContext(night = true)
+        val sizes = mapOf(
+            Layout.DROP to listOf(55 to 55, 57 to 50, 96 to 48, 102 to 98, 105 to 100, 20 to 20),
+            Layout.COLUMN to listOf(60 to 156, 76 to 174, 76 to 332),
+            Layout.STRIP to listOf(145 to 60, 120 to 76),
+            Layout.SHORT to listOf(210 to 68, 250 to 76, 219 to 39),
+            Layout.PLAQUE to listOf(363 to 76),
+            Layout.COMPACT to listOf(130 to 120, 330 to 110),
+            Layout.GLASS to listOf(174 to 174, 268 to 174,
+                363 to 174, 363 to 260, 356 to 172, 356 to 240, 458 to 458),
+            Layout.TALL to listOf(162 to 244, 162 to 332),
+        )
+        for ((layout, dims) in sizes) for ((w, h) in dims) {
+            assertEquals("$w x $h", layout, HomeWidget.layoutFor(w, h))
+            val view = inflateSized(host, rv, w.toFloat(), h.toFloat())
+            assertEquals("$w x $h", layout.resource, Shadows.shadowOf(view).sourceLayoutResId)
+        }
+    }
+
+    @Test
+    fun `a manual server can be measured before connecting without an update arrow`() {
+        val app = RoboSession.context
+        val manager = AppWidgetManager.getInstance(app)
+        val id = Shadows.shadowOf(manager).createWidget(HomeWidgetProvider::class.java, R.layout.widget_glass)
+        HomeWidget.store(app, null, mapOf("id" to "a", "key" to "Manual", "name" to "Manual", "allowPing" to true))
+        HomeWidget.render(app, intArrayOf(id))
+        val view = inflateSized(app, extractLastRemoteViews(manager, id)!!, 162f, 156f)
+        val ping = view.findViewById<TextView>(R.id.w_a_ping)
+        assertEquals(View.VISIBLE, ping.visibility)
+        assertEquals(app.getString(R.string.widget_ping_label), ping.text)
+        assertEquals(View.VISIBLE, view.findViewById<View>(R.id.w_a_status).visibility)
+        assertEquals(View.GONE, view.findViewById<View>(R.id.w_a_refresh).visibility)
+        assertTrue(ping.performClick())
+        assertEquals("widget_ping:a", Shadows.shadowOf(app as android.app.Application).nextStartedActivity.action)
+    }
+
+    @Test
+    fun `only the current subscription and server receive widget actions`() {
+        val app = RoboSession.context
+        val manager = AppWidgetManager.getInstance(app)
+        setVpnConnected("Finland")
+        val id = Shadows.shadowOf(manager).createWidget(HomeWidgetProvider::class.java, R.layout.widget_glass)
+        val server = mapOf("id" to "a", "key" to "Finland", "name" to "Finland",
+            "subscriptionId" to "one", "allowPing" to true)
+        fun screen(): View {
+            HomeWidget.render(app, intArrayOf(id))
+            return inflateSized(app, extractLastRemoteViews(manager, id)!!, 162f, 244f)
+        }
+        HomeWidget.store(app, null, server)
+        val view = screen()
+        val refresh = view.findViewById<View>(R.id.w_a_refresh)
+        val ping = view.findViewById<View>(R.id.w_a_ping)
+        assertEquals(View.VISIBLE, refresh.visibility)
+        assertEquals(View.VISIBLE, ping.visibility)
+        assertTrue(ping.performClick())
+        assertEquals("widget_ping:a", Shadows.shadowOf(app as android.app.Application).nextStartedActivity.action)
+        assertTrue(refresh.performClick())
+        assertEquals("widget_refresh:one", Shadows.shadowOf(app).nextStartedActivity.action)
+        HomeWidget.store(app, null, server - "subscriptionId")
+        assertEquals(View.GONE, screen().findViewById<View>(R.id.w_a_refresh).visibility)
+        RoboSession.prefs().edit().putString(KeqdisVpnService.KEY_QS_LAST_SERVER_ID, "b").commit()
+        HomeWidget.store(app, null, server)
+        assertEquals(View.GONE, screen().findViewById<View>(R.id.w_a_refresh).visibility)
+        assertEquals(View.GONE, screen().findViewById<View>(R.id.w_a_ping).visibility)
     }
 
     @Test
@@ -511,17 +627,8 @@ class HomeWidgetTest {
     }
 
     @Test
-    fun `a launcher one dp short still gets the layout`() {
-        assertEquals(Kind.GLASS, HomeWidget.kindFor(95, 95))
-        assertEquals(Kind.GLASS, HomeWidget.kindFor(109, 109))
-        assertEquals(Kind.PLAQUE, HomeWidget.kindFor(95, 39))
-        assertEquals(Kind.PLAQUE, HomeWidget.kindFor(219, 39))
-    }
-
-    @Test
-    fun `unknown size gets the glass, a size too small for anything gets the drop`() {
-        assertEquals(Kind.GLASS, HomeWidget.kindFor(0, 0))
-        assertEquals(Kind.GLASS, HomeWidget.kindFor(200, 0))
-        assertEquals(Kind.DROP, HomeWidget.kindFor(20, 20))
+    fun `unknown size defaults to glass without guessing the number of cells`() {
+        assertEquals(Layout.GLASS, HomeWidget.layoutFor(0, 0))
+        assertEquals(Layout.GLASS, HomeWidget.layoutFor(200, 0))
     }
 }

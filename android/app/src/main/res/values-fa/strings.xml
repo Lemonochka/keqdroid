@@ -8,6 +8,10 @@
     <string name="tile_error_start">روشن کردن VPN از تنظیمات سریع ممکن نشد. keqdroid را باز کنید.</string>
     <string name="tile_error_open_app">باز کردن keqdroid ممکن نشد. برنامه را دستی اجرا کنید.</string>
     <string name="tile_error_blocked">سیستم اجازهٔ روشن کردن VPN از تنظیمات سریع را نداد. دوباره روی کاشی ضربه بزنید.</string>
+    <string name="widget_refresh">به‌روزرسانی اشتراک</string>
+    <string name="widget_ping_label">پینگ</string>
+    <string name="widget_ping">بررسی پینگ</string>
+    <string name="widget_ms">ms</string>
     <string name="widget_description">اتصال با یک لمس</string>
     <string name="widget_status_off">قطع شده</string>
     <string name="widget_status_connecting">در حال اتصال…</string>

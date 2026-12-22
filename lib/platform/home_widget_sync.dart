@@ -40,22 +40,37 @@ Map<String, int> homeWidgetColors(ColorScheme s) => {
 
 // в key лежит сырое имя, по нему нативная часть узнаёт сервер последней сессии
 typedef HomeWidgetServer = ({
+  String id,
+  String? subscriptionId,
+  bool allowPing,
+  bool refreshing,
   String key,
   String name,
   String? countryCode,
   String? ping,
 });
 
-HomeWidgetServer? homeWidgetServer(ServerItem? server, AppSettings settings) {
+HomeWidgetServer? homeWidgetServer(
+  ServerItem? server,
+  AppSettings settings, {
+  bool pinging = false,
+  bool refreshing = false,
+}) {
   if (server == null) return null;
   final type = PingService.pingColorTypeForServer(server, settings);
   final ping = server.pingMs;
   return (
+    id: server.id,
+    subscriptionId: server.subscriptionId,
+    allowPing: settings.pingType != 'speed',
+    refreshing: refreshing,
     key: server.displayName,
     name: server.cleanName,
     countryCode: server.countryCode,
     // у замера скорости в pingMs килобиты, это не пинг
-    ping: ping != null && type != PingType.speed
+    ping: pinging
+        ? '…'
+        : ping != null && type != PingType.speed
         ? PingService.formatPingValue(ping, type)
         : null,
   );
@@ -65,7 +80,19 @@ final homeWidgetServerProvider = Provider<HomeWidgetServer?>((ref) {
   final server = ref.watch(serversProvider.select((s) => s.activeServer));
   final settings =
       ref.watch(settingsNotifierProvider).value ?? const AppSettings();
-  return homeWidgetServer(server, settings);
+  if (server == null) return null;
+  return homeWidgetServer(
+    server,
+    settings,
+    pinging: ref.watch(
+      pingingServerIdsProvider.select((ids) => ids.contains(server.id)),
+    ),
+    refreshing: ref.watch(
+      subscriptionRefreshingIdsProvider.select(
+        (ids) => ids.contains(server.subscriptionId),
+      ),
+    ),
+  );
 });
 
 final homeWidgetSyncProvider = Provider<void>((ref) {
@@ -75,6 +102,10 @@ final homeWidgetSyncProvider = Provider<void>((ref) {
     unawaited(
       VpnNativeBridge.updateHomeWidget(
         server: {
+          'id': next.id,
+          'subscriptionId': next.subscriptionId,
+          'allowPing': next.allowPing,
+          'refreshing': next.refreshing,
           'key': next.key,
           'name': next.name,
           'flag': next.countryCode,
@@ -164,18 +195,15 @@ final androidSnapshotSyncProvider = Provider<void>((ref) {
     ),
     (_, _) => scheduleSync(),
   );
-  ref.listen(
-    vpnStateProvider.select((a) => a.value?.status),
-    (prev, next) {
-      if (!isSessionIdle(next)) {
-        debounce?.cancel();
-        debounce = null;
-        generation++;
-      } else if (prev != null && !isSessionIdle(prev)) {
-        scheduleSync();
-      }
-    },
-  );
+  ref.listen(vpnStateProvider.select((a) => a.value?.status), (prev, next) {
+    if (!isSessionIdle(next)) {
+      debounce?.cancel();
+      debounce = null;
+      generation++;
+    } else if (prev != null && !isSessionIdle(prev)) {
+      scheduleSync();
+    }
+  });
 
   ref.onDispose(() {
     debounce?.cancel();

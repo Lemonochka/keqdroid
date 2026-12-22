@@ -73,6 +73,8 @@ class MainActivity : FlutterFragmentActivity() {
         // те же строки в res/xml/shortcuts.xml и в servers_tab на стороне Dart
         const val LAUNCH_ACTION_CONNECT = "connect_from_notification"
         const val LAUNCH_ACTION_DISCONNECT = "disconnect_from_shortcut"
+        const val WIDGET_PING = "widget_ping"
+        const val WIDGET_REFRESH = "widget_refresh"
 
         fun launchActionIntent(context: Context, action: String): Intent =
             Intent(Intent.ACTION_MAIN)
@@ -456,6 +458,7 @@ class MainActivity : FlutterFragmentActivity() {
                         }
 
                         "updateHomeWidget" -> {
+                            WidgetActionActivity.channel = methodChannel
                             HomeWidget.store(
                                 applicationContext,
                                 call.argument<Map<*, *>>("colors"),
@@ -1767,6 +1770,7 @@ class MainActivity : FlutterFragmentActivity() {
             serviceBound = false
         }
 
+        if (WidgetActionActivity.channel === methodChannel) WidgetActionActivity.channel = null
         methodChannel?.setMethodCallHandler(null)
         eventChannel?.setStreamHandler(null)
         pingProgressChannel?.setStreamHandler(null)
@@ -1806,7 +1810,7 @@ private val LAUNCH_ACTIONS = setOf(
 
 // extra читаем только у своего алиаса: чужой Bundle может не распаковаться, и getStringExtra упадёт
 internal fun launchActionFrom(className: String?, action: () -> String?): String? =
-    if (className == LAUNCH_ALIAS) action()?.takeIf { it in LAUNCH_ACTIONS } else null
+    if (className == LAUNCH_ALIAS) action()?.takeIf { it in LAUNCH_ACTIONS || isWidgetAction(it) } else null
 
 internal fun isLaunchedFromHistory(flags: Int): Boolean =
     (flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) != 0

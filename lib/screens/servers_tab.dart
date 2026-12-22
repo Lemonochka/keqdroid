@@ -75,6 +75,8 @@ import '../tunnel/vpn_backend.dart';
 import '../ui/responsive/desktop_page_layout.dart';
 import '../ui/responsive/window_breakpoints.dart';
 import '../utils/clipboard_import.dart';
+import '../utils/custom_xray_config.dart';
+import 'servers/balancer_routes_sheet.dart';
 import '../utils/provider_routing.dart';
 import '../utils/subscription_deep_link.dart';
 import '../utils/bidi.dart';
@@ -530,6 +532,10 @@ class _ServersTabState extends ConsumerState<ServersTab>
   }
 
   Future<void> _onNativeMethodCall(MethodCall call) async {
+    if (call.method == 'onWidgetAction') {
+      await _runWidgetAction(call.arguments as String);
+      return;
+    }
     if (call.method == 'onLaunchAction') {
       await _checkLaunchAction();
       return;
@@ -618,12 +624,30 @@ class _ServersTabState extends ConsumerState<ServersTab>
     }
   }
 
+  Future<void> _runWidgetAction(String command) async {
+    try {
+      await ref.read(serversProvider.notifier).handleWidgetAction(command);
+    } catch (e, st) {
+      AppLogger.instance.error(
+        'Widget action failed',
+        error: e,
+        stackTrace: st,
+      );
+      if (mounted) _showSnack(friendlyError(e, context));
+    }
+  }
+
   Future<void> _checkLaunchAction() async {
     if (!Platform.isAndroid || _handlingLaunchAction) return;
     _handlingLaunchAction = true;
 
     try {
       final action = await VpnNativeBridge.getLaunchAction();
+      if (action != null && action.startsWith('widget_')) {
+        await VpnNativeBridge.clearLaunchAction();
+        if (mounted) unawaited(_runWidgetAction(action));
+        return;
+      }
       if (action != 'connect_from_notification' &&
           action != 'disconnect_from_shortcut') {
         return;
@@ -1558,9 +1582,9 @@ class _PasteLinksSheetState extends ConsumerState<_PasteLinksSheet> {
           const SizedBox(height: 6),
           Text(
             l10n.serversPasteVlessHint,
-            style: Theme.of(context).textTheme.bodySmall?.copyWith(
-              color: AppTheme.textLight(context),
-            ),
+            style: Theme.of(
+              context,
+            ).textTheme.bodySmall?.copyWith(color: AppTheme.textLight(context)),
           ),
           const SizedBox(height: 16),
           TvTextField(
@@ -1572,9 +1596,9 @@ class _PasteLinksSheetState extends ConsumerState<_PasteLinksSheet> {
               textDirection: technicalInputDirection,
               autofocus: !TvFocus.enabled,
               maxLines: 4,
-              style: Theme.of(fieldCtx).textTheme.bodyMedium?.copyWith(
-                color: AppTheme.text(fieldCtx),
-              ),
+              style: Theme.of(
+                fieldCtx,
+              ).textTheme.bodyMedium?.copyWith(color: AppTheme.text(fieldCtx)),
               decoration: InputDecoration(
                 hintText: l10n.serversPasteHint,
                 hintStyle: TextStyle(

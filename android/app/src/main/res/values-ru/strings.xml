@@ -8,6 +8,10 @@
     <string name="tile_error_start">Не удалось запустить VPN из шторки — откройте keqdroid</string>
     <string name="tile_error_open_app">Не удалось открыть keqdroid — запустите приложение вручную</string>
     <string name="tile_error_blocked">Система не дала включить VPN из шторки. Нажмите на плитку ещё раз.</string>
+    <string name="widget_refresh">Обновить подписку</string>
+    <string name="widget_ping_label">Пинг</string>
+    <string name="widget_ping">Проверить пинг</string>
+    <string name="widget_ms">мс</string>
     <string name="widget_description">Подключение одним нажатием</string>
     <string name="widget_status_off">Отключено</string>
     <string name="widget_status_connecting">Подключение…</string>

@@ -1,10 +1,93 @@
 import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:keqdroid/models/app_settings.dart';
 import 'package:keqdroid/models/server_item.dart';
+import 'package:keqdroid/models/subscription.dart';
 import 'package:keqdroid/platform/home_widget_sync.dart';
+import 'package:keqdroid/providers/providers.dart';
+
+class _Servers extends ServersNotifier {
+  final calls = <String>[];
+
+  @override
+  ServersState build() => ServersState(
+    activeServerId: 'current',
+    servers: [
+      for (final id in ['current', 'other'])
+        ServerItem(
+          id: id,
+          config: 'vless://uuid@host.example:443#Finland',
+          type: ServerItemType.subscription,
+          subscriptionId: 'sub-$id',
+        ),
+    ],
+  );
+
+  @override
+  Future<void> pingSingle(String serverId) async => calls.add(serverId);
+}
+
+class _Subscriptions extends SubscriptionsNotifier {
+  final calls = <String>[];
+
+  @override
+  Future<List<Subscription>> build() async => [
+    for (final id in ['sub-current', 'sub-other'])
+      Subscription(id: id, name: id, url: 'https://example.com/$id'),
+  ];
+
+  @override
+  Future<void> refreshTracked(Subscription sub) async => calls.add(sub.id);
+}
+
+class _Settings extends SettingsNotifier {
+  @override
+  Future<AppSettings> build() async => const AppSettings();
+}
 
 void main() {
+  test(
+    'widget actions target only the active server and its subscription',
+    () async {
+      final servers = _Servers();
+      final subs = _Subscriptions();
+      final container = ProviderContainer.test(
+        overrides: [
+          serversProvider.overrideWith(() => servers),
+          subscriptionsProvider.overrideWith(() => subs),
+          settingsNotifierProvider.overrideWith(_Settings.new),
+        ],
+      );
+      final action = container
+          .read(serversProvider.notifier)
+          .handleWidgetAction;
+      await action('widget_ping:other');
+      await action('widget_refresh:sub-other');
+      await action('widget_ping:');
+      await action('unknown:current');
+      expect(servers.calls, isEmpty);
+      expect(subs.calls, isEmpty);
+      await action('widget_ping:current');
+      await action('widget_refresh:sub-current');
+      container
+          .read(pingingServerIdsProvider.notifier)
+          .update((_) => {'current'});
+      container
+          .read(subscriptionRefreshingIdsProvider.notifier)
+          .update((_) => {'sub-current'});
+      final widget = container.read(homeWidgetServerProvider)!;
+      expect(widget.id, 'current');
+      expect(widget.subscriptionId, 'sub-current');
+      expect(widget.refreshing, isTrue);
+      expect(widget.ping, '…');
+      await action('widget_ping:current');
+      await action('widget_refresh:sub-current');
+      expect(servers.calls, ['current']);
+      expect(subs.calls, ['sub-current']);
+    },
+  );
+
   ServerItem server({int? pingMs, String? pingType}) => ServerItem(
     id: 'id-1',
     config:
@@ -42,6 +125,12 @@ void main() {
 
   test('no active server sends nothing', () {
     expect(homeWidgetServer(null, const AppSettings()), isNull);
+    final manual = homeWidgetServer(
+      server(),
+      const AppSettings(pingType: 'speed'),
+    )!;
+    expect(manual.allowPing, isFalse);
+    expect(manual.subscriptionId, isNull);
   });
 
   test('widget scheme pair follows system or pins forced app brightness', () {

@@ -13,6 +13,10 @@
     <string name="tile_error_start">Couldn\'t start the VPN from Quick Settings — open keqdroid</string>
     <string name="tile_error_open_app">Couldn\'t open keqdroid — launch it manually to connect</string>
     <string name="tile_error_blocked">The system blocked starting the VPN from Quick Settings. Tap the tile again.</string>
+    <string name="widget_refresh">Refresh subscription</string>
+    <string name="widget_ping_label">Ping</string>
+    <string name="widget_ping">Check latency</string>
+    <string name="widget_ms">ms</string>
     <string name="widget_description">Connect with one tap</string>
     <string name="widget_status_off">Disconnected</string>
     <string name="widget_status_connecting">Connecting…</string>

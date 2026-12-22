@@ -116,6 +116,13 @@
              общей окно встало бы в задачу приложения и вытащило бы его
              целиком на экран. -->
         <activity
+            android:name=".WidgetActionActivity"
+            android:exported="false"
+            android:excludeFromRecents="true"
+            android:taskAffinity=""
+            android:theme="@style/QuickConnectTheme" />
+
+        <activity
             android:name=".QuickConnectActivity"
             android:exported="false"
             android:excludeFromRecents="true"

@@ -510,9 +510,7 @@ class ServersNotifier extends Notifier<ServersState> {
         final hasValidEndpoint = clash.proxies.any((p) {
           final ep = CustomClashConfig.serverOf(p);
           if (ep.address.isEmpty) return false;
-          final range = (p['ports'] ?? p['port-range'] ?? '')
-              .toString()
-              .trim();
+          final range = (p['ports'] ?? p['port-range'] ?? '').toString().trim();
           if (range.isNotEmpty && ep.port == 0) {
             return _isValidPortRangeList(range);
           }
@@ -700,8 +698,7 @@ class ServersNotifier extends Notifier<ServersState> {
   static bool _isTunActiveOrTransitioning(
     VpnState? vpnState,
     AppSettings settings,
-  ) =>
-      _isVpnActiveOrTransitioning(vpnState) && _isTunMode(vpnState, settings);
+  ) => _isVpnActiveOrTransitioning(vpnState) && _isTunMode(vpnState, settings);
 
   static bool _isRawSocketPingType(PingType type) =>
       type == PingType.tcp || type == PingType.icmp;
@@ -785,9 +782,6 @@ class ServersNotifier extends Notifier<ServersState> {
     final anySpeed = servers.any(
       (s) => PingService.effectivePingType(s, pingType) == PingType.speed,
     );
-    final anyUrl = servers.any(
-      (s) => PingService.effectivePingType(s, pingType) == PingType.url,
-    );
     final anyRawSocket = servers.any(
       (s) => _isRawSocketPingType(PingService.effectivePingType(s, pingType)),
     );
@@ -823,8 +817,8 @@ class ServersNotifier extends Notifier<ServersState> {
         pingType,
         settings: settings,
         proxyPort: settings.localPort,
-        timeoutSeconds: anySpeed ? 20 : (anyUrl ? 8 : 5),
-        batchSize: 5,
+        timeoutSeconds: anySpeed ? 20 : settings.pingTimeoutSeconds,
+        batchSize: PingService.effectivePingConcurrency(settings),
         vpnConnected: vpnConnected,
         localHttpProxyPort: activeProxyPort,
         disallowSystemDns: vpnActiveOrTransitioning || activeProxyPort != null,
@@ -914,6 +908,21 @@ class ServersNotifier extends Notifier<ServersState> {
         .applyNamesFallback(serverId, at);
     if (!ref.mounted) return;
     state = state.copyWith(servers: _preserveUnflushedAutoSkip(merged));
+  }
+
+  Future<void> setPinnedExitTag(String serverId, String? exitTag) async {
+    final merged = await ref
+        .read(storageProvider)
+        .applyPinnedExitTag(serverId, exitTag);
+    if (!ref.mounted) return;
+    state = state.copyWith(servers: _preserveUnflushedAutoSkip(merged));
+    final vpn = ref.read(vpnStateProvider).value;
+    final active = state.activeServer;
+    if (active?.id == serverId &&
+        (vpn?.status == VpnStatus.connected ||
+            vpn?.status == VpnStatus.connecting)) {
+      unawaited(ref.read(vpnStateProvider.notifier).reconnectToActiveServer());
+    }
   }
 
   bool _ipv6Probing = false;
@@ -1027,6 +1036,36 @@ class ServersNotifier extends Notifier<ServersState> {
     }
   }
 
+  Future<void> handleWidgetAction(String action) async {
+    final separator = action.indexOf(':');
+    if (separator <= 0 || separator == action.length - 1) return;
+    final target = action.substring(separator + 1);
+    await _initialLoad;
+    if (!ref.mounted) return;
+    switch (action.substring(0, separator)) {
+      case 'widget_ping':
+        final settings = await ref.read(settingsNotifierProvider.future);
+        if (!ref.mounted ||
+            settings.pingType == 'speed' ||
+            state.activeServer?.id != target ||
+            ref.read(pingingServerIdsProvider).contains(target)) {
+          return;
+        }
+        await pingSingle(target);
+      case 'widget_refresh':
+        final subs = await ref.read(subscriptionsProvider.future);
+        if (!ref.mounted ||
+            state.activeServer?.subscriptionId != target ||
+            ref.read(subscriptionRefreshingIdsProvider).contains(target)) {
+          return;
+        }
+        final sub = subs.where((s) => s.id == target).firstOrNull;
+        if (sub != null) {
+          await ref.read(subscriptionsProvider.notifier).refreshTracked(sub);
+        }
+    }
+  }
+
   Future<void> pingSingle(String serverId) async {
     if (!ref.mounted) return;
     ref
@@ -1096,7 +1135,7 @@ class ServersNotifier extends Notifier<ServersState> {
         proxyPort: settings.localPort,
         timeoutSeconds: effectiveType == PingType.speed
             ? 20
-            : (effectiveType == PingType.url ? 8 : 5),
+            : settings.pingTimeoutSeconds,
         testUrl: PingTestConfig.resolveTestUrl(settings),
         vpnConnected: vpnConnected,
         localHttpProxyPort: activeProxyPort,

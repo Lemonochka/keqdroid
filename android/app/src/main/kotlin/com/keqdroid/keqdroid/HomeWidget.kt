@@ -59,7 +59,8 @@ internal object HomeWidget {
     // оставленная на виду анимация повторялась бы при каждом возврате на рабочий стол
     private const val SETTLE_MS = 2700L
     private const val FADE_SETTLE_MS = 400L
-    private const val TWO_CELL_DP = 96
+    private const val REQ_PING = 5
+    private const val REQ_REFRESH = 6
 
     internal enum class Look { OFF, CONNECTING, ON, ERROR }
 
@@ -85,12 +86,24 @@ internal object HomeWidget {
         ),
     }
 
+    internal enum class Layout(val kind: Kind, val resource: Int = kind.layout) {
+        DROP(Kind.DROP),
+        COLUMN(Kind.GLASS, R.layout.widget_column),
+        STRIP(Kind.PLAQUE, R.layout.widget_strip),
+        SHORT(Kind.PLAQUE, R.layout.widget_short),
+        PLAQUE(Kind.PLAQUE),
+        COMPACT(Kind.GLASS, R.layout.widget_compact),
+        GLASS(Kind.GLASS),
+        TALL(Kind.GLASS, R.layout.widget_tall),
+    }
+
     private class Slot(
         val fade: Int, val slot: Int, val bg: Int,
         val stillB: Int, val stillF: Int,
         val pourBusyB: Int, val pourBusyF: Int, val pourOnB: Int, val pourOnF: Int,
         val btn: Int, val btnBg: Int, val logo: Int, val load: Int, val settle: Int,
         val name: Int, val status: Int, val clock: Int, val onRow: Int, val ping: Int,
+        val bar: Int, val refresh: Int,
     )
 
     private val SLOTS = arrayOf(
@@ -100,6 +113,7 @@ internal object HomeWidget {
             R.id.w_a_pour_busy_b, R.id.w_a_pour_busy_f, R.id.w_a_pour_on_b, R.id.w_a_pour_on_f,
             R.id.w_a_btn, R.id.w_a_btn_bg, R.id.w_a_logo, R.id.w_a_load, R.id.w_a_settle,
             R.id.w_a_name, R.id.w_a_status, R.id.w_a_clock, R.id.w_a_on_row, R.id.w_a_ping,
+            R.id.w_a_bar, R.id.w_a_refresh,
         ),
         Slot(
             R.id.w_b_fade, R.id.w_b_slot, R.id.w_b_bg,
@@ -107,6 +121,7 @@ internal object HomeWidget {
             R.id.w_b_pour_busy_b, R.id.w_b_pour_busy_f, R.id.w_b_pour_on_b, R.id.w_b_pour_on_f,
             R.id.w_b_btn, R.id.w_b_btn_bg, R.id.w_b_logo, R.id.w_b_load, R.id.w_b_settle,
             R.id.w_b_name, R.id.w_b_status, R.id.w_b_clock, R.id.w_b_on_row, R.id.w_b_ping,
+            R.id.w_b_bar, R.id.w_b_refresh,
         ),
     )
 
@@ -132,7 +147,11 @@ internal object HomeWidget {
         val darkColors: Map<String, Int>,
         val isNight: Boolean,
         val name: String,
+        val flag: String?,
         val ping: String?,
+        val measure: PendingIntent?,
+        val refresh: PendingIntent?,
+        val refreshing: Boolean,
         val since: Long,
         val tap: PendingIntent,
         val open: PendingIntent,
@@ -216,9 +235,13 @@ internal object HomeWidget {
         }
         if (server != null) {
             edit.putString("server_key", server["key"] as? String)
+                .putString("server_id", server["id"] as? String)
+                .putString("subscription_id", server["subscriptionId"] as? String)
+                .putBoolean("allow_ping", server["allowPing"] == true)
+                .putBoolean("refreshing", server["refreshing"] == true)
                 .putString("server_name", server["name"] as? String)
                 .putString("server_flag", server["flag"] as? String)
-                .putString("server_ping", server["ping"] as? String)
+                .putString("server_ping", if (server["allowPing"] == false) null else server["ping"] as? String)
         }
         edit.apply()
         refresh(context)
@@ -358,13 +381,18 @@ internal object HomeWidget {
         }
         val isNight = (app.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) ==
             Configuration.UI_MODE_NIGHT_YES
+        val session = app.getSharedPreferences(KeqdisVpnService.PREFS_QS, Context.MODE_PRIVATE)
+        val last = session.getString(KeqdisVpnService.KEY_QS_LAST_SERVER_NAME, null)
+        val lastId = session.getString(KeqdisVpnService.KEY_QS_LAST_SERVER_ID, null)
+        val id = prefs.getString("server_id", null)
         val server = widgetServer(
-            last = app.getSharedPreferences(KeqdisVpnService.PREFS_QS, Context.MODE_PRIVATE)
-                .getString(KeqdisVpnService.KEY_QS_LAST_SERVER_NAME, null),
+            last = last,
             key = prefs.getString("server_key", null),
             flag = prefs.getString("server_flag", null),
             name = prefs.getString("server_name", null),
             ping = prefs.getString("server_ping", null),
+            lastId = lastId,
+            id = id,
         )
         val now = SystemClock.elapsedRealtime()
         val liveSince = KeqdisVpnService.connectedSince
@@ -386,12 +414,22 @@ internal object HomeWidget {
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
             )
         }
+        fun command(request: Int, action: String, target: String?): PendingIntent? {
+            if (!server.known || target.isNullOrBlank()) return null
+            return activity(app, request, WidgetActionActivity.intent(app, action, target))
+        }
         return Data(
             lightColors = lightColors,
             darkColors = darkColors,
             isNight = isNight,
             name = server.name,
-            ping = server.ping,
+            flag = if (server.known) prefs.getString("server_flag", null)?.let(::flagEmoji) else null,
+            ping = server.ping?.let {
+                if (it.endsWith(" ms")) it.dropLast(2) + app.getString(R.string.widget_ms) else it
+            },
+            measure = if (prefs.getBoolean("allow_ping", false)) command(REQ_PING, MainActivity.WIDGET_PING, id) else null,
+            refresh = command(REQ_REFRESH, MainActivity.WIDGET_REFRESH, prefs.getString("subscription_id", null)),
+            refreshing = prefs.getBoolean("refreshing", false),
             since = since,
             tap = tap,
             open = activity(app, REQ_OPEN, QuickConnect.openAppIntent(app, connect = false)),
@@ -411,60 +449,61 @@ internal object HomeWidget {
         return code.map { String(Character.toChars(0x1F1E6 + (it - 'A'))) }.joinToString("")
     }
 
-    internal class WidgetServer(val name: String, val ping: String?)
+    internal class WidgetServer(val name: String, val ping: String?, val known: Boolean)
 
     // виджет, как плитка, подключает сервер последней сессии; имя без флага и пинг от приложения берём,
     // только если приложение прислало тот же сервер
-    internal fun widgetServer(last: String?, key: String?, flag: String?, name: String?, ping: String?): WidgetServer {
-        val known = last == null || last == key
-        if (!known) return WidgetServer(last ?: "", null)
-        return WidgetServer(listOfNotNull(flag?.let(::flagEmoji), name ?: last).joinToString(" "), ping)
+    internal fun widgetServer(
+        last: String?, key: String?, flag: String?, name: String?, ping: String?,
+        lastId: String? = null, id: String? = null,
+    ): WidgetServer {
+        val known = if (lastId != null && id != null) lastId == id else last == null || last == key
+        if (!known) return WidgetServer(last ?: "", null, false)
+        return WidgetServer(listOfNotNull(flag?.let(::flagEmoji), name ?: last).joinToString(" "), ping, true)
     }
+
+    // Android выбирает ближайшую подходящую пару размеров. На каждой высоте нужны одни и те же ширины
+    private val widths = intArrayOf(32, 120, 196, 304)
+    private val heights = intArrayOf(32, 96, 136, 208)
 
     private fun views(app: Context, manager: AppWidgetManager, id: Int, frame: Frame, data: Data): RemoteViews {
         if (Build.VERSION.SDK_INT >= 31) {
-            // парные ширины у плашки и стакана делят плоскость размеров ровно по высоте двух строк:
-            // 1 колонка капля, 1 строка в 2+ колонки плашка, 2x2 и крупнее всегда стакан
-            return RemoteViews(
-                mapOf(
-                    SizeF(32f, 32f) to kindViews(app, Kind.DROP, frame, data),
-                    SizeF(96f, 32f) to kindViews(app, Kind.PLAQUE, frame, data),
-                    SizeF(200f, 32f) to kindViews(app, Kind.PLAQUE, frame, data),
-                    SizeF(320f, 32f) to kindViews(app, Kind.PLAQUE, frame, data),
-                    SizeF(96f, 96f) to kindViews(app, Kind.GLASS, frame, data),
-                    SizeF(200f, 96f) to kindViews(app, Kind.GLASS, frame, data),
-                    SizeF(320f, 96f) to kindViews(app, Kind.GLASS, frame, data),
-                ),
-            )
+            val variants = mutableMapOf<SizeF, RemoteViews>()
+            for (w in widths) for (h in heights) {
+                variants[SizeF(w.toFloat(), h.toFloat())] = kindViews(app, layoutFor(w, h), frame, data)
+            }
+            return RemoteViews(variants)
         }
-        return kindViews(app, kindFor(manager.getAppWidgetOptions(id)), frame, data)
+        val options = manager.getAppWidgetOptions(id)
+        val w = options.getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_WIDTH)
+        val h = options.getInt(AppWidgetManager.OPTION_APPWIDGET_MAX_HEIGHT)
+        return kindViews(app, layoutFor(w, h), frame, data)
     }
 
-    private fun kindFor(options: Bundle): Kind = kindFor(
-        options.getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_WIDTH),
-        options.getInt(AppWidgetManager.OPTION_APPWIDGET_MAX_HEIGHT),
-    )
-
-    internal fun kindFor(w: Int, h: Int): Kind {
-        if (w <= 0 || h <= 0) return Kind.GLASS
-        if (w + 1 < TWO_CELL_DP) return Kind.DROP
-        if (h + 1 < TWO_CELL_DP) return Kind.PLAQUE
-        return Kind.GLASS
+    internal fun layoutFor(w: Int, h: Int): Layout = when {
+        w <= 0 || h <= 0 -> Layout.GLASS
+        w < widths[1] -> if (h >= heights[2]) Layout.COLUMN else Layout.DROP
+        h >= heights[3] && w < widths[2] -> Layout.TALL
+        h >= heights[2] -> Layout.GLASS
+        h >= heights[1] -> Layout.COMPACT
+        w >= widths[3] -> Layout.PLAQUE
+        w >= widths[2] -> Layout.SHORT
+        else -> Layout.STRIP
     }
 
     // на части лаунчеров setTranslationZ не поднимает первый дочерний слой над вторым:
     // при переходе нижний слой всегда в SLOTS[0], а проявляющийся верхний в SLOTS[1]
-    private fun kindViews(app: Context, kind: Kind, frame: Frame, data: Data): RemoteViews {
-        val rv = RemoteViews(app.packageName, kind.layout)
+    private fun kindViews(app: Context, layout: Layout, frame: Frame, data: Data): RemoteViews {
+        val rv = RemoteViews(app.packageName, layout.resource)
         val base = SLOTS[0]
         val over = SLOTS[1]
         if (frame.below && frame.prev != null) {
-            fill(rv, app, kind, base, frame.prev, data, pour = frame.underPour, underLayer = true)
+            fill(rv, app, layout, base, frame.prev, data, pour = frame.underPour, underLayer = true)
             rv.setViewVisibility(base.fade, View.VISIBLE)
             rv.setViewVisibility(base.slot, View.VISIBLE)
             startAnimations(rv, base, frame.prev, pour = frame.underPour)
 
-            fill(rv, app, kind, over, frame.look, data, pour = true, underLayer = false)
+            fill(rv, app, layout, over, frame.look, data, pour = true, underLayer = false)
             rv.setViewVisibility(over.fade, View.VISIBLE)
             if (frame.fadeIn) rv.setViewVisibility(over.slot, View.GONE)
             rv.setViewVisibility(over.slot, View.VISIBLE)
@@ -474,7 +513,7 @@ internal object HomeWidget {
             rv.setViewVisibility(over.fade, View.GONE)
             rv.setViewVisibility(over.slot, View.GONE)
 
-            fill(rv, app, kind, base, frame.look, data, pour = false, underLayer = false)
+            fill(rv, app, layout, base, frame.look, data, pour = false, underLayer = false)
             rv.setViewVisibility(base.fade, View.VISIBLE)
             rv.setViewVisibility(base.slot, View.VISIBLE)
             startAnimations(rv, base, frame.look, pour = false)
@@ -550,13 +589,14 @@ internal object HomeWidget {
     private fun fill(
         rv: RemoteViews,
         app: Context,
-        kind: Kind,
+        layout: Layout,
         s: Slot,
         look: Look,
         d: Data,
         pour: Boolean,
         underLayer: Boolean,
     ) {
+        val kind = layout.kind
         resetAnimations(rv, s)
         imageRole(rv, s.bg, d, "surfaceContainer")
 
@@ -619,7 +659,12 @@ internal object HomeWidget {
 
         imageRole(rv, s.btnBg, d, fill)
         rv.setOnClickPendingIntent(s.slot, d.open)
-        rv.setTextViewText(s.name, d.name)
+        val flagOnly = layout == Layout.COLUMN || layout == Layout.STRIP
+        rv.setTextViewText(s.name, if (flagOnly) d.flag else d.name)
+        if (flagOnly) {
+            rv.setViewVisibility(s.name, shown(d.flag != null))
+            rv.setContentDescription(s.name, d.name)
+        }
         textRole(rv, s.name, d, "onSurface")
         val on = look == Look.ON
         val runningClock = on && !underLayer
@@ -635,23 +680,34 @@ internal object HomeWidget {
             ),
         )
         textRole(rv, s.status, d, if (error) "error" else "onSurfaceVariant")
-        if (kind == Kind.PLAQUE) {
-            rv.setViewVisibility(s.clock, shown(on))
-            textRole(rv, s.clock, d, "onSurfaceVariant")
-            rv.setChronometer(s.clock, d.since, app.getString(R.string.widget_clock_format), runningClock)
+        val bar = kind == Kind.PLAQUE
+        val large = kind == Kind.GLASS && layout != Layout.COLUMN
+        val clockFormat = if (layout == Layout.PLAQUE) app.getString(R.string.widget_clock_format) else null
+        rv.setViewVisibility(if (bar) s.bar else s.onRow, shown(on))
+        rv.setViewVisibility(s.clock, shown(on))
+        textRole(rv, s.clock, d, if (bar) "onSurfaceVariant" else "onSurface")
+        rv.setChronometer(s.clock, d.since, clockFormat, runningClock)
+
+        if (large) {
+            rv.setViewVisibility(s.refresh, shown(d.refresh != null))
+            rv.setOnClickPendingIntent(s.refresh, d.refresh)
+            imageRole(rv, s.refresh, d, "primary")
+            rv.setInt(s.refresh, "setImageAlpha", if (d.refreshing) 100 else 255)
+            rv.setOnClickPendingIntent(s.ping, d.measure)
+            val label = listOfNotNull(d.ping, app.getString(R.string.widget_ping)).joinToString(", ")
+            rv.setContentDescription(s.ping, if (d.measure == null) null else label)
+        }
+        val value = d.ping?.takeIf { it.isNotBlank() }
+        val hasPing = (on && value != null) || (large && d.measure != null)
+        rv.setViewVisibility(s.ping, shown(hasPing))
+        rv.setTextViewText(s.ping, value ?: app.getString(R.string.widget_ping_label))
+        if (layout == Layout.STRIP || layout == Layout.SHORT) {
+            textRole(rv, s.ping, d, "onSurfaceVariant")
+        } else if (Build.VERSION.SDK_INT >= 31) {
+            textRole(rv, s.ping, d, "onSecondaryContainer")
+            backgroundRole(rv, s.ping, d, "secondaryContainer")
         } else {
-            rv.setViewVisibility(s.onRow, shown(on))
-            textRole(rv, s.clock, d, "onSurface")
-            rv.setChronometer(s.clock, d.since, null, runningClock)
-            rv.setViewVisibility(s.ping, shown(on && !d.ping.isNullOrBlank()))
-            rv.setTextViewText(s.ping, d.ping ?: "")
-            if (Build.VERSION.SDK_INT >= 31) {
-                textRole(rv, s.ping, d, "onSecondaryContainer")
-                backgroundRole(rv, s.ping, d, "secondaryContainer")
-            } else {
-                // до Android 12 backgroundTint плашки берётся из XML по системной теме, текст держим в паре с ним
-                rv.setTextColor(s.ping, app.getColor(R.color.widget_on_secondary_container))
-            }
+            rv.setTextColor(s.ping, app.getColor(R.color.widget_on_secondary_container))
         }
     }
 }

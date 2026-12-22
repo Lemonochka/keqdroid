@@ -572,132 +572,323 @@ String _button(
       _logos(s, logo, 'on_surface_variant', '$indent    '),
 );
 
-Map<String, String> _text(
-  String id,
-  int sp,
-  String color, {
-  bool medium = false,
-  bool gone = false,
-}) => {
-  'android:id': '@+id/$id',
-  'android:layout_width': 'wrap_content',
-  'android:layout_height': 'wrap_content',
-  if (medium) 'android:fontFamily': 'sans-serif-medium',
-  'android:ellipsize': 'end',
-  'android:singleLine': 'true',
-  'android:textColor': '@color/widget_$color',
-  'android:textSize': '${sp}sp',
-  if (gone) 'android:visibility': 'gone',
+const _variants = {
+  'drop': 'drop',
+  'strip': 'plaque',
+  'short': 'plaque',
+  'plaque': 'plaque',
+  'column': 'glass',
+  'compact': 'glass',
+  'glass': 'glass',
+  'tall': 'glass',
 };
 
-String _content(_Kind k, String s, String indent) {
-  switch (k.name) {
-    case 'drop':
-      return _view(
-        'FrameLayout',
-        {..._fill('w_${s}_btn')},
-        indent,
-        _logos(s, 40, 'on_surface_variant', '$indent    '),
-      );
-    case 'plaque':
-      return _button(s, 52, 31, {
+String _content(String variant, String s, String indent) {
+  if (variant == 'drop') {
+    return _view(
+      'FrameLayout',
+      _fill('w_${s}_btn'),
+      indent,
+      _logos(s, 40, 'on_surface_variant', '$indent    '),
+    );
+  }
+  final strip = variant == 'strip';
+  final wide = variant == 'plaque';
+  final bar = _variants[variant] == 'plaque';
+  final tall = variant == 'tall';
+  final column = variant == 'column';
+  final center = tall || column;
+  String label(
+    String id,
+    String i,
+    int size,
+    String height, {
+    String width = 'match_parent',
+    String gravity = 'start|center_vertical',
+    String? color,
+    Map<String, String> extra = const {},
+  }) => _view(id == 'clock' ? 'Chronometer' : 'TextView', {
+    'android:id': '@+id/w_${s}_$id',
+    'android:layout_width': width,
+    'android:layout_height': height,
+    'android:gravity': gravity,
+    'android:maxLines': '1',
+    'android:ellipsize': 'end',
+    'android:includeFontPadding': 'false',
+    if (id == 'name' || id == 'ping') 'android:fontFamily': 'sans-serif-medium',
+    'android:textColor': '@color/widget_${color ?? "on_surface"}',
+    'android:textSize': '${size}sp',
+    'android:autoSizeTextType': 'uniform',
+    'android:autoSizeMinTextSize': '8dp',
+    'android:autoSizeMaxTextSize': '${size}sp',
+    'android:autoSizeStepGranularity': '1dp',
+    ...extra,
+  }, i);
+
+  String ping(String i, {required String width, bool chip = true}) => label(
+    'ping',
+    i,
+    13,
+    chip ? '28dp' : 'match_parent',
+    width: width,
+    gravity: 'center',
+    color: chip ? 'on_secondary_container' : 'on_surface_variant',
+    extra: {
+      'android:layout_gravity': variant == 'glass' || variant == 'compact'
+          ? 'start|center_vertical'
+          : 'center',
+      if (chip) ...{
+        'android:background': '@drawable/widget_chip',
+        'android:backgroundTint': '@color/widget_secondary_container',
+        'android:paddingStart': '3dp',
+        'android:paddingEnd': '3dp',
+      },
+    },
+  );
+
+  final i = '$indent    ';
+  final j = '$i    ';
+  final k = '$j    ';
+  const flex = {'android:layout_weight': '1'};
+  const half = {'android:layout_height': '0dp', ...flex};
+  const vertical = {'android:orientation': 'vertical'};
+  const full = {
+    'android:layout_width': 'match_parent',
+    'android:layout_height': 'match_parent',
+  };
+  if (bar) {
+    if (strip) {
+      return _button(s, 42, 25, {
             'android:layout_gravity': 'start|center_vertical',
-            'android:layout_marginStart': '12dp',
+            'android:layout_marginStart': '6dp',
           }, indent) +
           _view(
             'LinearLayout',
             {
-              'android:layout_width': 'match_parent',
-              'android:layout_height': 'wrap_content',
-              'android:layout_gravity': 'center_vertical',
-              'android:layout_marginStart': '80dp',
-              'android:layout_marginEnd': '16dp',
-              'android:orientation': 'vertical',
+              ...full,
+              ...vertical,
+              'android:layout_marginStart': '52dp',
+              'android:layout_marginEnd': '6dp',
+              'android:gravity': 'center_vertical',
             },
             indent,
             _view(
-                  'TextView',
-                  _text('w_${s}_name', 16, 'on_surface', medium: true),
-                  '$indent    ',
-                ) +
-                _view(
-                  'TextView',
-                  _text('w_${s}_status', 14, 'on_surface_variant'),
-                  '$indent    ',
-                ) +
-                _view(
-                  'Chronometer',
-                  _text('w_${s}_clock', 14, 'on_surface_variant', gone: true),
-                  '$indent    ',
-                ),
-          );
-    case 'glass':
-      final inner = '$indent        ';
-      return _view(
-            'LinearLayout',
-            {
-              'android:layout_width': 'match_parent',
-              'android:layout_height': 'wrap_content',
-              'android:orientation': 'vertical',
-              'android:paddingStart': '16dp',
-              'android:paddingTop': '16dp',
-              'android:paddingEnd': '16dp',
-            },
-            indent,
-            _view(
-                  'TextView',
-                  _text('w_${s}_name', 16, 'on_surface', medium: true),
-                  '$indent    ',
-                ) +
-                _view('TextView', {
-                  ..._text('w_${s}_status', 14, 'on_surface_variant'),
-                  'android:layout_marginTop': '6dp',
-                }, '$indent    ') +
-                _view(
                   'LinearLayout',
                   {
-                    'android:id': '@+id/w_${s}_on_row',
-                    'android:layout_width': 'wrap_content',
-                    'android:layout_height': 'wrap_content',
-                    'android:gravity': 'center_vertical',
+                    'android:layout_width': 'match_parent',
+                    'android:layout_height': '21dp',
                     'android:orientation': 'horizontal',
-                    'android:visibility': 'gone',
                   },
-                  '$indent    ',
-                  _view(
-                        'Chronometer',
-                        _text('w_${s}_clock', 30, 'on_surface'),
-                        inner,
-                      ) +
-                      _view('TextView', {
-                        ..._text(
-                          'w_${s}_ping',
-                          12,
-                          'on_secondary_container',
-                          medium: true,
-                        ),
-                        'android:layout_marginStart': '8dp',
-                        'android:background': '@drawable/widget_chip',
-                        'android:backgroundTint':
-                            '@color/widget_secondary_container',
-                        'android:paddingStart': '8dp',
-                        'android:paddingTop': '3dp',
-                        'android:paddingEnd': '8dp',
-                        'android:paddingBottom': '3dp',
-                      }, inner),
+                  i,
+                  label('name', j, 14, 'match_parent', width: '18dp') +
+                      label(
+                        'clock',
+                        j,
+                        14,
+                        'match_parent',
+                        gravity: 'center',
+                        extra: {'android:visibility': 'gone'},
+                      ),
+                ) +
+                label(
+                  'status',
+                  i,
+                  12,
+                  '20dp',
+                  gravity: 'center',
+                  color: 'on_surface_variant',
+                ) +
+                _view(
+                  'FrameLayout',
+                  {
+                    'android:layout_width': 'match_parent',
+                    'android:layout_height': '20dp',
+                    'android:id': '@+id/w_${s}_bar',
+                  },
+                  i,
+                  ping(j, width: 'match_parent', chip: false),
                 ),
-          ) +
-          _button(s, 56, 34, {
-            'android:layout_gravity': 'bottom|end',
-            'android:layout_margin': '16dp',
-          }, indent);
+          );
+    }
+    return _button(s, 48, 29, {
+          'android:layout_gravity': 'start|center_vertical',
+          'android:layout_marginStart': '10dp',
+        }, indent) +
+        _view(
+          'LinearLayout',
+          {
+            ...full,
+            ...vertical,
+            'android:layout_marginStart': '68dp',
+            'android:layout_marginEnd': wide ? '82dp' : '8dp',
+            'android:gravity': 'center_vertical',
+          },
+          indent,
+          label('name', i, 15, '22dp') +
+              label('status', i, 13, '21dp', color: 'on_surface_variant') +
+              _view(
+                'LinearLayout',
+                {
+                  'android:layout_width': 'match_parent',
+                  'android:layout_height': '21dp',
+                  'android:id': '@+id/w_${s}_bar',
+                  'android:orientation': 'horizontal',
+                },
+                i,
+                label(
+                      'clock',
+                      j,
+                      14,
+                      'match_parent',
+                      width: '0dp',
+                      color: 'on_surface_variant',
+                      extra: {...flex, 'android:visibility': 'gone'},
+                    ) +
+                    (wide ? '' : ping(j, width: '56dp', chip: false)),
+              ),
+        ) +
+        (wide
+            ? _view(
+                'FrameLayout',
+                {
+                  'android:layout_width': '64dp',
+                  'android:layout_height': 'match_parent',
+                  'android:layout_gravity': 'end',
+                  'android:layout_marginEnd': '12dp',
+                },
+                indent,
+                ping(i, width: 'match_parent'),
+              )
+            : '');
   }
-  throw ArgumentError(k.name);
+
+  final compact = variant == 'compact';
+  final header = column
+      ? label('name', i, 17, '25dp', gravity: 'center')
+      : _view(
+          'LinearLayout',
+          {
+            'android:layout_width': 'match_parent',
+            'android:layout_height': '0dp',
+            'android:layout_weight': tall ? '0.7' : '0.9',
+            'android:gravity': 'center_vertical',
+            'android:orientation': 'horizontal',
+            'android:paddingStart': '12dp',
+          },
+          i,
+          label('name', j, 15, 'match_parent', width: '0dp', extra: flex) +
+              _view('ImageView', {
+                'android:id': '@+id/w_${s}_refresh',
+                'android:layout_width': '40dp',
+                'android:layout_height': 'match_parent',
+                'android:scaleType': 'centerInside',
+                'android:src': '@drawable/widget_refresh',
+                'android:tint': '@color/widget_primary',
+                'android:contentDescription': '@string/widget_refresh',
+                'android:visibility': 'gone',
+              }, j),
+        );
+
+  final info = _view(
+    'FrameLayout',
+    {
+      'android:layout_width': 'match_parent',
+      ...half,
+      'android:layout_marginStart': column ? '4dp' : '12dp',
+      'android:layout_marginEnd': column ? '4dp' : '12dp',
+    },
+    i,
+    label(
+          'status',
+          j,
+          14,
+          'match_parent',
+          gravity: center ? 'center' : 'start|center_vertical',
+          color: 'on_surface_variant',
+        ) +
+        _view(
+          'FrameLayout',
+          _fill('w_${s}_on_row', gone: true),
+          j,
+          label(
+            'clock',
+            k,
+            column
+                ? 18
+                : tall
+                ? 42
+                : 32,
+            'match_parent',
+            gravity: center ? 'center' : 'start|center_vertical',
+          ),
+        ),
+  );
+  final bottom = !center
+      ? _view(
+          'LinearLayout',
+          {
+            'android:layout_width': 'match_parent',
+            'android:layout_height': compact ? '36dp' : '48dp',
+            'android:layout_weight': '0.55',
+            'android:gravity': 'center_vertical',
+            'android:orientation': 'horizontal',
+            'android:paddingStart': '10dp',
+            'android:paddingEnd': '7dp',
+          },
+          i,
+          _view(
+                'FrameLayout',
+                {
+                  'android:layout_width': '0dp',
+                  ...flex,
+                  'android:layout_height': 'match_parent',
+                },
+                j,
+                ping(k, width: '52dp'),
+              ) +
+              _button(s, compact ? 36 : 48, compact ? 22 : 29, {}, j),
+        )
+      : _view(
+              'FrameLayout',
+              {
+                'android:layout_width': 'match_parent',
+                ...half,
+                if (column) 'android:layout_marginStart': '4dp',
+                if (column) 'android:layout_marginEnd': '4dp',
+              },
+              i,
+              ping(j, width: column ? 'match_parent' : '66dp'),
+            ) +
+            _view(
+              'FrameLayout',
+              {
+                'android:layout_width': 'match_parent',
+                'android:layout_height': '0dp',
+                'android:layout_weight': column ? '2' : '2.2',
+              },
+              i,
+              _button(s, column ? 42 : 68, column ? 25 : 40, {
+                'android:layout_gravity': 'center',
+              }, j),
+            );
+
+  return _view(
+    'LinearLayout',
+    {
+      ...full,
+      ...vertical,
+      'android:paddingTop': compact ? '8dp' : '6dp',
+      if (!center) 'android:paddingBottom': '6dp',
+      if (!column) 'android:paddingEnd': '2dp',
+    },
+    indent,
+    header + info + bottom,
+  );
 }
 
 // Два одинаковых слоя: новый вид проявляется поверх старого, а старый под ним крутится дальше.
 // Налив виден только на время перехода, потом на его месте стоячая картинка того же уровня
-String _slot(_Kind k, String s) {
+String _slot(_Kind k, String variant, String s) {
   const i = '        ';
   final water = StringBuffer();
   for (final l in _layers.reversed) {
@@ -752,12 +943,12 @@ String _slot(_Kind k, String s) {
             'android:tint': '@color/widget_surface_container',
           }, '$i    ') +
           water.toString() +
-          _content(k, s, '$i    '),
+          _content(variant, s, '$i    '),
     ),
   );
 }
 
-String _layout(_Kind k) =>
+String _layout(_Kind k, String variant) =>
     '''
 <?xml version="1.0" encoding="utf-8"?>
 $_header
@@ -768,7 +959,7 @@ $_header
     android:layout_width="match_parent"
     android:layout_height="match_parent"
     android:forceDarkAllowed="false">
-${_slot(k, 'a')}${_slot(k, 'b')}</FrameLayout>
+${_slot(k, variant, 'a')}${_slot(k, variant, 'b')}</FrameLayout>
 ''';
 
 Map<String, String> _generate() {
@@ -789,7 +980,8 @@ Map<String, String> _generate() {
         '$_res/drawable/widget_water_${k.name}_pour_on_${l.name}.xml':
             _pourWater(k, l, _busy, _on),
       },
-      '$_res/layout/widget_${k.name}.xml': _layout(k),
+      for (final v in _variants.entries.where((v) => v.value == k.name))
+        '$_res/layout/widget_${v.key}.xml': _layout(k, v.key),
     },
     '$_res/drawable/widget_logo_loading.xml': _logoLoading(),
     '$_res/drawable/widget_logo_settle.xml': _logoSettle(logoPaths),
@@ -845,20 +1037,20 @@ void main() {
       'TextView',
       'Chronometer',
     };
-    for (final k in _kinds) {
-      final xml = generated['$_res/layout/widget_${k.name}.xml']!;
+    for (final k in _variants.keys) {
+      final xml = generated['$_res/layout/widget_$k.xml']!;
       final tags = RegExp(r'<([A-Za-z.]+)\s').allMatches(xml).map((m) => m[1]);
-      expect(tags.toSet().difference(allowed), isEmpty, reason: k.name);
+      expect(tags.toSet().difference(allowed), isEmpty, reason: k);
     }
   });
 
   test('RemoteViews layouts keep platform tint attributes', () {
-    for (final k in _kinds) {
-      final xml = generated['$_res/layout/widget_${k.name}.xml']!;
-      expect(xml, contains('android:tint='), reason: k.name);
-      expect(xml, contains('tools:ignore="UseAppTint"'), reason: k.name);
-      expect(xml, contains('android:forceDarkAllowed="false"'), reason: k.name);
-      expect(xml, isNot(contains('app:tint=')), reason: k.name);
+    for (final k in _variants.keys) {
+      final xml = generated['$_res/layout/widget_$k.xml']!;
+      expect(xml, contains('android:tint='), reason: k);
+      expect(xml, contains('tools:ignore="UseAppTint"'), reason: k);
+      expect(xml, contains('android:forceDarkAllowed="false"'), reason: k);
+      expect(xml, isNot(contains('app:tint=')), reason: k);
     }
   });
 
@@ -884,9 +1076,9 @@ void main() {
   test('every view HomeWidget.kt touches exists in a widget layout', () {
     final kotlin = File('$_kotlin/HomeWidget.kt').readAsStringSync();
     final ids = {
-      for (final k in _kinds)
+      for (final k in _variants.keys)
         ...RegExp(r'@\+id/(\w+)')
-            .allMatches(generated['$_res/layout/widget_${k.name}.xml']!)
+            .allMatches(generated['$_res/layout/widget_$k.xml']!)
             .map((m) => m[1]!),
     };
     final used = RegExp(r'R\.id\.(\w+)').allMatches(kotlin).map((m) => m[1]!);

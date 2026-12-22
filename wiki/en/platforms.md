@@ -18,6 +18,10 @@ You can connect and disconnect:
 - with the home screen widget;
 - with the “Connect” and “Disconnect” shortcuts that appear when you long-press the app icon.
 
+Tap the logo on the home screen widget to turn the VPN on or off. While connected, the widget shows the latest ping next to or below the timer. The smallest widget shows just the logo.
+
+On a large widget, tap “Ping” or the last measurement to check the server, even before connecting. The circular arrow refreshes the selected server’s subscription. Manually added servers have no refresh arrow. If Android has unloaded the app, it opens to handle the request.
+
 The notification can show speed and connection time: “Updates and notifications” → “Notifications”.
 
 If the VPN was on, it turns itself back on after an app update and after the phone restarts.
