@@ -1,6 +1,6 @@
 # Правки в ядрах
 
-В keqdroid 0.44.2 входят [Xray-core](https://github.com/XTLS/Xray-core) 26.11.9 и [mihomo](https://wiki.metacubex.one/) 1.19.34. Оба ядра собраны из исходников с изменениями keqdroid. Основные изменения описаны на этой странице, полный набор патчей лежит в [`tool/patches/`](https://github.com/Lemonochka/keqdroid/tree/master/tool/patches).
+В keqdroid 0.44.3 входят [Xray-core](https://github.com/XTLS/Xray-core) 26.11.9 и [mihomo](https://wiki.metacubex.one/) 1.19.34. Оба ядра собраны из исходников с изменениями keqdroid. Основные изменения описаны на этой странице, полный набор патчей лежит в [`tool/patches/`](https://github.com/Lemonochka/keqdroid/tree/master/tool/patches).
 
 В этом выпуске mihomo собран на Go 1.26.12, Xray – на Go 1.27.5.
 
