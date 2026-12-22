@@ -108,6 +108,8 @@ The app always sets up the core's inbounds and log itself. The log path from the
 
 Your routes apply to whatever the config's own rules didn't catch. How the “Rules” and “DNS” items in “Ignore from provider” change this is covered in [Routing](/en/routing#ready-made-config-from-the-provider) and [DNS](/en/dns#ready-made-config-from-the-provider).
 
+Xray 26.12.22 removed nested `settings.vnext` and `settings.servers` from the core, and the top-level `mux` key on outbounds no longer enables anything. Before starting the core and measuring ping, the app translates them into the new flat format (`settings.address`, `settings.port`, `settings.multiplex`, and so on) using the same rules the older Xray used to read them. Only a list of exactly one server with one user (or zero or one user for SOCKS and HTTP) is translated, or it is removed when a flat `address` is already present: the older core didn't accept lists of multiple servers or users either. Mux on Xray now works only for VLESS and VMess; mux support for Trojan has been removed from the core.
+
 ## Chains
 
 A chain sends traffic through several servers in turn: your device connects to the first, the first to the second, and the last one goes out to the internet. The “Build a chain” item appears in the add menu once the list has at least two servers that can be chained.
