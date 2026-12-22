@@ -75,6 +75,9 @@ class _SidebarGroupNavState extends ConsumerState<SidebarGroupNav>
   int? _groupsTopology;
   List<Subscription>? _groupsSubs;
   int _shown = 0;
+  TapUpDetails? _release;
+  ({String key, TapUpDetails tap})? _firstClick;
+  Timer? _clickTimeout;
 
   @override
   void initState() {
@@ -86,6 +89,7 @@ class _SidebarGroupNavState extends ConsumerState<SidebarGroupNav>
   void dispose() {
     ServerGroupAnchors.instance.currentGroup.removeListener(_onGroupChanged);
     _settle?.cancel();
+    _clickTimeout?.cancel();
     _swapCtrl?.dispose();
     _carousel.dispose();
     super.dispose();
@@ -167,6 +171,35 @@ class _SidebarGroupNavState extends ConsumerState<SidebarGroupNav>
     _springTo(i);
   }
 
+  // onDoubleTap задержал бы одиночный переход до истечения kDoubleTapTimeout
+  void _clickCover(int i) {
+    final tap = _release;
+    _release = null;
+    final first = _firstClick;
+    _clearClick();
+    final sub = _groups[i].subscription;
+    if (tap != null && sub != null) {
+      if (first != null &&
+          first.key == sub.id &&
+          first.tap.kind == tap.kind &&
+          (first.tap.globalPosition - tap.globalPosition).distance <=
+              kDoubleTapTouchSlop) {
+        ref
+            .read(collapsedServerGroupsProvider.notifier)
+            .update((m) => {...m, sub.id: !(m[sub.id] ?? false)});
+        return;
+      }
+      _firstClick = (key: sub.id, tap: tap);
+      _clickTimeout = Timer(kDoubleTapTimeout, _clearClick);
+    }
+    _open(i);
+  }
+
+  void _clearClick() {
+    _clickTimeout?.cancel();
+    _firstClick = null;
+  }
+
   // moveCarousel: false, когда карусель уже едет туда сама (колесо, тяга)
   void _open(int i, {bool moveCarousel = true}) {
     _clearSwap();
@@ -233,6 +266,7 @@ class _SidebarGroupNavState extends ConsumerState<SidebarGroupNav>
   // Щелчок (в Windows 100 пикселей при трёх строках) делает шаг сразу, без ожидания анимации,
   // а список догоняет один раз, когда колесо остановилось
   void _onWheel(PointerSignalEvent event) {
+    _clearClick();
     if (event is! PointerScrollEvent) return;
     GestureBinding.instance.pointerSignalResolver.register(event, (event) {
       final dy = (event as PointerScrollEvent).scrollDelta.dy;
@@ -326,6 +360,7 @@ class _SidebarGroupNavState extends ConsumerState<SidebarGroupNav>
   }
 
   void _showSubscriptionMenu(int groupIndex, Offset globalPosition) {
+    _clearClick();
     if (groupIndex < 0 || groupIndex >= _groups.length) return;
     final sub = _groups[groupIndex].subscription;
     if (sub == null) return;
@@ -370,8 +405,7 @@ class _SidebarGroupNavState extends ConsumerState<SidebarGroupNav>
     _carousel.snapTarget = null;
     _target = _shown;
 
-    final firstRect =
-        _liveSlotRect(sub.id) ?? _fallbackSlotRect(oldGroupIdx);
+    final firstRect = _liveSlotRect(sub.id) ?? _fallbackSlotRect(oldGroupIdx);
     final secondRect =
         _liveSlotRect(neighborSub.id) ?? _fallbackSlotRect(neighborGroupIdx);
     final animate = !MediaQuery.disableAnimationsOf(context);
@@ -530,218 +564,242 @@ class _SidebarGroupNavState extends ConsumerState<SidebarGroupNav>
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
             if (labels > 0.01 && outer.maxHeight >= 40)
-          // над первой группой пустой край под предыдущую: надпись опускается к обложке
-          AnimatedBuilder(
-            animation: _carousel,
-            builder: (context, child) {
-              var shift = 0.0;
-              if (_carousel.hasClients &&
-                  _carousel.position.hasContentDimensions) {
-                final unit = _unit(_carousel.position);
-                if (unit > 0) {
-                  shift =
-                      unit *
-                      (1 - (_carousel.position.pixels / unit).clamp(0.0, 1.0));
-                }
-              }
-              return Transform.translate(
-                offset: Offset(0, shift),
-                child: child,
-              );
-            },
-            child: ClipRect(
-              child: Align(
-                alignment: AlignmentDirectional.topStart,
-                heightFactor: labels,
-                child: Opacity(
-                  opacity: labels,
-                  child: Padding(
-                    padding: const EdgeInsetsDirectional.fromSTEB(12, 0, 12, 8),
-                    child: Text(
-                      l10n.sidebarJumpTitle,
-                      maxLines: 1,
-                      softWrap: false,
-                      style: Theme.of(context).textTheme.labelMedium?.copyWith(
-                        color: scheme.onSurfaceVariant,
+              // над первой группой пустой край под предыдущую: надпись опускается к обложке
+              AnimatedBuilder(
+                animation: _carousel,
+                builder: (context, child) {
+                  var shift = 0.0;
+                  if (_carousel.hasClients &&
+                      _carousel.position.hasContentDimensions) {
+                    final unit = _unit(_carousel.position);
+                    if (unit > 0) {
+                      shift =
+                          unit *
+                          (1 -
+                              (_carousel.position.pixels / unit).clamp(
+                                0.0,
+                                1.0,
+                              ));
+                    }
+                  }
+                  return Transform.translate(
+                    offset: Offset(0, shift),
+                    child: child,
+                  );
+                },
+                child: ClipRect(
+                  child: Align(
+                    alignment: AlignmentDirectional.topStart,
+                    heightFactor: labels,
+                    child: Opacity(
+                      opacity: labels,
+                      child: Padding(
+                        padding: const EdgeInsetsDirectional.fromSTEB(
+                          12,
+                          0,
+                          12,
+                          8,
+                        ),
+                        child: Text(
+                          l10n.sidebarJumpTitle,
+                          maxLines: 1,
+                          softWrap: false,
+                          style: Theme.of(context).textTheme.labelMedium
+                              ?.copyWith(color: scheme.onSurfaceVariant),
+                        ),
                       ),
                     ),
                   ),
                 ),
               ),
-            ),
-          ),
-        Expanded(
-          child: LayoutBuilder(
-            builder: (context, box) {
-              final heroWidth = box.maxWidth;
-              final heroHeight = math.max(
-                0.0,
-                box.maxHeight * _weights[1] / _weights.reduce((a, b) => a + b) -
-                    8,
-              );
-              // в узкой полоске стандартный InkWell брал радиус волны под её высоту, и на выросшей
-              // обложке волна замирала кругом посередине, не доставая до углов
-              final splashRadius =
-                  0.5 *
-                  math.sqrt(heroWidth * heroWidth + heroHeight * heroHeight);
-              final overlayColor = WidgetStateProperty.resolveWith((states) {
-                if (states.contains(WidgetState.pressed) ||
-                    states.contains(WidgetState.focused)) {
-                  return scheme.onSurface.withValues(alpha: 0.1);
-                }
-                if (states.contains(WidgetState.hovered)) {
-                  return scheme.onSurface.withValues(alpha: 0.08);
-                }
-                return null;
-              });
-              final activeSwap = _swap;
-              final swappingKeys = activeSwap == null
-                  ? const <String>{}
-                  : {activeSwap.firstKey, activeSwap.secondKey};
-              return NotificationListener<ScrollMetricsNotification>(
-                onNotification: _onMetrics,
-                child: NotificationListener<ScrollNotification>(
-                  onNotification: _onCarouselScroll,
-                  child: Stack(
-                    key: _carouselStackKey,
-                    fit: StackFit.expand,
-                    children: [
-                      ScrollConfiguration(
-                        behavior: ScrollConfiguration.of(context).copyWith(
-                          // полоса прокрутки, которую Flutter на ПК ставит сам, у карусели елозила сбоку
-                          scrollbars: false,
-                          physics: const ClampingScrollPhysics(),
-                          dragDevices: const {
-                            PointerDeviceKind.touch,
-                            PointerDeviceKind.stylus,
-                            PointerDeviceKind.invertedStylus,
-                            PointerDeviceKind.trackpad,
-                            PointerDeviceKind.mouse,
-                          },
-                        ),
-                        child: _RelayoutAfterRebuild(
-                          child: CarouselView.weighted(
-                            controller: _carousel,
-                            scrollDirection: Axis.vertical,
-                            // при [6, 1] последняя группа во Flutter 3.44 не становится большой, прокрутка упирается в конец;
-                            // по кругу не крутим: список не круговой, и прыжок с последней на первую путал
-                            flexWeights: _weights,
-                            itemSnapping: true,
-                            enableSplash: false,
-                            padding: const EdgeInsets.symmetric(vertical: 4),
-                            backgroundColor: activeSwap == null
-                                ? scheme.surfaceContainerHigh
-                                : Colors.transparent,
-                            // картинка и затемнение сглаживались по краю каждое само, и край светился полоской;
-                            // сперва слой, потом скругление, а фон обложки шире её на 1 dp
-                            itemClipBehavior: Clip.antiAliasWithSaveLayer,
-                            children: [
-                              for (var i = 0; i < _groups.length; i++)
-                                _SlotBoxTracker(
-                                  key: ValueKey(_groups[i].key),
-                                  groupKey: _groups[i].key,
-                                  boxes: _slotBoxes,
-                                  child: swappingKeys.contains(_groups[i].key)
-                                      ? const SizedBox.expand()
-                                      : Stack(
-                                          fit: StackFit.expand,
-                                          children: [
-                                            _UnsnappedCover(
-                                              motion: _carousel,
-                                              child: _GroupCover(
-                                                group: _groups[i],
-                                                title: _titleFor(
-                                                  _groups[i],
-                                                  l10n,
+            Expanded(
+              child: LayoutBuilder(
+                builder: (context, box) {
+                  final heroWidth = box.maxWidth;
+                  final heroHeight = math.max(
+                    0.0,
+                    box.maxHeight *
+                            _weights[1] /
+                            _weights.reduce((a, b) => a + b) -
+                        8,
+                  );
+                  // в узкой полоске стандартный InkWell брал радиус волны под её высоту, и на выросшей
+                  // обложке волна замирала кругом посередине, не доставая до углов
+                  final splashRadius =
+                      0.5 *
+                      math.sqrt(
+                        heroWidth * heroWidth + heroHeight * heroHeight,
+                      );
+                  final overlayColor = WidgetStateProperty.resolveWith((
+                    states,
+                  ) {
+                    if (states.contains(WidgetState.pressed) ||
+                        states.contains(WidgetState.focused)) {
+                      return scheme.onSurface.withValues(alpha: 0.1);
+                    }
+                    if (states.contains(WidgetState.hovered)) {
+                      return scheme.onSurface.withValues(alpha: 0.08);
+                    }
+                    return null;
+                  });
+                  final activeSwap = _swap;
+                  final swappingKeys = activeSwap == null
+                      ? const <String>{}
+                      : {activeSwap.firstKey, activeSwap.secondKey};
+                  return NotificationListener<ScrollMetricsNotification>(
+                    onNotification: _onMetrics,
+                    child: NotificationListener<ScrollNotification>(
+                      onNotification: _onCarouselScroll,
+                      child: Stack(
+                        key: _carouselStackKey,
+                        fit: StackFit.expand,
+                        children: [
+                          ScrollConfiguration(
+                            behavior: ScrollConfiguration.of(context).copyWith(
+                              // полоса прокрутки, которую Flutter на ПК ставит сам, у карусели елозила сбоку
+                              scrollbars: false,
+                              physics: const ClampingScrollPhysics(),
+                              dragDevices: const {
+                                PointerDeviceKind.touch,
+                                PointerDeviceKind.stylus,
+                                PointerDeviceKind.invertedStylus,
+                                PointerDeviceKind.trackpad,
+                                PointerDeviceKind.mouse,
+                              },
+                            ),
+                            child: _RelayoutAfterRebuild(
+                              child: CarouselView.weighted(
+                                controller: _carousel,
+                                scrollDirection: Axis.vertical,
+                                // при [6, 1] последняя группа во Flutter 3.44 не становится большой, прокрутка упирается в конец;
+                                // по кругу не крутим: список не круговой, и прыжок с последней на первую путал
+                                flexWeights: _weights,
+                                itemSnapping: true,
+                                enableSplash: false,
+                                padding: const EdgeInsets.symmetric(
+                                  vertical: 4,
+                                ),
+                                backgroundColor: activeSwap == null
+                                    ? scheme.surfaceContainerHigh
+                                    : Colors.transparent,
+                                // картинка и затемнение сглаживались по краю каждое само, и край светился полоской;
+                                // сперва слой, потом скругление, а фон обложки шире её на 1 dp
+                                itemClipBehavior: Clip.antiAliasWithSaveLayer,
+                                children: [
+                                  for (var i = 0; i < _groups.length; i++)
+                                    _SlotBoxTracker(
+                                      key: ValueKey(_groups[i].key),
+                                      groupKey: _groups[i].key,
+                                      boxes: _slotBoxes,
+                                      child:
+                                          swappingKeys.contains(_groups[i].key)
+                                          ? const SizedBox.expand()
+                                          : Stack(
+                                              fit: StackFit.expand,
+                                              children: [
+                                                _UnsnappedCover(
+                                                  motion: _carousel,
+                                                  child: _GroupCover(
+                                                    group: _groups[i],
+                                                    title: _titleFor(
+                                                      _groups[i],
+                                                      l10n,
+                                                    ),
+                                                    labels: labels,
+                                                    through:
+                                                        connected &&
+                                                        _groups[i].key ==
+                                                            activeGroupKey,
+                                                  ),
                                                 ),
-                                                labels: labels,
-                                                through:
-                                                    connected &&
-                                                    _groups[i].key ==
-                                                        activeGroupKey,
-                                              ),
-                                            ),
-                                            Material(
-                                              type: MaterialType.transparency,
-                                              child: InkWell(
-                                                radius: splashRadius,
-                                                overlayColor: overlayColor,
-                                                onTap: () => _open(i),
-                                                onSecondaryTapUp:
-                                                    _groups[i].subscription ==
-                                                        null
-                                                    ? null
-                                                    : (details) =>
-                                                          _showSubscriptionMenu(
+                                                Material(
+                                                  type:
+                                                      MaterialType.transparency,
+                                                  child: InkWell(
+                                                    radius: splashRadius,
+                                                    overlayColor: overlayColor,
+                                                    onTapUp: (tap) =>
+                                                        _release = tap,
+                                                    onTap: () => _clickCover(i),
+                                                    onTapCancel: _clearClick,
+                                                    onSecondaryTapUp:
+                                                        _groups[i]
+                                                                .subscription ==
+                                                            null
+                                                        ? null
+                                                        : (
+                                                            details,
+                                                          ) => _showSubscriptionMenu(
                                                             i,
                                                             details
                                                                 .globalPosition,
                                                           ),
-                                              ),
+                                                  ),
+                                                ),
+                                              ],
                                             ),
-                                          ],
-                                        ),
-                                ),
-                            ],
-                          ),
-                        ),
-                      ),
-                      if (activeSwap != null && _swapCtrl != null)
-                        Positioned.fill(
-                          child: ClipRect(
-                            child: AnimatedBuilder(
-                              animation: _swapCtrl!,
-                              builder: (context, _) => _buildSwapOverlay(
-                                swap: activeSwap,
-                                ctrl: _swapCtrl!,
-                                scheme: scheme,
-                                l10n: l10n,
-                                labels: labels,
-                                connected: connected,
-                                activeGroupKey: activeGroupKey,
+                                    ),
+                                ],
                               ),
                             ),
                           ),
-                        ),
-                      // колесо забираем поверх карусели, раньше её Scrollable: тянуть и нажимать
-                      // сквозь этот слой можно, у Flutter прокрутка колесом и тяга разрешаются вместе
-                      Positioned.fill(
-                        child: Listener(
-                          behavior: HitTestBehavior.translucent,
-                          onPointerSignal: _onWheel,
-                        ),
+                          if (activeSwap != null && _swapCtrl != null)
+                            Positioned.fill(
+                              child: ClipRect(
+                                child: AnimatedBuilder(
+                                  animation: _swapCtrl!,
+                                  builder: (context, _) => _buildSwapOverlay(
+                                    swap: activeSwap,
+                                    ctrl: _swapCtrl!,
+                                    scheme: scheme,
+                                    l10n: l10n,
+                                    labels: labels,
+                                    connected: connected,
+                                    activeGroupKey: activeGroupKey,
+                                  ),
+                                ),
+                              ),
+                            ),
+                          // колесо забираем поверх карусели, раньше её Scrollable: тянуть и нажимать
+                          // сквозь этот слой можно, у Flutter прокрутка колесом и тяга разрешаются вместе
+                          Positioned.fill(
+                            child: Listener(
+                              behavior: HitTestBehavior.translucent,
+                              onPointerSignal: _onWheel,
+                            ),
+                          ),
+                        ],
                       ),
-                    ],
-                  ),
-                ),
-              );
-            },
-          ),
-        ),
-      ],
-    );
+                    ),
+                  );
+                },
+              ),
+            ),
+          ],
+        );
 
-    // под последней группой та же пустая доля, что над первой: там её занимает надпись,
-    // здесь вся стопка садится на дно панели
-    return ClipRect(
-      child: AnimatedBuilder(
-        animation: _carousel,
-        builder: (context, child) {
-          var sink = 0.0;
-          if (_carousel.hasClients && _carousel.position.hasContentDimensions) {
-            final position = _carousel.position;
-            final unit = _unit(position);
-            if (unit > 0) {
-              final end = unit * (_groups.length - 1);
-              final left = (end - position.pixels) / unit;
-              sink = unit * (1 - left.clamp(0.0, 1.0));
-            }
-          }
-          return Transform.translate(offset: Offset(0, sink), child: child);
-        },
-        child: column,
-      ),
-    );
+        // под последней группой та же пустая доля, что над первой: там её занимает надпись,
+        // здесь вся стопка садится на дно панели
+        return ClipRect(
+          child: AnimatedBuilder(
+            animation: _carousel,
+            builder: (context, child) {
+              var sink = 0.0;
+              if (_carousel.hasClients &&
+                  _carousel.position.hasContentDimensions) {
+                final position = _carousel.position;
+                final unit = _unit(position);
+                if (unit > 0) {
+                  final end = unit * (_groups.length - 1);
+                  final left = (end - position.pixels) / unit;
+                  sink = unit * (1 - left.clamp(0.0, 1.0));
+                }
+              }
+              return Transform.translate(offset: Offset(0, sink), child: child);
+            },
+            child: column,
+          ),
+        );
       },
     );
   }

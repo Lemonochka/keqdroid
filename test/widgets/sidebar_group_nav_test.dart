@@ -735,6 +735,48 @@ void main() {
     },
   );
 
+  testWidgets(
+    'двойной щелчок сворачивает и раскрывает только выбранную подписку',
+    (tester) async {
+      final opened = await _pumpNav(tester, labels: 0);
+      final container = ProviderScope.containerOf(
+        tester.element(find.byType(SidebarGroupNav)),
+      );
+      final folds = collapsedServerGroupsProvider;
+      container.read(folds.notifier).update((_) => {'sub-b': true});
+      final point = tester.getCenter(_cover('sub-a'));
+      for (final collapsed in [true, false]) {
+        opened.clear();
+        await tester.tapAt(point, kind: PointerDeviceKind.mouse);
+        expect(opened, [1]);
+        expect(container.read(folds)['sub-a'] ?? false, !collapsed);
+        await tester.pump(const Duration(milliseconds: 100));
+        await tester.tapAt(point, kind: PointerDeviceKind.mouse);
+        expect(container.read(folds), {'sub-b': true, 'sub-a': collapsed});
+        expect(opened, [1]);
+        await tester.pumpAndSettle();
+      }
+    },
+  );
+
+  testWidgets('раздельные щелчки по обложке не сворачивают подписку', (
+    tester,
+  ) async {
+    final opened = await _pumpNav(tester);
+    final point = tester.getCenter(_cover('sub-a'));
+    await tester.tapAt(point);
+    await tester.pump(kDoubleTapTimeout + const Duration(milliseconds: 10));
+    await tester.tapAt(point);
+    await tester.pump(const Duration(milliseconds: 90));
+    await tester.tapAt(point + const Offset(0, 130));
+    await tester.pumpAndSettle();
+    expect(opened, [1, 1, 1]);
+    final container = ProviderScope.containerOf(
+      tester.element(find.byType(SidebarGroupNav)),
+    );
+    expect(container.read(collapsedServerGroupsProvider), isEmpty);
+  });
+
   testWidgets('клик по краю следующей обложки открывает вкладку серверов', (
     tester,
   ) async {
