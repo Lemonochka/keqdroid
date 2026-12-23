@@ -1,0 +1,278 @@
+Close the shared connections of the servers together with the ordinary ones on
+DELETE /connections.
+
+A server with smux (sing-mux), gRPC, XHTTP with reuse, AnyTLS, Hysteria2 or
+TUIC carries many requests in one connection. DELETE /connections closed only
+the requests, the shared connection stayed and took the new ones. When the
+phone returns from mobile data to Wi-Fi, keqdroid calls DELETE /connections so
+that nothing stays on the old network, but the shared connection did stay
+there, dead: no site opened through such a server for about 30 seconds, until
+Android dropped the mobile network (Pixel 6a, 23.12.2026, 1.19.35).
+
+Every such proxy gets ResetConnections: it drops the shared connections and
+stays usable, the next request dials a new one. Close() does not fit for
+AnyTLS and XHTTP, after it the client refuses to dial.
+
+diff --git a/adapter/outbound/anytls.go b/adapter/outbound/anytls.go
+index 9978661..99a090a 100644
+--- a/adapter/outbound/anytls.go
++++ b/adapter/outbound/anytls.go
+@@ -86,6 +86,10 @@ func (t *AnyTLS) ProxyInfo() C.ProxyInfo {
+ 	return info
+ }
+ 
++func (t *AnyTLS) ResetConnections() {
++	t.client.Reset()
++}
++
+ // Close implements C.ProxyAdapter
+ func (t *AnyTLS) Close() error {
+ 	return t.client.Close()
+diff --git a/adapter/outbound/base.go b/adapter/outbound/base.go
+index c7ae01a..639c30c 100644
+--- a/adapter/outbound/base.go
++++ b/adapter/outbound/base.go
+@@ -407,6 +407,22 @@ func (p *autoCloseProxyAdapter) Close() error {
+ 	return p.closeErr
+ }
+ 
++// connectionsResetter is a proxy that carries many requests in one connection to its server
++type connectionsResetter interface {
++	ResetConnections()
++}
++
++// ResetConnections drops the shared connections of a proxy, the next request dials a new one.
++// It does not wait: a reset takes the lock that a dial in progress may hold for seconds
++func ResetConnections(proxy C.ProxyAdapter) {
++	if p, ok := proxy.(*autoCloseProxyAdapter); ok {
++		proxy = p.ProxyAdapter
++	}
++	if r, ok := proxy.(connectionsResetter); ok {
++		go r.ResetConnections()
++	}
++}
++
+ func NewAutoCloseProxyAdapter(adapter ProxyAdapter) ProxyAdapter {
+ 	proxy := &autoCloseProxyAdapter{
+ 		ProxyAdapter: adapter,
+diff --git a/adapter/outbound/hysteria2.go b/adapter/outbound/hysteria2.go
+index a0973c2..e84aef5 100644
+--- a/adapter/outbound/hysteria2.go
++++ b/adapter/outbound/hysteria2.go
+@@ -111,6 +111,12 @@ func (h *Hysteria2) ListenPacketContext(ctx context.Context, metadata *C.Metadat
+ 	return NewPacketConn(N.NewThreadSafePacketConn(pc), h), nil
+ }
+ 
++func (h *Hysteria2) ResetConnections() {
++	if h.client != nil {
++		_ = h.client.CloseWithError(errors.New("connections reset"))
++	}
++}
++
+ // Close implements C.ProxyAdapter
+ func (h *Hysteria2) Close() error {
+ 	if h.client != nil {
+diff --git a/adapter/outbound/singmux.go b/adapter/outbound/singmux.go
+index ff4ad86..1e20cf3 100644
+--- a/adapter/outbound/singmux.go
++++ b/adapter/outbound/singmux.go
+@@ -83,6 +83,11 @@ func (s *SingMux) ProxyInfo() C.ProxyInfo {
+ 	return info
+ }
+ 
++func (s *SingMux) ResetConnections() {
++	s.client.Reset()
++	ResetConnections(s.ProxyAdapter)
++}
++
+ // Close implements C.ProxyAdapter
+ func (s *SingMux) Close() error {
+ 	if s.client != nil {
+diff --git a/adapter/outbound/trojan.go b/adapter/outbound/trojan.go
+index d581e80..33cea38 100644
+--- a/adapter/outbound/trojan.go
++++ b/adapter/outbound/trojan.go
+@@ -269,6 +269,12 @@ func (t *Trojan) ProxyInfo() C.ProxyInfo {
+ 	return info
+ }
+ 
++func (t *Trojan) ResetConnections() {
++	if t.gunClient != nil {
++		_ = t.gunClient.Close()
++	}
++}
++
+ // Close implements C.ProxyAdapter
+ func (t *Trojan) Close() error {
+ 	var errs []error
+diff --git a/adapter/outbound/tuic.go b/adapter/outbound/tuic.go
+index d445a11..5926340 100644
+--- a/adapter/outbound/tuic.go
++++ b/adapter/outbound/tuic.go
+@@ -126,6 +126,10 @@ func (t *Tuic) dial(ctx context.Context) (quicConn *quic.Conn, err error) {
+ 	return quicConn, nil
+ }
+ 
++func (t *Tuic) ResetConnections() {
++	t.client.Reset()
++}
++
+ // ProxyInfo implements C.ProxyAdapter
+ func (t *Tuic) ProxyInfo() C.ProxyInfo {
+ 	info := t.Base.ProxyInfo()
+diff --git a/adapter/outbound/vless.go b/adapter/outbound/vless.go
+index 6baddf6..c1bd91d 100644
+--- a/adapter/outbound/vless.go
++++ b/adapter/outbound/vless.go
+@@ -417,6 +417,15 @@ func (v *Vless) ProxyInfo() C.ProxyInfo {
+ 	return info
+ }
+ 
++func (v *Vless) ResetConnections() {
++	if v.gunClient != nil {
++		_ = v.gunClient.Close()
++	}
++	if v.xhttpClient != nil {
++		v.xhttpClient.Reset()
++	}
++}
++
+ // Close implements C.ProxyAdapter
+ func (v *Vless) Close() error {
+ 	var errs []error
+diff --git a/adapter/outbound/vmess.go b/adapter/outbound/vmess.go
+index 04a53af..8a48d4d 100644
+--- a/adapter/outbound/vmess.go
++++ b/adapter/outbound/vmess.go
+@@ -451,6 +451,12 @@ func (v *Vmess) ProxyInfo() C.ProxyInfo {
+ 	return info
+ }
+ 
++func (v *Vmess) ResetConnections() {
++	if v.gunClient != nil {
++		_ = v.gunClient.Close()
++	}
++}
++
+ // Close implements C.ProxyAdapter
+ func (v *Vmess) Close() error {
+ 	var errs []error
+diff --git a/hub/route/connections.go b/hub/route/connections.go
+index 0221573..96c0fda 100644
+--- a/hub/route/connections.go
++++ b/hub/route/connections.go
+@@ -6,6 +6,8 @@ import (
+ 	"strconv"
+ 	"time"
+ 
++	"github.com/metacubex/mihomo/adapter/outbound"
++	"github.com/metacubex/mihomo/tunnel"
+ 	"github.com/metacubex/mihomo/tunnel/statistic"
+ 
+ 	"github.com/metacubex/chi"
+@@ -78,7 +80,20 @@ func closeConnection(w http.ResponseWriter, r *http.Request) {
+ 	render.NoContent(w, r)
+ }
+ 
++// the trackers below hold only the requests, a dead shared connection would stay and take new ones
++func resetSharedConnections() {
++	for _, proxy := range tunnel.Proxies() {
++		outbound.ResetConnections(proxy.Adapter())
++	}
++	for _, provider := range tunnel.Providers() {
++		for _, proxy := range provider.Proxies() {
++			outbound.ResetConnections(proxy.Adapter())
++		}
++	}
++}
++
+ func closeAllConnections(w http.ResponseWriter, r *http.Request) {
++	resetSharedConnections()
+ 	statistic.DefaultManager.Range(func(c statistic.Tracker) bool {
+ 		_ = c.Close()
+ 		return true
+diff --git a/transport/anytls/client.go b/transport/anytls/client.go
+index fce4d4a..5d71663 100644
+--- a/transport/anytls/client.go
++++ b/transport/anytls/client.go
+@@ -98,6 +98,10 @@ func (c *Client) createOutboundTLSConnection(ctx context.Context) (net.Conn, err
+ 	return tlsConn, nil
+ }
+ 
++func (h *Client) Reset() {
++	h.sessionClient.Reset()
++}
++
+ func (h *Client) Close() error {
+ 	return h.sessionClient.Close()
+ }
+diff --git a/transport/anytls/session/client.go b/transport/anytls/session/client.go
+index e3626bf..a7fe572 100644
+--- a/transport/anytls/session/client.go
++++ b/transport/anytls/session/client.go
+@@ -152,7 +152,12 @@ func (c *Client) createSession(ctx context.Context) (*Session, error) {
+ 
+ func (c *Client) Close() error {
+ 	c.dieCancel()
++	c.Reset()
++	return nil
++}
+ 
++// Reset closes the current sessions, the client stays usable
++func (c *Client) Reset() {
+ 	c.sessionsLock.Lock()
+ 	sessionToClose := make([]*Session, 0, len(c.sessions))
+ 	for _, session := range c.sessions {
+@@ -164,8 +169,6 @@ func (c *Client) Close() error {
+ 	for _, session := range sessionToClose {
+ 		session.Close()
+ 	}
+-
+-	return nil
+ }
+ 
+ func (c *Client) idleCleanup() {
+diff --git a/transport/tuic/pool_client.go b/transport/tuic/pool_client.go
+index 82efbfe..a56a70c 100644
+--- a/transport/tuic/pool_client.go
++++ b/transport/tuic/pool_client.go
+@@ -119,6 +119,22 @@ func (t *PoolClient) getClient(udp bool) Client {
+ 	}
+ }
+ 
++// Reset leaves the current connections to their open streams, new ones go to a new connection
++func (t *PoolClient) Reset() {
++	reset := func(clients *list.List[Client], mutex *sync.Mutex) {
++		mutex.Lock()
++		defer mutex.Unlock()
++		for it := clients.Front(); it != nil; it = it.Next() {
++			if it.Value != nil {
++				it.Value.Close()
++			}
++		}
++		clients.Init()
++	}
++	reset(&t.tcpClients, &t.tcpClientsMutex)
++	reset(&t.udpClients, &t.udpClientsMutex)
++}
++
+ func NewPoolClientV4(clientOption *ClientOptionV4, dialFn DialFunc) *PoolClient {
+ 	p := &PoolClient{
+ 		dialFn: dialFn,
+diff --git a/transport/xhttp/client.go b/transport/xhttp/client.go
+index af61662..a0878f3 100644
+--- a/transport/xhttp/client.go
++++ b/transport/xhttp/client.go
+@@ -295,6 +295,12 @@ func NewClient(cfg *Config, makeTransport TransportMaker, makeDownloadTransport
+ 	return client, nil
+ }
+ 
++// Reset closes the shared connections, the client stays usable
++func (c *Client) Reset() {
++	_ = c.uploadManager.Close()
++	_ = c.downloadManager.Close()
++}
++
+ func (c *Client) Close() error {
+ 	c.cancel()
+ 	var errs []error

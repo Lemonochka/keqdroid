@@ -2,11 +2,12 @@
 
 keqdroid 0.45.0 ships [Xray-core](https://github.com/XTLS/Xray-core) 26.12.22 and [mihomo](https://wiki.metacubex.one/) 1.19.35. Both are built from source with keqdroid changes. This page describes the main changes, and the full set is in [`tool/patches/`](https://github.com/Lemonochka/keqdroid/tree/master/tool/patches).
 
-This release builds mihomo with Go 1.26.12 and Xray with Go 1.27.5. The Firefox 148 fingerprint with `X25519MLKEM768` support for REALITY is now built into mihomo itself, so our patch for it is no longer needed.
+This release builds mihomo with Go 1.26.12 and Xray with Go 1.27.5.
 
 | Patch | Core | Where | What it gives |
 |---|---|---|---|
 | [REALITY client version](#reality-client-version) | mihomo | everywhere | servers with a minimum client version no longer refuse the connection |
+| [Firefox fingerprint](#firefox-fingerprint) | mihomo | everywhere | the Firefox 148 profile is built into mihomo 1.19.35, so REALITY with `fp=firefox` works on updated servers |
 | [early TLS record sizes](#early-tls-record-sizes) | both | everywhere | initial TLS and REALITY flights leave intact without Go's fixed 1203-byte split |
 | [who opened the connection](#who-opened-the-connection) | both | Android | per-app routes work |
 | [package list](#package-list) | mihomo | Android | mihomo's TUN starts at all |
@@ -17,6 +18,7 @@ This release builds mihomo with Go 1.26.12 and Xray with Go 1.27.5. The Firefox 
 | [TUN on macOS](#tun-on-macos) | Xray | macOS | loop-free system DNS, `.app` bundle routing and `utun` burst recovery |
 | [built-in geo databases](#built-in-geo-databases) | both | everywhere | full `geosite` and `geoip` lists work without `.dat` files on disk |
 | [stalled direct connections](#stalled-direct-connections) | both | everywhere | direct sites switch to the VPN when the ISP stalls a transfer after opening |
+| [shared connections to a server](#shared-connections-to-a-server) | mihomo | everywhere | sites no longer hang for about half a minute after the phone returns from mobile data to Wi-Fi |
 | [geo database memory](#geo-database-memory) | mihomo | everywhere | local `geosite` and `geoip` files in development builds use less memory |
 
 ## REALITY on mihomo
@@ -26,6 +28,10 @@ This release builds mihomo with Go 1.26.12 and Xray with Go 1.27.5. The Firefox 
 A REALITY client tells the server its version, and the server owner can set a minimum. mihomo always reports the same old version and doesn't let you change it. If the server's minimum is higher, the server refuses, and silently, as REALITY always does. The client says “REALITY authentication failed” even though the key and address are correct, while the same server works through Xray.
 
 The patch reports the same version as the Xray bundled with the app. This version doesn't protect anything, it only tells the server which revision of the protocol the client understands, and mihomo does understand it.
+
+### Firefox fingerprint
+
+A separate patch used to give mihomo the Firefox 148 profile with `X25519MLKEM768`, without which REALITY servers with `fp=firefox` could refuse the connection. Since 1.19.35 this profile is built into mihomo itself, so the separate patch is no longer needed.
 
 ## Early TLS record sizes
 
@@ -98,6 +104,12 @@ The full service and country lists for `geosite` and `geoip` rules are built dir
 ## Stalled direct connections
 
 When “Bypass stalled sites” is enabled on the Routing screen, the core watches connections sent direct. If a connection opens cleanly and then resets or freezes early in the transfer, subsequent connections to that site are routed through the VPN for the rest of the session while local network addresses and domestic services remain direct.
+
+## Shared connections to a server
+
+Servers with multiplexing (smux, gRPC, XHTTP with connection reuse, AnyTLS, Hysteria2 and TUIC) carry many requests inside one shared connection to the server. When keqdroid asks mihomo to close connections through `DELETE /connections` (on a network change on Android and when switching servers on the fly), the core closed individual requests and left that shared connection open.
+
+On Android, after returning from mobile data to Wi-Fi, such a shared connection stayed on the old network, and sites through that server didn't open for about 30 seconds until the system let go of mobile data. The patch closes shared connections together with individual requests. The server entry itself stays usable, and the next request dials a new connection on the current network.
 
 ## Geo database memory
 
