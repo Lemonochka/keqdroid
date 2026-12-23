@@ -709,7 +709,9 @@ class _RoutingScreenState extends ConsumerState<_RoutingScreen> {
 
   static Future<void> _reconnect(WidgetRef ref) async {
     try {
-      await ref.read(vpnStateProvider.notifier).reconnectToActiveServer();
+      await ref
+          .read(vpnStateProvider.notifier)
+          .reconnectToActiveServer(configChanged: true);
     } catch (e) {
       AppLogger.instance.warn(
         'Reconnect after routing change failed',

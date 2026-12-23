@@ -51,7 +51,7 @@ class _FakeVpn extends VpnStateNotifier {
   Future<VpnState> build() async => VpnState(status: _status);
 
   @override
-  Future<void> reconnectToActiveServer() async => reconnects++;
+  Future<void> reconnectToActiveServer({bool configChanged = false}) async => reconnects++;
 }
 
 // Списки по ссылкам без сети и диска: экран только показывает их состояние.

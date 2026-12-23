@@ -281,7 +281,9 @@ class _SplitTunnelingScreenState extends ConsumerState<SplitTunnelingScreen>
 
   Future<void> _reconnect() async {
     try {
-      await ref.read(vpnStateProvider.notifier).reconnectToActiveServer();
+      await ref
+          .read(vpnStateProvider.notifier)
+          .reconnectToActiveServer(configChanged: true);
     } catch (e) {
       AppLogger.instance.warn(
         'Reconnect after split tunneling change failed',

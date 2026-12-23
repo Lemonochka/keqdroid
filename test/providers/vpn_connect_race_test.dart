@@ -230,6 +230,64 @@ void main() {
     );
   }
 
+  test('маршрут закрепили во время старта: применяется после него', () async {
+    final b = _GatedBackend();
+    final c = await _ready(b);
+    final gate = b.hold();
+    final pending = c.read(vpnStateProvider.notifier).connect();
+    await b.entered.future;
+    await c.read(serversProvider.notifier).setPinnedExitTag('a', 'route-2');
+    expect(b.calls, isEmpty);
+    gate.complete();
+    await pending;
+    expect(b.calls, ['start a', 'stop', 'start a']);
+    expect(_status(c), VpnStatus.connected);
+  });
+
+  test(
+    'маршрут закрепили и нажали отмену: туннель сам не поднимается',
+    () async {
+      final b = _GatedBackend();
+      final c = await _ready(b);
+      final vpn = c.read(vpnStateProvider.notifier);
+      final gate = b.hold();
+      final pending = vpn.connect().catchError((Object _) {});
+      await b.entered.future;
+      await c.read(serversProvider.notifier).setPinnedExitTag('a', 'route-2');
+      await vpn.cancelConnect();
+      gate.complete();
+      await pending;
+      await pumpEventQueue();
+      expect(b.running, isNull);
+      expect(b.calls.where((e) => e.startsWith('start')).length, lessThan(2));
+    },
+  );
+
+  test('маршрут закрепили у другого сервера: туннель не трогают', () async {
+    final b = _GatedBackend();
+    final c = await _ready(b);
+    await c.read(vpnStateProvider.notifier).connect();
+    b.calls.clear();
+    await c.read(serversProvider.notifier).setPinnedExitTag('b', 'route-2');
+    await pumpEventQueue();
+    expect(b.calls, isEmpty);
+  });
+
+  test(
+    'тот же сервер нажали во время старта: лишнего переподключения нет',
+    () async {
+      final b = _GatedBackend();
+      final c = await _ready(b);
+      final gate = b.hold();
+      final pending = c.read(vpnStateProvider.notifier).connect();
+      await b.entered.future;
+      await _pick(c, _a);
+      gate.complete();
+      await pending;
+      expect(b.calls, ['start a']);
+    },
+  );
+
   test('сервер выбрали посреди подключения: туннель доезжает до него', () async {
     final backend = _GatedBackend();
     final container = await _ready(backend);

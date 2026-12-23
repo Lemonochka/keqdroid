@@ -1522,9 +1522,11 @@ class VpnStateNotifier extends AsyncNotifier<VpnState> {
     return stop;
   }
 
-  Future<void> reconnectToActiveServer() async {
+  // configChanged: сервер тот же, а конфиг другой, идущее подключение его уже не подхватит
+  Future<void> reconnectToActiveServer({bool configChanged = false}) async {
     if (_serverSwitchInProgress || _connectInFlight || _attempt != null) {
       _followSelection = true;
+      if (configChanged) _followConfigReconnect = true;
       return;
     }
 
@@ -1583,12 +1585,12 @@ class VpnStateNotifier extends AsyncNotifier<VpnState> {
     final vpn = state.value;
     final active = vpn?.activeMode ?? _live?.request.mode;
     if (active != ConnectionMode.tun || _cancelRequested) return;
-    if (_serverSwitchInProgress || _connectInFlight || _attempt != null) {
-      _followConfigReconnect = true;
-      _followSelection = true;
-    } else if (vpn?.status == VpnStatus.connected ||
+    if (_serverSwitchInProgress ||
+        _connectInFlight ||
+        _attempt != null ||
+        vpn?.status == VpnStatus.connected ||
         vpn?.status == VpnStatus.connecting) {
-      await reconnectToActiveServer();
+      await reconnectToActiveServer(configChanged: true);
     }
   }
 

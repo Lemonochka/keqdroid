@@ -183,7 +183,7 @@ class _ServerConfigEditorScreenState
       unawaited(
         ref
             .read(vpnStateProvider.notifier)
-            .reconnectToActiveServer()
+            .reconnectToActiveServer(configChanged: true)
             .catchError((_) {}),
       );
     }

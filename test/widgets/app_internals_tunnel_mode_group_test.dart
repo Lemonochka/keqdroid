@@ -28,7 +28,7 @@ class _TrackingVpnNotifier extends VpnStateNotifier {
   Future<VpnState> build() async => _initial;
 
   @override
-  Future<void> reconnectToActiveServer() async {
+  Future<void> reconnectToActiveServer({bool configChanged = false}) async {
     reconnectCalls++;
   }
 

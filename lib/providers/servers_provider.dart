@@ -921,7 +921,18 @@ class ServersNotifier extends Notifier<ServersState> {
     if (active?.id == serverId &&
         (vpn?.status == VpnStatus.connected ||
             vpn?.status == VpnStatus.connecting)) {
-      unawaited(ref.read(vpnStateProvider.notifier).reconnectToActiveServer());
+      unawaited(
+        ref
+            .read(vpnStateProvider.notifier)
+            .reconnectToActiveServer(configChanged: true)
+            .catchError((Object e, StackTrace st) {
+              AppLogger.instance.warn(
+                'Reconnect after pinning a route failed',
+                error: e,
+                stackTrace: st,
+              );
+            }),
+      );
     }
   }
 

@@ -914,7 +914,9 @@ class _TunnelModeTile extends ConsumerWidget {
       if (!_isCoreForcedByFormat(ref) &&
           (status == VpnStatus.connected || status == VpnStatus.connecting)) {
         try {
-          await ref.read(vpnStateProvider.notifier).reconnectToActiveServer();
+          await ref
+              .read(vpnStateProvider.notifier)
+              .reconnectToActiveServer(configChanged: true);
         } catch (e) {
           if (context.mounted) {
             AppSnack.of(
@@ -1019,7 +1021,9 @@ class _SelectableCoreTile extends ConsumerWidget {
       if (!_isCoreForcedByFormat(ref) &&
           (status == VpnStatus.connected || status == VpnStatus.connecting)) {
         try {
-          await ref.read(vpnStateProvider.notifier).reconnectToActiveServer();
+          await ref
+              .read(vpnStateProvider.notifier)
+              .reconnectToActiveServer(configChanged: true);
         } catch (e) {
           if (context.mounted) {
             AppSnack.of(

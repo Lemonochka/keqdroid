@@ -285,7 +285,9 @@ class SubscriptionsNotifier extends AsyncNotifier<List<Subscription>> {
       AppLogger.instance.info(
         'Auto select: applying the active server from the subscription update',
       );
-      await ref.read(vpnStateProvider.notifier).reconnectToActiveServer();
+      await ref
+          .read(vpnStateProvider.notifier)
+          .reconnectToActiveServer(configChanged: true);
     } catch (e, st) {
       AppLogger.instance.warn(
         'Auto select: following the subscription update failed',
