@@ -59,6 +59,40 @@ void EnableFullDpiSupportIfAvailable(HWND hwnd) {
   FreeLibrary(user32_module);
 }
 
+// Windows 10 1903 (18362)+ / Windows 11: uxtheme ordinals 135 (SetPreferredAppMode)
+// and 136 (FlushMenuThemes) switch native Win32 popup menus (tray context menu).
+void ApplyMenuDarkMode(bool dark) {
+  static const bool supported = [] {
+    HMODULE ntdll = ::GetModuleHandleW(L"ntdll.dll");
+    if (ntdll == nullptr) return false;
+    using RtlGetNtVersionNumbersFn = void(WINAPI*)(DWORD*, DWORD*, DWORD*);
+    auto get_ver = reinterpret_cast<RtlGetNtVersionNumbersFn>(
+        ::GetProcAddress(ntdll, "RtlGetNtVersionNumbers"));
+    if (get_ver == nullptr) return false;
+    DWORD major = 0, minor = 0, build = 0;
+    get_ver(&major, &minor, &build);
+    build &= ~0xF0000000u;
+    return major > 10 || (major == 10 && build >= 18362);
+  }();
+  if (!supported) return;
+
+  static HMODULE uxtheme = ::LoadLibraryExW(
+      L"uxtheme.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
+  if (uxtheme == nullptr) return;
+  using SetPreferredAppModeFn = int(WINAPI*)(int);
+  using FlushMenuThemesFn = void(WINAPI*)();
+  static auto set_preferred_app_mode = reinterpret_cast<SetPreferredAppModeFn>(
+      ::GetProcAddress(uxtheme, MAKEINTRESOURCEA(135)));
+  static auto flush_menu_themes = reinterpret_cast<FlushMenuThemesFn>(
+      ::GetProcAddress(uxtheme, MAKEINTRESOURCEA(136)));
+  if (set_preferred_app_mode != nullptr) {
+    set_preferred_app_mode(dark ? 2 /* ForceDark */ : 3 /* ForceLight */);
+  }
+  if (flush_menu_themes != nullptr) {
+    flush_menu_themes();
+  }
+}
+
 }  // namespace
 
 // Manages the Win32Window's window class registration.
@@ -331,28 +365,28 @@ void Win32Window::OnDestroy() {
 }
 
 void Win32Window::UpdateTheme(HWND const window) {
+  bool dark = false;
   if (g_dark_mode_override.has_value()) {
-    BOOL enable_dark_mode = *g_dark_mode_override ? TRUE : FALSE;
-    DwmSetWindowAttribute(window, DWMWA_USE_IMMERSIVE_DARK_MODE,
-                          &enable_dark_mode, sizeof(enable_dark_mode));
-    return;
+    dark = *g_dark_mode_override;
+  } else {
+    DWORD light_mode;
+    DWORD light_mode_size = sizeof(light_mode);
+    LSTATUS result = RegGetValue(HKEY_CURRENT_USER, kGetPreferredBrightnessRegKey,
+                                 kGetPreferredBrightnessRegValue,
+                                 RRF_RT_REG_DWORD, nullptr, &light_mode,
+                                 &light_mode_size);
+    if (result != ERROR_SUCCESS) return;
+    dark = light_mode == 0;
   }
-  DWORD light_mode;
-  DWORD light_mode_size = sizeof(light_mode);
-  LSTATUS result = RegGetValue(HKEY_CURRENT_USER, kGetPreferredBrightnessRegKey,
-                               kGetPreferredBrightnessRegValue,
-                               RRF_RT_REG_DWORD, nullptr, &light_mode,
-                               &light_mode_size);
-
-  if (result == ERROR_SUCCESS) {
-    BOOL enable_dark_mode = light_mode == 0;
-    DwmSetWindowAttribute(window, DWMWA_USE_IMMERSIVE_DARK_MODE,
-                          &enable_dark_mode, sizeof(enable_dark_mode));
-  }
+  BOOL enable_dark_mode = dark ? TRUE : FALSE;
+  DwmSetWindowAttribute(window, DWMWA_USE_IMMERSIVE_DARK_MODE,
+                        &enable_dark_mode, sizeof(enable_dark_mode));
+  ApplyMenuDarkMode(dark);
 }
 
 void Win32SetTitleBarDarkMode(HWND window, bool dark) {
   g_dark_mode_override = dark;
+  ApplyMenuDarkMode(dark);
   if (window == nullptr || !::IsWindow(window)) return;
   BOOL enable_dark_mode = dark ? TRUE : FALSE;
   ::DwmSetWindowAttribute(window, DWMWA_USE_IMMERSIVE_DARK_MODE,
