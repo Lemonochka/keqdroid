@@ -11,6 +11,7 @@ add_executable(${BINARY_NAME} WIN32
   "deep_link.cpp"
   "tunnel_channel_handler.cpp"
   "windows_core_lifecycle.cpp"
+  "windows_menu_theme.cpp"
   "windows_hotkeys.cpp"
   "windows_traffic_stats.cpp"
   "windows_outbound_interface.cpp"

@@ -6,6 +6,7 @@
 #include "windows_autostart.h"
 #include "windows_core_lifecycle.h"
 #include "windows_hotkeys.h"
+#include "windows_menu_theme.h"
 #include "windows_outbound_interface.h"
 #include "windows_process_memory.h"
 #include "windows_screen_capture.h"
@@ -1502,6 +1503,7 @@ void RegisterKeqdroidTunnelChannel(flutter::FlutterEngine* engine) {
         if (call.method_name() == "setWindowDarkMode") {
           const auto* args = std::get_if<flutter::EncodableMap>(call.arguments());
           const bool dark = ArgBool(args, "dark", false);
+          SetPopupMenuDarkMode(dark);
           if (HWND hwnd = WindowsTrayGetMainHwnd()) {
             Win32SetTitleBarDarkMode(hwnd, dark);
           }
