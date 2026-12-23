@@ -1,5 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <color name="ic_launcher_background">#ffb2bd</color>
+    <color name="ic_shortcut_dark">#5f1129</color>
     <color name="notification_icon_bg">@android:color/white</color>
 </resources>

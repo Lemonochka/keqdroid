@@ -5,7 +5,7 @@
     <shortcut
         android:shortcutId="connect"
         android:enabled="true"
-        android:icon="@drawable/ic_launcher_monochrome"
+        android:icon="@drawable/ic_shortcut_connect"
         android:shortcutShortLabel="@string/shortcut_connect_short"
         android:shortcutLongLabel="@string/shortcut_connect_long">
         <intent
@@ -21,7 +21,7 @@
     <shortcut
         android:shortcutId="disconnect"
         android:enabled="true"
-        android:icon="@drawable/ic_launcher_monochrome"
+        android:icon="@drawable/ic_shortcut_disconnect"
         android:shortcutShortLabel="@string/shortcut_disconnect_short"
         android:shortcutLongLabel="@string/shortcut_disconnect_long">
         <intent
