@@ -791,6 +791,20 @@ proxies:
       expect(dagParsed, isNotNull);
       expect(dagParsed!.proxies.length, 2);
     });
+
+    test('a provider with more than 50k rules is not taken for an alias bomb', () {
+      final body = StringBuffer('''
+proxies:
+  - {name: P, type: ss, server: 198.51.100.1, port: 8388, cipher: aes-128-gcm, password: s}
+rules:
+''');
+      for (var i = 0; i < 60000; i++) {
+        body.writeln('  - DOMAIN-SUFFIX,d$i.example,DIRECT');
+      }
+      final parsed = CustomClashConfig.tryParse(body.toString());
+      expect(parsed, isNotNull);
+      expect(parsed!.map['rules'] as List, hasLength(60000));
+    });
   });
 
   group('1.10 + 2.2 + 2.5 + 2.12: Xray env:, reverse, JSONC, proxySettings & tag trimming', () {

@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:math' as math;
 
 import 'package:yaml/yaml.dart';
 
@@ -106,7 +107,7 @@ class CustomClashConfig {
     if (text.isEmpty) return 'empty response';
     try {
       final doc = loadYaml(text);
-      _plain(doc, yamlMerge: true);
+      _plain(doc, yamlMerge: true, maxNodes: _maxNodesFor(text));
       return null;
     } on Object catch (e) {
       final message = e.toString().replaceAll(RegExp(r'\s+'), ' ').trim();
@@ -150,29 +151,35 @@ class CustomClashConfig {
     if (text.isEmpty) return null;
     if (text.startsWith('{') || text.startsWith('[')) {
       try {
-        return _plain(jsonDecode(text));
+        return _plain(jsonDecode(text), maxNodes: _maxNodesFor(text));
       } on Object {
         // не JSON, пробуем как YAML
       }
     }
     try {
-      return _plain(loadYaml(text), yamlMerge: true);
+      return _plain(
+        loadYaml(text),
+        yamlMerge: true,
+        maxNodes: _maxNodesFor(text),
+      );
     } on Object {
       return null;
     }
   }
 
-  static const int _maxPlainNodes = 50000;
+  // без якорей узлов не больше, чем символов: длинный список правил проходит, YAML-бомба нет
+  static int _maxNodesFor(String text) => math.max(50000, text.length);
 
   // слияние << из YAML 1.1: package:yaml его не знает, а go-yaml у mihomo раскрывает; без этого узлы на якорях теряли type
   static Object? _plain(
     Object? node, {
+    required int maxNodes,
     bool yamlMerge = false,
     Set<Object>? activeAncestors,
     List<int>? nodeCount,
   }) {
     final counter = nodeCount ?? <int>[0];
-    if (++counter[0] > _maxPlainNodes) {
+    if (++counter[0] > maxNodes) {
       throw const FormatException('YAML alias expansion limit exceeded');
     }
     if (node is Map) {
@@ -187,6 +194,7 @@ class CustomClashConfig {
           if (!yamlMerge || key != '<<') {
             out[key] = _plain(
               entry.value,
+              maxNodes: maxNodes,
               yamlMerge: yamlMerge,
               activeAncestors: ancestors,
               nodeCount: counter,
@@ -199,6 +207,7 @@ class CustomClashConfig {
             final merged =
                 _plain(
                       source,
+                      maxNodes: maxNodes,
                       yamlMerge: true,
                       activeAncestors: ancestors,
                       nodeCount: counter,
@@ -226,6 +235,7 @@ class CustomClashConfig {
           for (final item in node)
             _plain(
               item,
+              maxNodes: maxNodes,
               yamlMerge: yamlMerge,
               activeAncestors: ancestors,
               nodeCount: counter,
