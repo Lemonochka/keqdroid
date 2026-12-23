@@ -30,7 +30,7 @@ int migrateDeprecatedXrayFields(Map<String, dynamic> config) {
     final rawStream = outbound['streamSettings'];
     if (rawStream is Map) {
       final stream = Map<String, dynamic>.from(rawStream);
-      if (_migrateStreamHostHeaders(stream)) {
+      if (_migrateStream(stream)) {
         outbound['streamSettings'] = stream;
         migrated++;
       }
@@ -185,12 +185,30 @@ const _hostHeaderSettingsKeys = [
   'splithttpSettings',
 ];
 
-bool migrateStreamSettingsHostHeaders(Object? stream) =>
-    _migrateStreamHostHeaders(stream);
+bool migrateDeprecatedStreamFields(Object? stream) =>
+    _migrateStream(stream);
 
-bool _migrateStreamHostHeaders(Object? stream) {
+// с 26.12.22 ядро отвергает brutal поверх xhttp; раньше по h2 оно его не читало, а по h3 падало.
+// без поля берётся bbr
+bool _dropXhttpBrutal(Map<dynamic, dynamic> stream) {
+  final network = (stream['method'] ?? stream['network'])
+      ?.toString()
+      .toLowerCase();
+  if (network != 'xhttp' && network != 'splithttp') return false;
+  final mask = stream['finalmask'];
+  final quic = mask is Map ? mask['quicParams'] : null;
+  if (quic is! Map ||
+      quic['congestion']?.toString().toLowerCase() != 'brutal') {
+    return false;
+  }
+  stream['finalmask'] = Map<String, dynamic>.from(mask as Map)
+    ..['quicParams'] = (Map<String, dynamic>.from(quic)..remove('congestion'));
+  return true;
+}
+
+bool _migrateStream(Object? stream) {
   if (stream is! Map) return false;
-  var changed = false;
+  var changed = _dropXhttpBrutal(stream);
   for (final settingsKey in _hostHeaderSettingsKeys) {
     final rawSettings = stream[settingsKey];
     if (rawSettings is! Map) continue;
@@ -208,7 +226,7 @@ bool _migrateStreamHostHeaders(Object? stream) {
         final rawExtraDl = extra['downloadSettings'];
         if (rawExtraDl is Map) {
           final extraDl = Map<String, dynamic>.from(rawExtraDl);
-          if (_migrateStreamHostHeaders(extraDl)) {
+          if (_migrateStream(extraDl)) {
             extra['downloadSettings'] = extraDl;
             extraChanged = true;
           }
@@ -225,7 +243,7 @@ bool _migrateStreamHostHeaders(Object? stream) {
       final rawDl = settings['downloadSettings'];
       if (rawDl is Map) {
         final dl = Map<String, dynamic>.from(rawDl);
-        if (_migrateStreamHostHeaders(dl)) {
+        if (_migrateStream(dl)) {
           settings['downloadSettings'] = dl;
           settingsChanged = true;
         }

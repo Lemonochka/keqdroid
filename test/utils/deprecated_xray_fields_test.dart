@@ -214,6 +214,52 @@ void main() {
     });
   });
 
+  group('XHTTP: congestion brutal', () {
+    Map<String, dynamic> stream(String network, Object? congestion) => {
+      'network': network,
+      'security': 'tls',
+      'finalmask': {
+        'quicParams': {'congestion': congestion, 'brutalUp': '60 mbps'},
+      },
+    };
+    Object? quicOf(Object? s) => ((s as Map)['finalmask'] as Map)['quicParams'];
+    Object? migratedQuic(Map<String, dynamic> s) =>
+        quicOf(migrated({'protocol': 'vless', 'streamSettings': s})['streamSettings']);
+
+    test('убирается: ядро возьмёт bbr, остальное на месте', () {
+      for (final network in ['xhttp', 'splithttp', 'XHTTP']) {
+        expect(migratedQuic(stream(network, 'Brutal')), {'brutalUp': '60 mbps'});
+      }
+    });
+
+    test('force-brutal, bbr и чужой транспорт не трогаем', () {
+      for (final s in [
+        stream('xhttp', 'force-brutal'),
+        stream('xhttp', 'bbr'),
+        stream('xhttp', 7),
+        stream('hysteria', 'brutal'),
+      ]) {
+        expect(migratedQuic(s), quicOf(s));
+      }
+    });
+
+    test('в downloadSettings тоже убирается', () {
+      final out = migrated({
+        'protocol': 'vless',
+        'streamSettings': {
+          'network': 'xhttp',
+          'xhttpSettings': {
+            'extra': {'downloadSettings': stream('xhttp', 'brutal')},
+          },
+        },
+      });
+      final xhttp = (out['streamSettings'] as Map)['xhttpSettings'] as Map;
+      expect(quicOf((xhttp['extra'] as Map)['downloadSettings']), {
+        'brutalUp': '60 mbps',
+      });
+    });
+  });
+
   test('готовый конфиг переводится перед запуском и перед пингом', () {
     final custom = CustomXrayConfig.tryParse(
       jsonEncode({

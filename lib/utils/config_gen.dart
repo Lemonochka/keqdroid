@@ -2434,7 +2434,7 @@ class ConfigGeneratorV2 {
     if (download is Map) {
       final dlMap = Map<String, dynamic>.from(download);
       _fillDownloadFingerprint(dlMap);
-      migrateStreamSettingsHostHeaders(dlMap);
+      migrateDeprecatedStreamFields(dlMap);
       extra!['downloadSettings'] = dlMap;
     }
     return (
