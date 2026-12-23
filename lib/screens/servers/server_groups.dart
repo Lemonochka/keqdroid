@@ -623,6 +623,12 @@ class _ServerGroupHeader extends ConsumerWidget {
                               onTap: toggleFold,
                               onLongPress: () {
                                 HapticFeedback.mediumImpact();
+                                if (sub != null) {
+                                  unawaited(
+                                    showSubscriptionCardLookSheet(context, sub),
+                                  );
+                                  return;
+                                }
                                 _serverGroupSortMenu(
                                   ref,
                                   context,

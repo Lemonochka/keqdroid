@@ -260,6 +260,16 @@ void main() {
     expect(_badges, findsNothing);
   });
 
+  testWidgets('зажатая шапка подписки открывает оформление карточки', (
+    tester,
+  ) async {
+    await _pump(tester);
+    await tester.longPress(find.textContaining('  |  '));
+    await _settle(tester);
+    expect(find.text('Card look'), findsOneWidget);
+    expect(find.text('Sort servers'), findsNothing);
+  });
+
   testWidgets('последний неотмеченный отметить нельзя', (tester) async {
     _skipped = {'n1', 'n2'};
     await _pump(tester);

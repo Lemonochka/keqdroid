@@ -73,6 +73,7 @@ import '../platform/platform_bootstrap.dart';
 import '../platform/vpn_native_bridge.dart';
 import '../tunnel/vpn_backend.dart';
 import '../ui/responsive/desktop_page_layout.dart';
+import 'subscriptions_tab.dart' show showSubscriptionCardLookSheet;
 import '../ui/responsive/window_breakpoints.dart';
 import '../utils/clipboard_import.dart';
 import '../utils/custom_xray_config.dart';
