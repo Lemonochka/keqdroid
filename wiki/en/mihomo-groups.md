@@ -21,6 +21,8 @@ The template arrives if the panel serves the subscription in Clash or mihomo for
 
 The app accepts the template if, besides the main group, it has at least one group with manual selection and no groups that mihomo doesn't support (for example, `relay`). Otherwise the subscription works as a regular server list.
 
+You can also add a config with groups without a subscription, from a file or the clipboard. It appears as its own folder with the same groups, named after the file (“Clash” for a pasted config). There is nowhere to update such a folder from, so it has no refresh or share buttons.
+
 Servers of a subscription with a template always run on mihomo, whichever core is selected in settings, because the template is written for it. A server you've edited by hand runs separately, without the template.
 
 ## What you see on screen

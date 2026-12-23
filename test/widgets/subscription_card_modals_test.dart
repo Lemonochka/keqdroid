@@ -317,6 +317,27 @@ void main() {
     }
   });
 
+  testWidgets('a profile from a file offers nothing about an address', (
+    tester,
+  ) async {
+    _shown = const Subscription(id: 'f', name: 'File', url: '');
+    addTearDown(() => _shown = _sub);
+    await _openMenu(tester);
+    expect(find.byIcon(Icons.refresh_rounded), findsNothing);
+    expect(find.byIcon(Icons.update_rounded), findsNothing);
+    expect(find.text(_en.subscriptionsShareButton), findsNothing);
+
+    await tester.tap(find.text(_en.subscriptionsEditSubscription));
+    await tester.pumpAndSettle();
+    expect(find.byType(TextField), findsOneWidget);
+    expect(find.text(_en.subscriptionIdentityTitle), findsNothing);
+    await tester.enterText(find.byType(TextField), 'Home');
+    await tester.tap(find.text(_en.subscriptionsSave));
+    await tester.pumpAndSettle();
+    expect(_edits.single.name, 'Home');
+    expect(_edits.single.url, isNull);
+  });
+
   testWidgets('edit sheet starts from the subscription and saves new values', (
     tester,
   ) async {

@@ -1113,23 +1113,28 @@ class _SubCardDetailsState extends ConsumerState<_SubCardDetails>
                 },
               ),
             ],
-            if (sub.showsCard(SubscriptionCardElement.actions)) ...[
+            if (sub.showsCard(SubscriptionCardElement.actions) &&
+                (!sub.isLocal ||
+                    profile != null ||
+                    sub.webPageUrl != null ||
+                    sub.supportUrl != null)) ...[
               const SizedBox(height: 12),
               Wrap(
                 spacing: 8,
                 runSpacing: 6,
                 children: [
-                  _CardChip(
-                    icon: Icons.update_rounded,
-                    label: sub.autoUpdate
-                        ? l10n.subscriptionsIntervalShort(
-                            sub.updateIntervalHours,
-                          )
-                        : l10n.subscriptionsOff,
-                    accent: ExpressiveAccent.primary,
-                    muted: !sub.autoUpdate,
-                    onTap: () => showUpdateIntervalSheet(context, ref, sub),
-                  ),
+                  if (!sub.isLocal)
+                    _CardChip(
+                      icon: Icons.update_rounded,
+                      label: sub.autoUpdate
+                          ? l10n.subscriptionsIntervalShort(
+                              sub.updateIntervalHours,
+                            )
+                          : l10n.subscriptionsOff,
+                      accent: ExpressiveAccent.primary,
+                      muted: !sub.autoUpdate,
+                      onTap: () => showUpdateIntervalSheet(context, ref, sub),
+                    ),
                   if (profile != null)
                     _CardChip(
                       icon: Icons.alt_route_rounded,
@@ -1319,35 +1324,37 @@ class _SubCardHeader extends ConsumerWidget {
                 ),
               ),
               SizedBox(width: compact ? 2 : (isDesktop ? 12 : 4)),
-              IconButton(
-                style: compact
-                    ? refreshStyle.copyWith(tapTargetSize: shrink)
-                    : refreshStyle,
-                icon: isRefreshing
-                    ? ShapeLoadingIndicator(size: 18, color: accentColor)
-                    : const Icon(Icons.refresh_rounded, size: 20),
-                onPressed: isRefreshing
-                    ? null
-                    : () async {
-                        try {
-                          await onRefresh();
-                        } catch (e) {
-                          if (!context.mounted) return;
-                          AppSnack.of(context).showSnackBar(
-                            SnackBar(
-                              content: Text(friendlyError(e, context)),
-                              backgroundColor: redColor,
-                            ),
-                          );
-                        }
-                      },
-                visualDensity: VisualDensity.compact,
-                padding: EdgeInsets.zero,
-                constraints: compact
-                    ? const BoxConstraints.tightFor(width: 32, height: 32)
-                    : const BoxConstraints(minWidth: 36, minHeight: 36),
-              ),
-              SizedBox(width: compact ? 0 : (isDesktop ? 10 : 4)),
+              if (!sub.isLocal)
+                IconButton(
+                  style: compact
+                      ? refreshStyle.copyWith(tapTargetSize: shrink)
+                      : refreshStyle,
+                  icon: isRefreshing
+                      ? ShapeLoadingIndicator(size: 18, color: accentColor)
+                      : const Icon(Icons.refresh_rounded, size: 20),
+                  onPressed: isRefreshing
+                      ? null
+                      : () async {
+                          try {
+                            await onRefresh();
+                          } catch (e) {
+                            if (!context.mounted) return;
+                            AppSnack.of(context).showSnackBar(
+                              SnackBar(
+                                content: Text(friendlyError(e, context)),
+                                backgroundColor: redColor,
+                              ),
+                            );
+                          }
+                        },
+                  visualDensity: VisualDensity.compact,
+                  padding: EdgeInsets.zero,
+                  constraints: compact
+                      ? const BoxConstraints.tightFor(width: 32, height: 32)
+                      : const BoxConstraints(minWidth: 36, minHeight: 36),
+                ),
+              if (!sub.isLocal)
+                SizedBox(width: compact ? 0 : (isDesktop ? 10 : 4)),
               IconButton(
                 icon: const Icon(Icons.more_vert_rounded, size: 20),
                 style: compact

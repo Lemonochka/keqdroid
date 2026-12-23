@@ -51,15 +51,16 @@ void _showSubscriptionCardMenu(
                     _showCardLookSheet(context, sub);
                   },
                 ),
-                ExpressiveActionTile(
-                  icon: Icons.qr_code_2_rounded,
-                  title: l10n.subscriptionsShareButton,
-                  accent: ExpressiveAccent.secondary,
-                  onTap: () {
-                    Navigator.pop(ctx);
-                    onShare();
-                  },
-                ),
+                if (!sub.isLocal)
+                  ExpressiveActionTile(
+                    icon: Icons.qr_code_2_rounded,
+                    title: l10n.subscriptionsShareButton,
+                    accent: ExpressiveAccent.secondary,
+                    onTap: () {
+                      Navigator.pop(ctx);
+                      onShare();
+                    },
+                  ),
                 if (onUnlockOrder != null)
                   ExpressiveActionTile(
                     icon: Icons.lock_rounded,

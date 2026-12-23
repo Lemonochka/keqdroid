@@ -167,7 +167,25 @@ Future<PastedLinksResult> importPastedLinks(
   required Future<void> Function(String url) addSubscription,
   required Future<void> Function(String config) addServer,
   Future<String?> Function(String link)? addRoutingProfile,
+  Future<String?> Function(String raw)? addProfile,
 }) async {
+  if (addProfile != null) {
+    String? profile;
+    Object? failed;
+    try {
+      profile = await addProfile(raw);
+    } catch (e) {
+      failed = e;
+    }
+    if (profile != null || failed != null) {
+      return PastedLinksResult(
+        subscriptionHosts: [?profile],
+        serversAdded: 0,
+        serversTotal: 0,
+        firstError: failed,
+      );
+    }
+  }
   final hosts = <String>[];
   final profiles = <String>[];
   var serversAdded = 0;
@@ -219,6 +237,9 @@ Future<PastedLinksResult> importPastedLinksInto(
     addServer: (config) => ref.read(serversProvider.notifier).addManual(config),
     addRoutingProfile: (link) =>
         importRoutingLink(ref, link, fallbackName: routingFallbackName),
+    addProfile: (text) => ref
+        .read(subscriptionsProvider.notifier)
+        .importProfile(text, name: 'Clash'),
   );
 }
 

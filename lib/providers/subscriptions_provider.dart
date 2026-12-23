@@ -329,6 +329,31 @@ class SubscriptionsNotifier extends AsyncNotifier<List<Subscription>> {
     }
   }
 
+  // имя добавленного профиля, null: групп mihomo в тексте нет, это обычный импорт серверов
+  Future<String?> importProfile(String raw, {required String name}) async {
+    if (!CustomClashConfig.looksLikeClash(raw)) return null;
+    final result = await ref
+        .read(subscriptionServiceProvider)
+        .importProfile(raw, name: name);
+    if (result == null) return null;
+    final sub = result.subscription;
+    if (!result.success) {
+      await ref.read(storageProvider).deleteSubscription(sub.id);
+      throw Exception(result.error ?? 'Unknown error');
+    }
+    if (!ref.mounted) return sub.name;
+    state = AsyncData([
+      for (final s in state.value ?? const <Subscription>[])
+        if (s.id != sub.id) s,
+      sub,
+    ]);
+    await _reloadServers();
+    if (!ref.mounted) return sub.name;
+    if (result.routingChanged) ref.invalidate(routingProfilesProvider);
+    _autoPing(sub.id);
+    return sub.name;
+  }
+
   static String _normalizeSubscriptionUrl(String url) =>
       normalizeSubscriptionUrl(url);
 
@@ -527,10 +552,10 @@ class SubscriptionsNotifier extends AsyncNotifier<List<Subscription>> {
       urlChanged = newUrl != _normalizeSubscriptionUrl(subs[idx].url);
     }
     final current = subs[idx];
-    final effectiveUrl = url ?? current.url;
+    final host = Uri.tryParse(url ?? current.url)?.host ?? '';
     final autoName = current.providerTitle?.trim().isNotEmpty == true
         ? current.providerTitle!.trim()
-        : (Uri.tryParse(effectiveUrl)?.host ?? current.name);
+        : (host.isEmpty ? current.name : host);
     final identityChanged =
         fetchIdentity != null && fetchIdentity != current.fetchIdentity;
     final protocolsChanged =

@@ -113,6 +113,33 @@ void main() {
     });
   });
 
+  group('профиль Clash с группами', () {
+    test('уходит целиком в подписки, а не узлами в серверы', () async {
+      final servers = <String>[];
+      final result = await importPastedLinks(
+        'proxies: []',
+        addSubscription: (_) async {},
+        addServer: (c) async => servers.add(c),
+        addProfile: (_) async => 'Moon',
+      );
+      expect(result.subscriptionHosts, ['Moon']);
+      expect(result.added, 1);
+      expect(servers, isEmpty);
+    });
+
+    test('отказ не превращается в россыпь серверов', () async {
+      final servers = <String>[];
+      final result = await importPastedLinks(
+        _vless,
+        addSubscription: (_) async {},
+        addServer: (c) async => servers.add(c),
+        addProfile: (_) async => throw Exception('already added'),
+      );
+      expect(result.firstError, isA<Exception>());
+      expect(servers, isEmpty);
+    });
+  });
+
   group('ссылка на профиль маршрутизации', () {
     test('уходит в профили, а не в серверы', () async {
       final sink = _Sink();

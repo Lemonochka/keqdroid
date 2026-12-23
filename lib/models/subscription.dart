@@ -379,6 +379,9 @@ class Subscription {
     );
   }
 
+  // профиль Clash из файла или вставки: адреса нет, обновлять и делиться нечем
+  bool get isLocal => url.trim().isEmpty;
+
   String? get providerSubtitle {
     final title = providerTitle?.trim();
     if (title == null || title.isEmpty || title == name) return null;

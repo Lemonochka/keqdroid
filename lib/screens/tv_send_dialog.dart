@@ -16,9 +16,12 @@ Future<void> sendSubscriptionToTv(
 ) async {
   final l10n = AppLocalizations.of(context)!;
   final messenger = AppSnack.of(context);
-  final subscriptions =
-      ref.read(subscriptionsProvider).value ??
-      await ref.read(storageProvider).getSubscriptions();
+  final subscriptions = [
+    for (final s
+        in ref.read(subscriptionsProvider).value ??
+            await ref.read(storageProvider).getSubscriptions())
+      if (!s.isLocal) s,
+  ];
   if (!context.mounted) return;
   if (subscriptions.isEmpty) {
     messenger.showSnackBar(SnackBar(content: Text(l10n.tvSendNothing)));

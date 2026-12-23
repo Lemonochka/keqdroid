@@ -781,6 +781,24 @@ abstract final class SubscriptionBodyParser {
     }.toList();
   }
 
+  // узлы профиля с группами: мимо parseBody, он обходит шаблон (JSON) как sing-box и теряет поля узла
+  static List<String> clashTemplateNodes(String template) {
+    final clash = CustomClashConfig.tryParse(template);
+    if (clash == null) return const [];
+    final proxies = clash.proxies;
+    final groups = _groupsOf(clash.map);
+    final standalone = !CustomClashConfig.usesProviderNodes(clash.map);
+    return {
+      for (final proxy in proxies)
+        ?_clashNodeConfig(
+          proxy,
+          proxies,
+          groups: groups,
+          standalone: standalone,
+        ),
+    }.toList();
+  }
+
   // ссылки у этих типов нет, узел исполняет mihomo; список по adapter/parser.go 1.19.32 без вырезанных сборкой
   static const _mihomoOnlyTypes = {
     'snell',

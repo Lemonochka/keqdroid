@@ -11,6 +11,7 @@ import 'package:flutter/rendering.dart' show BoxHitTestResult;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:path/path.dart' as p;
 import 'package:keqdroid/l10n/app_localizations.dart';
 import 'package:keqdroid/shared/extensions/build_context_l10n.dart';
 import 'package:keqdroid/shared/ui/app_theme.dart';
@@ -1142,6 +1143,10 @@ class _ServersTabState extends ConsumerState<ServersTab>
       return;
     }
 
+    if (await _importedAsProfile(ctx, raw, name: 'Clash') || !ctx.mounted) {
+      return;
+    }
+
     final configs = splitServerImportPayload(raw);
     final result = await _addConfigsResilient(configs);
     if (!ctx.mounted) return;
@@ -1165,12 +1170,14 @@ class _ServersTabState extends ConsumerState<ServersTab>
 
   Future<void> _importConfigFile(BuildContext ctx) async {
     String? content;
+    var name = '';
     try {
       final file = await AppFileDialogs.pickFile(
         dialogTitle: AppLocalizations.of(ctx)!.serversImportFile,
         type: FileType.any,
       );
       if (file == null) return;
+      name = p.basenameWithoutExtension(file.name).trim();
       if (file.path != null && file.path!.isNotEmpty) {
         content = await File(file.path!).readAsString();
       } else {
@@ -1195,7 +1202,16 @@ class _ServersTabState extends ConsumerState<ServersTab>
     }
 
     final raw = content.trim();
-    if (raw.isEmpty) return;
+    if (raw.isEmpty || !ctx.mounted) return;
+
+    if (await _importedAsProfile(
+          ctx,
+          raw,
+          name: name.isEmpty ? 'Clash' : name,
+        ) ||
+        !ctx.mounted) {
+      return;
+    }
 
     final configs = splitServerImportPayload(raw);
 
@@ -1218,6 +1234,25 @@ class _ServersTabState extends ConsumerState<ServersTab>
         )!.serversImportedSummary(result.added, configs.length),
       );
     }
+  }
+
+  Future<bool> _importedAsProfile(
+    BuildContext ctx,
+    String raw, {
+    required String name,
+  }) async {
+    try {
+      final added = await ref
+          .read(subscriptionsProvider.notifier)
+          .importProfile(raw, name: name);
+      if (added == null) return false;
+      if (ctx.mounted) {
+        _showSnack(AppLocalizations.of(ctx)!.qrSubscriptionAdded(added));
+      }
+    } catch (e) {
+      if (ctx.mounted) _showImportError(ctx, e);
+    }
+    return true;
   }
 
   Future<({int added, Object? firstError})> _addConfigsResilient(

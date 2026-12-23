@@ -106,7 +106,7 @@ class _SubscriptionEditSheetState
   Future<void> _save() async {
     final newName = _nameCtrl.text.trim();
     final newUrl = _urlCtrl.text.trim();
-    if (newUrl.isEmpty) return;
+    if (newUrl.isEmpty && !widget.sub.isLocal) return;
     try {
       await ref
           .read(subscriptionsProvider.notifier)
@@ -114,7 +114,7 @@ class _SubscriptionEditSheetState
             widget.sub.id,
             name: newName.isNotEmpty ? newName : null,
             resetName: newName.isEmpty,
-            url: newUrl,
+            url: widget.sub.isLocal ? null : newUrl,
             fetchIdentity: _identity,
             excludedProtocols: _excludedProtocols,
           );
@@ -155,52 +155,54 @@ class _SubscriptionEditSheetState
           ),
           const SizedBox(height: 20),
           _inputField(_nameCtrl, l10n.subscriptionNameLabel, sub.name),
-          const SizedBox(height: 10),
-          _inputField(
-            _urlCtrl,
-            l10n.subscriptionUrlLabel,
-            sub.url,
-            maxLines: 2,
-            technical: true,
-            suffix: Builder(
-              builder: (btnCtx) => IconButton(
-                icon: const Icon(Icons.copy_rounded, size: 18),
-                tooltip: l10n.subscriptionsCopyUrl,
-                style: TvFocus.iconButtonStyle(
-                  btnCtx,
-                  color: AppTheme.textLight(btnCtx),
-                ),
-                onPressed: () {
-                  unawaited(Clipboard.setData(ClipboardData(text: _urlCtrl.text)));
-                  widget.snack.showSnackBar(
-                    SnackBar(
-                      content: Text(l10n.subscriptionsUrlCopied),
-                      backgroundColor: textColor,
-                      behavior: SnackBarBehavior.floating,
-                      shape: RoundedRectangleBorder(
-                        borderRadius: BorderRadius.circular(
-                          ExpressiveShape.medium,
+          if (!sub.isLocal) ...[
+            const SizedBox(height: 10),
+            _inputField(
+              _urlCtrl,
+              l10n.subscriptionUrlLabel,
+              sub.url,
+              maxLines: 2,
+              technical: true,
+              suffix: Builder(
+                builder: (btnCtx) => IconButton(
+                  icon: const Icon(Icons.copy_rounded, size: 18),
+                  tooltip: l10n.subscriptionsCopyUrl,
+                  style: TvFocus.iconButtonStyle(
+                    btnCtx,
+                    color: AppTheme.textLight(btnCtx),
+                  ),
+                  onPressed: () {
+                    unawaited(Clipboard.setData(ClipboardData(text: _urlCtrl.text)));
+                    widget.snack.showSnackBar(
+                      SnackBar(
+                        content: Text(l10n.subscriptionsUrlCopied),
+                        backgroundColor: textColor,
+                        behavior: SnackBarBehavior.floating,
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(
+                            ExpressiveShape.medium,
+                          ),
                         ),
+                        duration: const Duration(seconds: 2),
                       ),
-                      duration: const Duration(seconds: 2),
-                    ),
-                  );
-                },
+                    );
+                  },
+                ),
               ),
             ),
-          ),
-          const SizedBox(height: 12),
-          _IdentityTile(
-            identity: _identity,
-            onTap: () async {
-              final picked = await _showIdentitySheet(
-                context,
-                initial: _identity,
-              );
-              if (picked == null || !mounted) return;
-              setState(() => _identity = picked);
-            },
-          ),
+            const SizedBox(height: 12),
+            _IdentityTile(
+              identity: _identity,
+              onTap: () async {
+                final picked = await _showIdentitySheet(
+                  context,
+                  initial: _identity,
+                );
+                if (picked == null || !mounted) return;
+                setState(() => _identity = picked);
+              },
+            ),
+          ],
           if (counts.length >= 2)
             Padding(
               padding: const EdgeInsets.only(top: 8),

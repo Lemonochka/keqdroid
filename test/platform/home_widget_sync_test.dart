@@ -29,12 +29,19 @@ class _Servers extends ServersNotifier {
 }
 
 class _Subscriptions extends SubscriptionsNotifier {
+  _Subscriptions({this.local = false});
+
+  final bool local;
   final calls = <String>[];
 
   @override
   Future<List<Subscription>> build() async => [
     for (final id in ['sub-current', 'sub-other'])
-      Subscription(id: id, name: id, url: 'https://example.com/$id'),
+      Subscription(
+        id: id,
+        name: id,
+        url: local ? '' : 'https://example.com/$id',
+      ),
   ];
 
   @override
@@ -87,6 +94,20 @@ void main() {
       expect(subs.calls, ['sub-current']);
     },
   );
+
+  test('a profile from a file gets no refresh arrow', () async {
+    final container = ProviderContainer.test(
+      overrides: [
+        serversProvider.overrideWith(_Servers.new),
+        subscriptionsProvider.overrideWith(() => _Subscriptions(local: true)),
+        settingsNotifierProvider.overrideWith(_Settings.new),
+      ],
+    );
+    await container.read(subscriptionsProvider.future);
+    final widget = container.read(homeWidgetServerProvider)!;
+    expect(widget.id, 'current');
+    expect(widget.subscriptionId, isNull);
+  });
 
   ServerItem server({int? pingMs, String? pingType}) => ServerItem(
     id: 'id-1',

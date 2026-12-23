@@ -55,13 +55,14 @@ HomeWidgetServer? homeWidgetServer(
   AppSettings settings, {
   bool pinging = false,
   bool refreshing = false,
+  bool refreshable = true,
 }) {
   if (server == null) return null;
   final type = PingService.pingColorTypeForServer(server, settings);
   final ping = server.pingMs;
   return (
     id: server.id,
-    subscriptionId: server.subscriptionId,
+    subscriptionId: refreshable ? server.subscriptionId : null,
     allowPing: settings.pingType != 'speed',
     refreshing: refreshing,
     key: server.displayName,
@@ -90,6 +91,14 @@ final homeWidgetServerProvider = Provider<HomeWidgetServer?>((ref) {
     refreshing: ref.watch(
       subscriptionRefreshingIdsProvider.select(
         (ids) => ids.contains(server.subscriptionId),
+      ),
+    ),
+    // профилю из файла обновляться неоткуда, без id стрелка на виджете не рисуется
+    refreshable: ref.watch(
+      subscriptionsProvider.select(
+        (subs) => !(subs.value ?? const []).any(
+          (s) => s.id == server.subscriptionId && s.isLocal,
+        ),
       ),
     ),
   );

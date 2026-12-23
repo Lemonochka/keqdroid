@@ -1,5 +1,6 @@
 import 'dart:convert';
-import 'dart:typed_data';
+
+import 'package:flutter/foundation.dart';
 
 import '../core/app_logger.dart';
 import '../models/app_settings.dart';
@@ -126,7 +127,13 @@ class SettingsBackupService {
   static Future<Uint8List> encodeRouterFile(
     KeqdroidBackup backup,
     String password,
-  ) {
+  ) => BackupCrypto.sealForRouter(
+    utf8.encode(routerPayload(backup)),
+    password,
+  );
+
+  @visibleForTesting
+  static String routerPayload(KeqdroidBackup backup) {
     final data = backup.data;
     List<Map<String, dynamic>> selectedFields(
       String section,
@@ -142,6 +149,11 @@ class SettingsBackupService {
 
     final settings = data['appSettings'];
     final servers = data['servers'];
+    // профилю из файла роутеру обновляться неоткуда: его серверы уходят отдельными
+    final local = {
+      for (final s in (data['subscriptions'] as List? ?? const []))
+        if (s is Map && '${s['url'] ?? ''}'.trim().isEmpty) s['id'],
+    };
     final payload = {
       ...backup.toJson(),
       'data': {
@@ -159,7 +171,7 @@ class SettingsBackupService {
             'nameIsAuto',
             'autoSelect',
             'fetchIdentity',
-          }),
+          }).where((s) => !local.contains(s['id'])).toList(),
         if (servers is Map)
           'servers': {
             'activeServerId': servers['activeServerId'],
@@ -175,7 +187,11 @@ class SettingsBackupService {
                     'subscriptionId',
                     'customName',
                   ])
-                    if (item.containsKey(k)) k: item[k],
+                    if (item.containsKey(k) &&
+                        !(k == 'subscriptionId' && local.contains(item[k])))
+                      k: k == 'type' && local.contains(item['subscriptionId'])
+                          ? ServerItemType.manual.name
+                          : item[k],
                 },
             ],
           },
@@ -204,10 +220,7 @@ class SettingsBackupService {
           },
       },
     };
-    return BackupCrypto.sealForRouter(
-      utf8.encode(jsonEncode(payload)),
-      password,
-    );
+    return jsonEncode(payload);
   }
 
   static Future<Uint8List> encodeFile(KeqdroidBackup backup) =>

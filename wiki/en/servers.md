@@ -87,7 +87,7 @@ In “Raw config” mode, the search field highlights matches in the text. Use t
 
 A Clash or sing-box config is split into separate servers, one per node, wherever it came from. If a Clash node can't be written as a link (WireGuard and AmneziaWG, HTTP, MASQUE, Snell, SSH) or has settings that links don't carry (`ss-opts`, `smux`, a `dialer-proxy` chain, shadow-tls), it still becomes a separate server and runs on mihomo as is; from a sing-box config, WireGuard and HTTP nodes are imported onto mihomo the same way.
 
-A Clash config that can't be split (nodes from `proxy-providers`, unknown node types) is added as a single server and also runs on mihomo as is. A subscription with mihomo groups works differently, see [mihomo groups](/en/mihomo-groups).
+A Clash config that can't be split (nodes from `proxy-providers`, unknown node types) is added as a single server and also runs on mihomo as is. A subscription, file or pasted config with mihomo groups works differently, see [mihomo groups](/en/mihomo-groups).
 
 ### Xray
 

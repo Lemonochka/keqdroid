@@ -45,9 +45,11 @@ class _ServersListPanel extends ConsumerWidget {
             key: ValueKey('server-group-${group.key}'),
             subscription: group.subscription,
             servers: group.servers,
-            onRefresh: () => ref
-                .read(subscriptionsProvider.notifier)
-                .refreshTracked(group.subscription!),
+            onRefresh: group.subscription!.isLocal
+                ? null
+                : () => ref
+                      .read(subscriptionsProvider.notifier)
+                      .refreshTracked(group.subscription!),
             onPingAll: () =>
                 ref.read(serversProvider.notifier).pingSubscription(group.key),
           ),

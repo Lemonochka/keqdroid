@@ -2971,6 +2971,102 @@ class SubscriptionService {
     }
   }
 
+  // профиль Clash с группами из файла или вставки ложится той же подпиской, только без адреса;
+  // null: групп нет, и текст идёт обычным импортом серверов
+  Future<UpdateResult?> importProfile(
+    String body, {
+    required String name,
+  }) async {
+    // узлы AWG вне YAML шаблон не хранит, и повторный разбор их потерял бы
+    if (SubscriptionBodyParser.extractInlineAwgConfigs(
+      body,
+    ).configs.isNotEmpty) {
+      return null;
+    }
+    final SubscriptionFetchResult parsed;
+    try {
+      parsed = await _parseLocal(body, SubscriptionProfileHeaders.empty);
+    } on FormatException {
+      return null;
+    }
+    final template = parsed.clashTemplate;
+    if (template == null || parsed.configs.isEmpty) return null;
+    final sub = Subscription.create(
+      name: name,
+      url: '',
+      nameIsAuto: true,
+    ).copyWith(autoUpdate: false);
+    final known = (await _storage.getSubscriptions()).any(
+      (s) => s.isLocal && _storage.getClashTemplate(s.id) == template,
+    );
+    if (known) {
+      return UpdateResult(
+        success: false,
+        subscription: sub,
+        error: 'This config is already added',
+      );
+    }
+    return _update(sub, ready: parsed);
+  }
+
+  Future<SubscriptionFetchResult> _parseLocal(
+    String body,
+    SubscriptionProfileHeaders headers,
+  ) async {
+    final payload = await _parsePayloadOffThread(
+      body,
+      headerProfile: headers,
+      needMeta: true,
+      includeSkippedSummary: true,
+    );
+    if (payload.skippedSummary != null) {
+      AppLogger.instance.warn(
+        'Clash profile: skipped nodes this client cannot run: ${payload.skippedSummary}',
+      );
+    }
+    if (payload.templateError != null) {
+      AppLogger.instance.warn(
+        'Clash template not parsed: ${payload.templateError}',
+      );
+    }
+    final template = payload.clashTemplate;
+    return SubscriptionFetchResult(
+      configs: template == null
+          ? const []
+          : await OffUiIsolate.run(
+              SubscriptionBodyParser.clashTemplateNodes,
+              template,
+              debugName: 'clashTemplateNodes',
+            ),
+      usedBytes: payload.meta?.usedBytes,
+      totalBytes: payload.meta?.totalBytes,
+      expiresAt: payload.meta?.expiresAt,
+      usedUserAgent: null,
+      profile: payload.profile,
+      routing: payload.bodyRouting,
+      clashTemplate: template,
+    );
+  }
+
+  // без адреса узлы берём из сохранённого шаблона: так работают фильтр протоколов и возврат правленного сервера.
+  // комментариев с метаданными в нём уже нет, поэтому прежние передаём сами
+  Future<SubscriptionFetchResult> _reparseLocal(Subscription sub) {
+    final template = _storage.getClashTemplate(sub.id);
+    if (template == null) {
+      throw const FormatException('Stored Clash profile is missing');
+    }
+    return _parseLocal(
+      template,
+      SubscriptionProfileHeaders(
+        title: sub.providerTitle,
+        announce: sub.announce,
+        supportUrl: sub.supportUrl,
+        webPageUrl: sub.webPageUrl,
+        remindExpiry: sub.remindExpiry,
+      ),
+    );
+  }
+
   Future<SubscriptionFetchResult> _fetchFor(
     Subscription sub,
     String url,
@@ -2987,6 +3083,7 @@ class SubscriptionService {
     Subscription sub,
     CancelToken? cancelToken,
   ) async {
+    if (sub.isLocal) return _reparseLocal(sub);
     try {
       return await _fetchFor(sub, sub.url, cancelToken);
     } catch (e, st) {
@@ -3019,6 +3116,7 @@ class SubscriptionService {
     SubscriptionFetchResult result,
     CancelToken? cancelToken,
   ) async {
+    if (sub.isLocal) return (result: result, url: sub.url);
     final target = movedSubscriptionUrl(
       sub.url,
       newUrl: result.profile.newUrl,
@@ -3049,6 +3147,7 @@ class SubscriptionService {
   Future<UpdateResult> _update(
     Subscription sub, {
     CancelToken? cancelToken,
+    SubscriptionFetchResult? ready,
   }) async {
     try {
       final isRealStorage = _storage.runtimeType == StorageService;
@@ -3056,7 +3155,7 @@ class SubscriptionService {
           isRealStorage &&
           (await _storage.getSubscriptions()).any((s) => s.id == sub.id);
 
-      final fetched = await _fetchOrFallback(sub, cancelToken);
+      final fetched = ready ?? await _fetchOrFallback(sub, cancelToken);
       final move = await _followMove(sub, fetched, cancelToken);
       final result = move.result;
 
@@ -3383,7 +3482,7 @@ class SubscriptionService {
 
   Future<List<UpdateResult>> updateAll() async {
     final subs = await _storage.getSubscriptions();
-    final toUpdate = subs.where((s) => s.autoUpdate).toList();
+    final toUpdate = subs.where((s) => s.autoUpdate && !s.isLocal).toList();
     final results = <UpdateResult>[];
 
     for (var i = 0; i < toUpdate.length; i += 3) {
@@ -3403,7 +3502,7 @@ class SubscriptionService {
     final subs = await _storage.getSubscriptions();
     final now = DateTime.now();
     return subs.where((s) {
-      if (!s.autoUpdate) return false;
+      if (!s.autoUpdate || s.isLocal) return false;
       final interval = s.updateIntervalHours > 0
           ? Duration(hours: s.updateIntervalHours)
           : defaultInterval;
