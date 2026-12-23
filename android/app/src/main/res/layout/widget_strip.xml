@@ -84,11 +84,91 @@
                 android:tint="@color/widget_primary_container"
                 android:visibility="gone" />
             <FrameLayout
+                android:layout_width="match_parent"
+                android:layout_height="match_parent">
+            <TextView
+                android:id="@+id/w_a_name"
+                android:layout_width="18dp"
+                android:layout_height="20dp"
+                android:layout_gravity="start|top"
+                android:layout_marginStart="52dp"
+                android:layout_marginTop="9dp"
+                android:gravity="center"
+                android:maxLines="1"
+                android:includeFontPadding="false"
+                android:minWidth="0dp"
+                android:minHeight="0dp"
+                android:fontFamily="sans-serif-medium"
+                android:textColor="@color/widget_on_surface"
+                android:textSize="14sp" />
+            <TextView
+                android:id="@+id/w_a_status"
+                android:layout_width="88dp"
+                android:layout_height="20dp"
+                android:layout_gravity="start|top"
+                android:layout_marginStart="52dp"
+                android:layout_marginTop="31dp"
+                android:gravity="start|center_vertical"
+                android:maxLines="1"
+                android:ellipsize="end"
+                android:includeFontPadding="false"
+                android:minWidth="0dp"
+                android:minHeight="0dp"
+                android:textColor="@color/widget_on_surface_variant"
+                android:textSize="13sp"
+                android:visibility="gone" />
+            <Chronometer
+                android:id="@+id/w_a_clock"
+                android:layout_width="64dp"
+                android:layout_height="20dp"
+                android:layout_gravity="start|top"
+                android:layout_marginStart="76dp"
+                android:layout_marginTop="10dp"
+                android:gravity="start|center_vertical"
+                android:maxLines="1"
+                android:ellipsize="end"
+                android:includeFontPadding="false"
+                android:minWidth="0dp"
+                android:minHeight="0dp"
+                android:textColor="@color/widget_on_surface_variant"
+                android:textSize="14sp"
+                android:visibility="gone" />
+            <TextView
+                android:id="@+id/w_a_ping"
+                android:layout_width="88dp"
+                android:layout_height="20dp"
+                android:layout_gravity="start|top"
+                android:layout_marginStart="52dp"
+                android:layout_marginTop="30dp"
+                android:gravity="center"
+                android:maxLines="1"
+                android:ellipsize="end"
+                android:includeFontPadding="false"
+                android:minWidth="0dp"
+                android:minHeight="0dp"
+                android:fontFamily="sans-serif-medium"
+                android:textColor="@color/widget_on_surface_variant"
+                android:textSize="13sp"
+                android:visibility="gone" />
+            <ImageView
+                android:id="@+id/w_a_refresh"
+                android:layout_width="32dp"
+                android:layout_height="28dp"
+                android:layout_gravity="start|top"
+                android:layout_marginStart="104dp"
+                android:layout_marginTop="16dp"
+                android:scaleType="center"
+                android:src="@drawable/widget_refresh"
+                android:tint="@color/widget_primary"
+                android:contentDescription="@string/widget_refresh"
+                android:visibility="gone" />
+            <FrameLayout
                 android:id="@+id/w_a_btn"
                 android:layout_width="42dp"
                 android:layout_height="42dp"
-                android:layout_gravity="start|center_vertical"
-                android:layout_marginStart="6dp">
+                android:layout_gravity="start|top"
+                android:layout_marginStart="6dp"
+                android:layout_marginTop="9dp">
                 <ImageView
                     android:id="@+id/w_a_btn_bg"
                     android:layout_width="match_parent"
@@ -125,84 +205,7 @@
                     android:tint="@color/widget_on_surface_variant"
                     android:visibility="gone" />
             </FrameLayout>
-            <LinearLayout
-                android:layout_width="match_parent"
-                android:layout_height="match_parent"
-                android:orientation="vertical"
-                android:layout_marginStart="52dp"
-                android:layout_marginEnd="6dp"
-                android:gravity="center_vertical">
-                <LinearLayout
-                    android:layout_width="match_parent"
-                    android:layout_height="21dp"
-                    android:orientation="horizontal">
-                    <TextView
-                        android:id="@+id/w_a_name"
-                        android:layout_width="18dp"
-                        android:layout_height="match_parent"
-                        android:gravity="start|center_vertical"
-                        android:maxLines="1"
-                        android:ellipsize="end"
-                        android:includeFontPadding="false"
-                        android:fontFamily="sans-serif-medium"
-                        android:textColor="@color/widget_on_surface"
-                        android:textSize="14sp"
-                        android:autoSizeTextType="uniform"
-                        android:autoSizeMinTextSize="8dp"
-                        android:autoSizeMaxTextSize="14sp"
-                        android:autoSizeStepGranularity="1dp" />
-                    <Chronometer
-                        android:id="@+id/w_a_clock"
-                        android:layout_width="match_parent"
-                        android:layout_height="match_parent"
-                        android:gravity="center"
-                        android:maxLines="1"
-                        android:ellipsize="end"
-                        android:includeFontPadding="false"
-                        android:textColor="@color/widget_on_surface"
-                        android:textSize="14sp"
-                        android:autoSizeTextType="uniform"
-                        android:autoSizeMinTextSize="8dp"
-                        android:autoSizeMaxTextSize="14sp"
-                        android:autoSizeStepGranularity="1dp"
-                        android:visibility="gone" />
-                </LinearLayout>
-                <TextView
-                    android:id="@+id/w_a_status"
-                    android:layout_width="match_parent"
-                    android:layout_height="20dp"
-                    android:gravity="center"
-                    android:maxLines="1"
-                    android:ellipsize="end"
-                    android:includeFontPadding="false"
-                    android:textColor="@color/widget_on_surface_variant"
-                    android:textSize="12sp"
-                    android:autoSizeTextType="uniform"
-                    android:autoSizeMinTextSize="8dp"
-                    android:autoSizeMaxTextSize="12sp"
-                    android:autoSizeStepGranularity="1dp" />
-                <FrameLayout
-                    android:layout_width="match_parent"
-                    android:layout_height="20dp"
-                    android:id="@+id/w_a_bar">
-                    <TextView
-                        android:id="@+id/w_a_ping"
-                        android:layout_width="match_parent"
-                        android:layout_height="match_parent"
-                        android:gravity="center"
-                        android:maxLines="1"
-                        android:ellipsize="end"
-                        android:includeFontPadding="false"
-                        android:fontFamily="sans-serif-medium"
-                        android:textColor="@color/widget_on_surface_variant"
-                        android:textSize="13sp"
-                        android:autoSizeTextType="uniform"
-                        android:autoSizeMinTextSize="8dp"
-                        android:autoSizeMaxTextSize="13sp"
-                        android:autoSizeStepGranularity="1dp"
-                        android:layout_gravity="center" />
-                </FrameLayout>
-            </LinearLayout>
+            </FrameLayout>
         </FrameLayout>
     </FrameLayout>
     <FrameLayout
@@ -284,11 +287,91 @@
                 android:tint="@color/widget_primary_container"
                 android:visibility="gone" />
             <FrameLayout
+                android:layout_width="match_parent"
+                android:layout_height="match_parent">
+            <TextView
+                android:id="@+id/w_b_name"
+                android:layout_width="18dp"
+                android:layout_height="20dp"
+                android:layout_gravity="start|top"
+                android:layout_marginStart="52dp"
+                android:layout_marginTop="9dp"
+                android:gravity="center"
+                android:maxLines="1"
+                android:includeFontPadding="false"
+                android:minWidth="0dp"
+                android:minHeight="0dp"
+                android:fontFamily="sans-serif-medium"
+                android:textColor="@color/widget_on_surface"
+                android:textSize="14sp" />
+            <TextView
+                android:id="@+id/w_b_status"
+                android:layout_width="88dp"
+                android:layout_height="20dp"
+                android:layout_gravity="start|top"
+                android:layout_marginStart="52dp"
+                android:layout_marginTop="31dp"
+                android:gravity="start|center_vertical"
+                android:maxLines="1"
+                android:ellipsize="end"
+                android:includeFontPadding="false"
+                android:minWidth="0dp"
+                android:minHeight="0dp"
+                android:textColor="@color/widget_on_surface_variant"
+                android:textSize="13sp"
+                android:visibility="gone" />
+            <Chronometer
+                android:id="@+id/w_b_clock"
+                android:layout_width="64dp"
+                android:layout_height="20dp"
+                android:layout_gravity="start|top"
+                android:layout_marginStart="76dp"
+                android:layout_marginTop="10dp"
+                android:gravity="start|center_vertical"
+                android:maxLines="1"
+                android:ellipsize="end"
+                android:includeFontPadding="false"
+                android:minWidth="0dp"
+                android:minHeight="0dp"
+                android:textColor="@color/widget_on_surface_variant"
+                android:textSize="14sp"
+                android:visibility="gone" />
+            <TextView
+                android:id="@+id/w_b_ping"
+                android:layout_width="88dp"
+                android:layout_height="20dp"
+                android:layout_gravity="start|top"
+                android:layout_marginStart="52dp"
+                android:layout_marginTop="30dp"
+                android:gravity="center"
+                android:maxLines="1"
+                android:ellipsize="end"
+                android:includeFontPadding="false"
+                android:minWidth="0dp"
+                android:minHeight="0dp"
+                android:fontFamily="sans-serif-medium"
+                android:textColor="@color/widget_on_surface_variant"
+                android:textSize="13sp"
+                android:visibility="gone" />
+            <ImageView
+                android:id="@+id/w_b_refresh"
+                android:layout_width="32dp"
+                android:layout_height="28dp"
+                android:layout_gravity="start|top"
+                android:layout_marginStart="104dp"
+                android:layout_marginTop="16dp"
+                android:scaleType="center"
+                android:src="@drawable/widget_refresh"
+                android:tint="@color/widget_primary"
+                android:contentDescription="@string/widget_refresh"
+                android:visibility="gone" />
+            <FrameLayout
                 android:id="@+id/w_b_btn"
                 android:layout_width="42dp"
                 android:layout_height="42dp"
-                android:layout_gravity="start|center_vertical"
-                android:layout_marginStart="6dp">
+                android:layout_gravity="start|top"
+                android:layout_marginStart="6dp"
+                android:layout_marginTop="9dp">
                 <ImageView
                     android:id="@+id/w_b_btn_bg"
                     android:layout_width="match_parent"
@@ -325,84 +408,7 @@
                     android:tint="@color/widget_on_surface_variant"
                     android:visibility="gone" />
             </FrameLayout>
-            <LinearLayout
-                android:layout_width="match_parent"
-                android:layout_height="match_parent"
-                android:orientation="vertical"
-                android:layout_marginStart="52dp"
-                android:layout_marginEnd="6dp"
-                android:gravity="center_vertical">
-                <LinearLayout
-                    android:layout_width="match_parent"
-                    android:layout_height="21dp"
-                    android:orientation="horizontal">
-                    <TextView
-                        android:id="@+id/w_b_name"
-                        android:layout_width="18dp"
-                        android:layout_height="match_parent"
-                        android:gravity="start|center_vertical"
-                        android:maxLines="1"
-                        android:ellipsize="end"
-                        android:includeFontPadding="false"
-                        android:fontFamily="sans-serif-medium"
-                        android:textColor="@color/widget_on_surface"
-                        android:textSize="14sp"
-                        android:autoSizeTextType="uniform"
-                        android:autoSizeMinTextSize="8dp"
-                        android:autoSizeMaxTextSize="14sp"
-                        android:autoSizeStepGranularity="1dp" />
-                    <Chronometer
-                        android:id="@+id/w_b_clock"
-                        android:layout_width="match_parent"
-                        android:layout_height="match_parent"
-                        android:gravity="center"
-                        android:maxLines="1"
-                        android:ellipsize="end"
-                        android:includeFontPadding="false"
-                        android:textColor="@color/widget_on_surface"
-                        android:textSize="14sp"
-                        android:autoSizeTextType="uniform"
-                        android:autoSizeMinTextSize="8dp"
-                        android:autoSizeMaxTextSize="14sp"
-                        android:autoSizeStepGranularity="1dp"
-                        android:visibility="gone" />
-                </LinearLayout>
-                <TextView
-                    android:id="@+id/w_b_status"
-                    android:layout_width="match_parent"
-                    android:layout_height="20dp"
-                    android:gravity="center"
-                    android:maxLines="1"
-                    android:ellipsize="end"
-                    android:includeFontPadding="false"
-                    android:textColor="@color/widget_on_surface_variant"
-                    android:textSize="12sp"
-                    android:autoSizeTextType="uniform"
-                    android:autoSizeMinTextSize="8dp"
-                    android:autoSizeMaxTextSize="12sp"
-                    android:autoSizeStepGranularity="1dp" />
-                <FrameLayout
-                    android:layout_width="match_parent"
-                    android:layout_height="20dp"
-                    android:id="@+id/w_b_bar">
-                    <TextView
-                        android:id="@+id/w_b_ping"
-                        android:layout_width="match_parent"
-                        android:layout_height="match_parent"
-                        android:gravity="center"
-                        android:maxLines="1"
-                        android:ellipsize="end"
-                        android:includeFontPadding="false"
-                        android:fontFamily="sans-serif-medium"
-                        android:textColor="@color/widget_on_surface_variant"
-                        android:textSize="13sp"
-                        android:autoSizeTextType="uniform"
-                        android:autoSizeMinTextSize="8dp"
-                        android:autoSizeMaxTextSize="13sp"
-                        android:autoSizeStepGranularity="1dp"
-                        android:layout_gravity="center" />
-                </FrameLayout>
-            </LinearLayout>
+            </FrameLayout>
         </FrameLayout>
     </FrameLayout>
 </FrameLayout>

@@ -310,19 +310,18 @@ const _dot =
     'M12,9.048A2.952,2.952 0 1,1 12,14.952A2.952,2.952 0 1,1 12,9.048Z';
 
 String _logoLoading() {
+  // три ключевых кадра требуют Choreographer: Pixel Launcher раздувает виджет в фоновом потоке, и он падал целиком
   String trims(String prop, double full, double short) =>
       '''
-                        <propertyValuesHolder android:propertyName="$prop">
-                            <keyframe android:fraction="0" android:value="${_n4(full)}" />
-                            <keyframe
-                                android:fraction="0.5"
-                                android:interpolator="@android:anim/accelerate_decelerate_interpolator"
-                                android:value="${_n4(short)}" />
-                            <keyframe
-                                android:fraction="1"
-                                android:interpolator="@android:anim/accelerate_decelerate_interpolator"
-                                android:value="${_n4(full)}" />
-                        </propertyValuesHolder>
+                    <objectAnimator
+                        android:duration="1500"
+                        android:interpolator="@android:anim/accelerate_decelerate_interpolator"
+                        android:propertyName="$prop"
+                        android:repeatCount="infinite"
+                        android:repeatMode="reverse"
+                        android:valueFrom="${_n4(full)}"
+                        android:valueTo="${_n4(short)}"
+                        android:valueType="floatType" />
 ''';
   return _animatedSelector(
     restDrawable: '@drawable/ic_notification',
@@ -372,21 +371,11 @@ ${_vectorOpen(24, 24)}
             </target>
             <target android:name="wave">
                 <aapt:attr name="android:animation">
-                    <objectAnimator
-                        android:duration="3000"
-                        android:interpolator="@android:anim/linear_interpolator"
-                        android:repeatCount="infinite">
-${trims('trimPathEnd', _fullSweep / 360, _shortSweep / 360)}                    </objectAnimator>
-                </aapt:attr>
+${trims('trimPathEnd', _fullSweep / 360, _shortSweep / 360)}                </aapt:attr>
             </target>
             <target android:name="track">
                 <aapt:attr name="android:animation">
-                    <objectAnimator
-                        android:duration="3000"
-                        android:interpolator="@android:anim/linear_interpolator"
-                        android:repeatCount="infinite">
-${trims('trimPathStart', (_fullSweep + _gap) / 360, (_shortSweep + _gap) / 360)}                    </objectAnimator>
-                </aapt:attr>
+${trims('trimPathStart', (_fullSweep + _gap) / 360, (_shortSweep + _gap) / 360)}                </aapt:attr>
             </target>
         </animated-vector>
 ''',
@@ -578,9 +567,61 @@ const _variants = {
   'short': 'plaque',
   'plaque': 'plaque',
   'column': 'glass',
-  'compact': 'glass',
   'glass': 'glass',
   'tall': 'glass',
+};
+
+// Значения по умолчанию для previewLayout и API ниже 31: якоря макета на его родном размере.
+// На API 31+ их заменяют точные размеры из WidgetGeometry через setViewLayout*.
+const _defaults = {
+  'glass': {
+    'name': [12, 10, 104, 26, 15],
+    'status': [12, 42, 138, 36, 16],
+    'clock': [12, 41, 138, 39, 32],
+    'ping': [10, 101, 52, 28, 13],
+    'btn': [105, 91, 48, 29],
+    'refresh': [120, 8, 32, 28],
+  },
+  'tall': {
+    'name': [12, 10, 104, 26, 15],
+    'status': [12, 40, 138, 48, 16],
+    'clock': [12, 38, 138, 51, 42],
+    'ping': [50, 98, 62, 28, 13],
+    'btn': [47, 157, 68, 40],
+    'refresh': [120, 8, 32, 28],
+  },
+  'column': {
+    'name': [2, 8, 56, 22, 17],
+    'status': [4, 33, 52, 26, 14],
+    'clock': [3, 34, 54, 24, 18],
+    'ping': [4, 64, 52, 28, 13],
+    'btn': [9, 104, 42, 25],
+    'refresh': [14, 8, 32, 28],
+  },
+  'strip': {
+    'name': [52, 9, 18, 20, 14],
+    'status': [52, 31, 88, 20, 13],
+    'clock': [76, 10, 64, 20, 14],
+    'ping': [52, 30, 88, 20, 13],
+    'btn': [6, 9, 42, 25],
+    'refresh': [104, 16, 32, 28],
+  },
+  'short': {
+    'name': [68, 12, 134, 22, 15],
+    'status': [68, 35, 134, 21, 13],
+    'clock': [68, 34, 76, 21, 14],
+    'ping': [146, 34, 56, 21, 13],
+    'btn': [10, 10, 48, 29],
+    'refresh': [170, 20, 32, 28],
+  },
+  'plaque': {
+    'name': [68, 16, 213, 22, 15],
+    'status': [68, 39, 213, 21, 14],
+    'clock': [68, 38, 213, 21, 14],
+    'ping': [287, 24, 64, 28, 13],
+    'btn': [10, 14, 48, 29],
+    'refresh': [300, 24, 32, 28],
+  },
 };
 
 String _content(String variant, String s, String indent) {
@@ -592,298 +633,106 @@ String _content(String variant, String s, String indent) {
       _logos(s, 40, 'on_surface_variant', '$indent    '),
     );
   }
-  final strip = variant == 'strip';
-  final wide = variant == 'plaque';
-  final bar = _variants[variant] == 'plaque';
-  final tall = variant == 'tall';
-  final column = variant == 'column';
-  final center = tall || column;
+  final def = _defaults[variant]!;
+  final chip = variant != 'strip' && variant != 'short';
+  final centerGravity = variant == 'tall' || variant == 'column';
+
+  List<String> box(String key) =>
+      (def[key]!).map((v) => _n(v.toDouble())).toList();
+
   String label(
     String id,
-    String i,
-    int size,
-    String height, {
-    String width = 'match_parent',
-    String gravity = 'start|center_vertical',
+    String gravity, {
     String? color,
-    Map<String, String> extra = const {},
-  }) => _view(id == 'clock' ? 'Chronometer' : 'TextView', {
-    'android:id': '@+id/w_${s}_$id',
-    'android:layout_width': width,
-    'android:layout_height': height,
-    'android:gravity': gravity,
-    'android:maxLines': '1',
-    'android:ellipsize': 'end',
-    'android:includeFontPadding': 'false',
-    if (id == 'name' || id == 'ping') 'android:fontFamily': 'sans-serif-medium',
-    'android:textColor': '@color/widget_${color ?? "on_surface"}',
-    'android:textSize': '${size}sp',
-    'android:autoSizeTextType': 'uniform',
-    'android:autoSizeMinTextSize': '8dp',
-    'android:autoSizeMaxTextSize': '${size}sp',
-    'android:autoSizeStepGranularity': '1dp',
-    ...extra,
-  }, i);
-
-  String ping(String i, {required String width, bool chip = true}) => label(
-    'ping',
-    i,
-    13,
-    chip ? '28dp' : 'match_parent',
-    width: width,
-    gravity: 'center',
-    color: chip ? 'on_secondary_container' : 'on_surface_variant',
-    extra: {
-      'android:layout_gravity': variant == 'glass' || variant == 'compact'
-          ? 'start|center_vertical'
-          : 'center',
-      if (chip) ...{
+    bool chipBg = false,
+    bool ellipsize = true,
+    bool medium = false,
+    String? defaultVisibility,
+  }) {
+    final b = box(id);
+    final tag = id == 'clock' ? 'Chronometer' : 'TextView';
+    return _view(tag, {
+      'android:id': '@+id/w_${s}_$id',
+      'android:layout_width': '${b[2]}dp',
+      'android:layout_height': '${b[3]}dp',
+      'android:layout_gravity': 'start|top',
+      'android:layout_marginStart': '${b[0]}dp',
+      'android:layout_marginTop': '${b[1]}dp',
+      'android:gravity': gravity,
+      'android:maxLines': '1',
+      if (ellipsize) 'android:ellipsize': 'end',
+      'android:includeFontPadding': 'false',
+      'android:minWidth': '0dp',
+      'android:minHeight': '0dp',
+      if (medium) 'android:fontFamily': 'sans-serif-medium',
+      'android:textColor': '@color/widget_${color ?? "on_surface"}',
+      'android:textSize': '${b[4]}sp',
+      if (chipBg) ...{
         'android:background': '@drawable/widget_chip',
         'android:backgroundTint': '@color/widget_secondary_container',
-        'android:paddingStart': '3dp',
-        'android:paddingEnd': '3dp',
+        'android:paddingStart': '10dp',
+        'android:paddingEnd': '10dp',
       },
-    },
-  );
-
-  final i = '$indent    ';
-  final j = '$i    ';
-  final k = '$j    ';
-  const flex = {'android:layout_weight': '1'};
-  const half = {'android:layout_height': '0dp', ...flex};
-  const vertical = {'android:orientation': 'vertical'};
-  const full = {
-    'android:layout_width': 'match_parent',
-    'android:layout_height': 'match_parent',
-  };
-  if (bar) {
-    if (strip) {
-      return _button(s, 42, 25, {
-            'android:layout_gravity': 'start|center_vertical',
-            'android:layout_marginStart': '6dp',
-          }, indent) +
-          _view(
-            'LinearLayout',
-            {
-              ...full,
-              ...vertical,
-              'android:layout_marginStart': '52dp',
-              'android:layout_marginEnd': '6dp',
-              'android:gravity': 'center_vertical',
-            },
-            indent,
-            _view(
-                  'LinearLayout',
-                  {
-                    'android:layout_width': 'match_parent',
-                    'android:layout_height': '21dp',
-                    'android:orientation': 'horizontal',
-                  },
-                  i,
-                  label('name', j, 14, 'match_parent', width: '18dp') +
-                      label(
-                        'clock',
-                        j,
-                        14,
-                        'match_parent',
-                        gravity: 'center',
-                        extra: {'android:visibility': 'gone'},
-                      ),
-                ) +
-                label(
-                  'status',
-                  i,
-                  12,
-                  '20dp',
-                  gravity: 'center',
-                  color: 'on_surface_variant',
-                ) +
-                _view(
-                  'FrameLayout',
-                  {
-                    'android:layout_width': 'match_parent',
-                    'android:layout_height': '20dp',
-                    'android:id': '@+id/w_${s}_bar',
-                  },
-                  i,
-                  ping(j, width: 'match_parent', chip: false),
-                ),
-          );
-    }
-    return _button(s, 48, 29, {
-          'android:layout_gravity': 'start|center_vertical',
-          'android:layout_marginStart': '10dp',
-        }, indent) +
-        _view(
-          'LinearLayout',
-          {
-            ...full,
-            ...vertical,
-            'android:layout_marginStart': '68dp',
-            'android:layout_marginEnd': wide ? '82dp' : '8dp',
-            'android:gravity': 'center_vertical',
-          },
-          indent,
-          label('name', i, 15, '22dp') +
-              label('status', i, 13, '21dp', color: 'on_surface_variant') +
-              _view(
-                'LinearLayout',
-                {
-                  'android:layout_width': 'match_parent',
-                  'android:layout_height': '21dp',
-                  'android:id': '@+id/w_${s}_bar',
-                  'android:orientation': 'horizontal',
-                },
-                i,
-                label(
-                      'clock',
-                      j,
-                      14,
-                      'match_parent',
-                      width: '0dp',
-                      color: 'on_surface_variant',
-                      extra: {...flex, 'android:visibility': 'gone'},
-                    ) +
-                    (wide ? '' : ping(j, width: '56dp', chip: false)),
-              ),
-        ) +
-        (wide
-            ? _view(
-                'FrameLayout',
-                {
-                  'android:layout_width': '64dp',
-                  'android:layout_height': 'match_parent',
-                  'android:layout_gravity': 'end',
-                  'android:layout_marginEnd': '12dp',
-                },
-                indent,
-                ping(i, width: 'match_parent'),
-              )
-            : '');
+      'android:visibility': ?defaultVisibility,
+    }, indent);
   }
 
-  final compact = variant == 'compact';
-  final header = column
-      ? label('name', i, 17, '25dp', gravity: 'center')
-      : _view(
-          'LinearLayout',
-          {
-            'android:layout_width': 'match_parent',
-            'android:layout_height': '0dp',
-            'android:layout_weight': tall ? '0.7' : '0.9',
-            'android:gravity': 'center_vertical',
-            'android:orientation': 'horizontal',
-            'android:paddingStart': '12dp',
-          },
-          i,
-          label('name', j, 15, 'match_parent', width: '0dp', extra: flex) +
-              _view('ImageView', {
-                'android:id': '@+id/w_${s}_refresh',
-                'android:layout_width': '40dp',
-                'android:layout_height': 'match_parent',
-                'android:scaleType': 'centerInside',
-                'android:src': '@drawable/widget_refresh',
-                'android:tint': '@color/widget_primary',
-                'android:contentDescription': '@string/widget_refresh',
-                'android:visibility': 'gone',
-              }, j),
-        );
+  final rb = box('refresh');
+  final refresh = _view('ImageView', {
+    'android:id': '@+id/w_${s}_refresh',
+    'android:layout_width': '${rb[2]}dp',
+    'android:layout_height': '${rb[3]}dp',
+    'android:layout_gravity': 'start|top',
+    'android:layout_marginStart': '${rb[0]}dp',
+    'android:layout_marginTop': '${rb[1]}dp',
+    'android:scaleType': 'center',
+    'android:src': '@drawable/widget_refresh',
+    'android:tint': '@color/widget_primary',
+    'android:contentDescription': '@string/widget_refresh',
+    'android:visibility': 'gone',
+  }, indent);
 
-  final info = _view(
-    'FrameLayout',
-    {
-      'android:layout_width': 'match_parent',
-      ...half,
-      'android:layout_marginStart': column ? '4dp' : '12dp',
-      'android:layout_marginEnd': column ? '4dp' : '12dp',
-    },
-    i,
-    label(
-          'status',
-          j,
-          14,
-          'match_parent',
-          gravity: center ? 'center' : 'start|center_vertical',
-          color: 'on_surface_variant',
-        ) +
-        _view(
-          'FrameLayout',
-          _fill('w_${s}_on_row', gone: true),
-          j,
-          label(
-            'clock',
-            k,
-            column
-                ? 18
-                : tall
-                ? 42
-                : 32,
-            'match_parent',
-            gravity: center ? 'center' : 'start|center_vertical',
-          ),
-        ),
-  );
-  final bottom = !center
-      ? _view(
-          'LinearLayout',
-          {
-            'android:layout_width': 'match_parent',
-            'android:layout_height': compact ? '36dp' : '48dp',
-            'android:layout_weight': '0.55',
-            'android:gravity': 'center_vertical',
-            'android:orientation': 'horizontal',
-            'android:paddingStart': '10dp',
-            'android:paddingEnd': '7dp',
-          },
-          i,
-          _view(
-                'FrameLayout',
-                {
-                  'android:layout_width': '0dp',
-                  ...flex,
-                  'android:layout_height': 'match_parent',
-                },
-                j,
-                ping(k, width: '52dp'),
-              ) +
-              _button(s, compact ? 36 : 48, compact ? 22 : 29, {}, j),
-        )
-      : _view(
-              'FrameLayout',
-              {
-                'android:layout_width': 'match_parent',
-                ...half,
-                if (column) 'android:layout_marginStart': '4dp',
-                if (column) 'android:layout_marginEnd': '4dp',
-              },
-              i,
-              ping(j, width: column ? 'match_parent' : '66dp'),
-            ) +
-            _view(
-              'FrameLayout',
-              {
-                'android:layout_width': 'match_parent',
-                'android:layout_height': '0dp',
-                'android:layout_weight': column ? '2' : '2.2',
-              },
-              i,
-              _button(s, column ? 42 : 68, column ? 25 : 40, {
-                'android:layout_gravity': 'center',
-              }, j),
-            );
+  final btn = def['btn']!;
+  final btnView = _button(s, btn[2].round(), btn[3].round(), {
+    'android:layout_gravity': 'start|top',
+    'android:layout_marginStart': '${_n(btn[0].toDouble())}dp',
+    'android:layout_marginTop': '${_n(btn[1].toDouble())}dp',
+  }, indent);
 
-  return _view(
-    'LinearLayout',
-    {
-      ...full,
-      ...vertical,
-      'android:paddingTop': compact ? '8dp' : '6dp',
-      if (!center) 'android:paddingBottom': '6dp',
-      if (!column) 'android:paddingEnd': '2dp',
-    },
-    indent,
-    header + info + bottom,
-  );
+  final children = StringBuffer()
+    ..write(label(
+      'name',
+      variant == 'column' || variant == 'strip' ? 'center' : 'start|center_vertical',
+      medium: true,
+      ellipsize: variant != 'column' && variant != 'strip',
+    ))
+    ..write(label(
+      'status',
+      centerGravity ? 'center' : 'start|center_vertical',
+      color: 'on_surface_variant',
+      defaultVisibility: 'gone',
+    ))
+    ..write(label(
+      'clock',
+      centerGravity ? 'center' : 'start|center_vertical',
+      color: chip && variant != 'plaque' ? 'on_surface' : 'on_surface_variant',
+      defaultVisibility: 'gone',
+    ))
+    ..write(label(
+      'ping',
+      'center',
+      color: chip ? 'on_secondary_container' : 'on_surface_variant',
+      chipBg: chip,
+      medium: true,
+      defaultVisibility: 'gone',
+    ))
+    ..write(refresh)
+    ..write(btnView);
+
+  return _view('FrameLayout', {
+    'android:layout_width': 'match_parent',
+    'android:layout_height': 'match_parent',
+  }, indent, children.toString());
 }
 
 // Два одинаковых слоя: новый вид проявляется поверх старого, а старый под ним крутится дальше.

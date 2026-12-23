@@ -10,14 +10,18 @@ import android.content.Intent
 import android.content.SharedPreferences
 import android.content.res.ColorStateList
 import android.content.res.Configuration
+import android.graphics.Paint
+import android.graphics.Typeface
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
 import android.util.SizeF
+import android.util.TypedValue
 import android.view.View
 import android.widget.RemoteViews
+import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 
 class HomeWidgetProvider : AppWidgetProvider() {
@@ -31,7 +35,7 @@ class HomeWidgetProvider : AppWidgetProvider() {
         id: Int,
         options: Bundle,
     ) {
-        HomeWidget.render(context, intArrayOf(id))
+        HomeWidget.render(context, intArrayOf(id), mapOf(id to options))
     }
 
     override fun onDeleted(context: Context, ids: IntArray) {
@@ -61,6 +65,9 @@ internal object HomeWidget {
     private const val FADE_SETTLE_MS = 400L
     private const val REQ_PING = 5
     private const val REQ_REFRESH = 6
+
+    // MAX_INIT_VIEW_COUNT в RemoteViews
+    private const val MAX_SIZED_VIEWS = 16
 
     internal enum class Look { OFF, CONNECTING, ON, ERROR }
 
@@ -92,7 +99,6 @@ internal object HomeWidget {
         STRIP(Kind.PLAQUE, R.layout.widget_strip),
         SHORT(Kind.PLAQUE, R.layout.widget_short),
         PLAQUE(Kind.PLAQUE),
-        COMPACT(Kind.GLASS, R.layout.widget_compact),
         GLASS(Kind.GLASS),
         TALL(Kind.GLASS, R.layout.widget_tall),
     }
@@ -102,8 +108,8 @@ internal object HomeWidget {
         val stillB: Int, val stillF: Int,
         val pourBusyB: Int, val pourBusyF: Int, val pourOnB: Int, val pourOnF: Int,
         val btn: Int, val btnBg: Int, val logo: Int, val load: Int, val settle: Int,
-        val name: Int, val status: Int, val clock: Int, val onRow: Int, val ping: Int,
-        val bar: Int, val refresh: Int,
+        val name: Int, val status: Int, val clock: Int, val ping: Int,
+        val refresh: Int,
     )
 
     private val SLOTS = arrayOf(
@@ -112,16 +118,14 @@ internal object HomeWidget {
             R.id.w_a_still_b, R.id.w_a_still_f,
             R.id.w_a_pour_busy_b, R.id.w_a_pour_busy_f, R.id.w_a_pour_on_b, R.id.w_a_pour_on_f,
             R.id.w_a_btn, R.id.w_a_btn_bg, R.id.w_a_logo, R.id.w_a_load, R.id.w_a_settle,
-            R.id.w_a_name, R.id.w_a_status, R.id.w_a_clock, R.id.w_a_on_row, R.id.w_a_ping,
-            R.id.w_a_bar, R.id.w_a_refresh,
+            R.id.w_a_name, R.id.w_a_status, R.id.w_a_clock, R.id.w_a_ping, R.id.w_a_refresh,
         ),
         Slot(
             R.id.w_b_fade, R.id.w_b_slot, R.id.w_b_bg,
             R.id.w_b_still_b, R.id.w_b_still_f,
             R.id.w_b_pour_busy_b, R.id.w_b_pour_busy_f, R.id.w_b_pour_on_b, R.id.w_b_pour_on_f,
             R.id.w_b_btn, R.id.w_b_btn_bg, R.id.w_b_logo, R.id.w_b_load, R.id.w_b_settle,
-            R.id.w_b_name, R.id.w_b_status, R.id.w_b_clock, R.id.w_b_on_row, R.id.w_b_ping,
-            R.id.w_b_bar, R.id.w_b_refresh,
+            R.id.w_b_name, R.id.w_b_status, R.id.w_b_clock, R.id.w_b_ping, R.id.w_b_refresh,
         ),
     )
 
@@ -186,7 +190,7 @@ internal object HomeWidget {
     }
 
     @Synchronized
-    fun render(context: Context, ids: IntArray) {
+    fun render(context: Context, ids: IntArray, optionsById: Map<Int, Bundle> = emptyMap()) {
         val app = context.applicationContext
         runCatching {
             val manager = AppWidgetManager.getInstance(app)
@@ -194,7 +198,7 @@ internal object HomeWidget {
             val look = lookOf(QuickConnect.effectiveStatus(app))
             val data = data(app, prefs, look)
             for (id in ids) {
-                runCatching { renderOne(app, manager, prefs, id, look, data) }
+                runCatching { renderOne(app, manager, prefs, id, look, data, optionsById[id]) }
                     .onFailure { NativeLog.e(TAG, "render $id failed: $it", it) }
             }
         }.onFailure { NativeLog.e(TAG, "render failed: $it", it) }
@@ -312,6 +316,7 @@ internal object HomeWidget {
         id: Int,
         look: Look,
         data: Data,
+        optionsOverride: Bundle?,
     ) {
         val last = prefs.getString("w${id}_look", null)
             ?.let { runCatching { Look.valueOf(it) }.getOrNull() }
@@ -343,7 +348,7 @@ internal object HomeWidget {
             fadeIn = transition,
             underPour = id in underPouring,
         )
-        manager.updateAppWidget(id, views(app, manager, id, frame, data))
+        manager.updateAppWidget(id, views(app, manager, id, frame, data, optionsOverride))
     }
 
     private fun themedContext(app: Context, night: Boolean): Context {
@@ -462,48 +467,42 @@ internal object HomeWidget {
         return WidgetServer(listOfNotNull(flag?.let(::flagEmoji), name ?: last).joinToString(" "), ping, true)
     }
 
-    // Android выбирает ближайшую подходящую пару размеров. На каждой высоте нужны одни и те же ширины
-    private val widths = intArrayOf(32, 120, 196, 304)
-    private val heights = intArrayOf(32, 96, 136, 208)
-
-    private fun views(app: Context, manager: AppWidgetManager, id: Int, frame: Frame, data: Data): RemoteViews {
-        if (Build.VERSION.SDK_INT >= 31) {
-            val variants = mutableMapOf<SizeF, RemoteViews>()
-            for (w in widths) for (h in heights) {
-                variants[SizeF(w.toFloat(), h.toFloat())] = kindViews(app, layoutFor(w, h), frame, data)
-            }
-            return RemoteViews(variants)
+    // при повороте и раскладывании лаунчер нас не зовёт: он заранее шлёт все размеры и выбирает макет сам.
+    // в RemoteViews(Map) только размеры самого лаунчера: по нашим порогам он растягивал бы чужой макет
+    private fun views(app: Context, manager: AppWidgetManager, id: Int, frame: Frame, data: Data, optionsOverride: Bundle?): RemoteViews {
+        val options = optionsOverride ?: runCatching { manager.getAppWidgetOptions(id) }.getOrNull()
+        fun viewsAt(size: Pair<Float, Float>): RemoteViews {
+            val (w, h) = size
+            return kindViews(app, layoutFor(w, h), w, h, frame, data)
         }
-        val options = manager.getAppWidgetOptions(id)
-        val w = options.getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_WIDTH)
-        val h = options.getInt(AppWidgetManager.OPTION_APPWIDGET_MAX_HEIGHT)
-        return kindViews(app, layoutFor(w, h), frame, data)
+        if (options == null) return viewsAt(0f to 0f)
+        val sizes = WidgetGeometry.reportedSizes(options)
+        if (Build.VERSION.SDK_INT >= 31 && sizes.size in 3..MAX_SIZED_VIEWS) {
+            return RemoteViews(sizes.associate { SizeF(it.first, it.second) to viewsAt(it) })
+        }
+        val portrait = WidgetGeometry.sizeFromOptions(options, isLandscape = false)
+        val landscape = WidgetGeometry.sizeFromOptions(options, isLandscape = true)
+        if (portrait == landscape) return viewsAt(portrait)
+        return RemoteViews(viewsAt(landscape), viewsAt(portrait))
     }
 
-    internal fun layoutFor(w: Int, h: Int): Layout = when {
-        w <= 0 || h <= 0 -> Layout.GLASS
-        w < widths[1] -> if (h >= heights[2]) Layout.COLUMN else Layout.DROP
-        h >= heights[3] && w < widths[2] -> Layout.TALL
-        h >= heights[2] -> Layout.GLASS
-        h >= heights[1] -> Layout.COMPACT
-        w >= widths[3] -> Layout.PLAQUE
-        w >= widths[2] -> Layout.SHORT
-        else -> Layout.STRIP
-    }
+    internal fun layoutFor(w: Float, h: Float): Layout = WidgetGeometry.layoutFor(w, h)
+
+    internal fun layoutFor(w: Int, h: Int): Layout = layoutFor(w.toFloat(), h.toFloat())
 
     // на части лаунчеров setTranslationZ не поднимает первый дочерний слой над вторым:
     // при переходе нижний слой всегда в SLOTS[0], а проявляющийся верхний в SLOTS[1]
-    private fun kindViews(app: Context, layout: Layout, frame: Frame, data: Data): RemoteViews {
+    private fun kindViews(app: Context, layout: Layout, w: Float, h: Float, frame: Frame, data: Data): RemoteViews {
         val rv = RemoteViews(app.packageName, layout.resource)
         val base = SLOTS[0]
         val over = SLOTS[1]
         if (frame.below && frame.prev != null) {
-            fill(rv, app, layout, base, frame.prev, data, pour = frame.underPour, underLayer = true)
+            fill(rv, app, layout, w, h, base, frame.prev, data, pour = frame.underPour, underLayer = true)
             rv.setViewVisibility(base.fade, View.VISIBLE)
             rv.setViewVisibility(base.slot, View.VISIBLE)
             startAnimations(rv, base, frame.prev, pour = frame.underPour)
 
-            fill(rv, app, layout, over, frame.look, data, pour = true, underLayer = false)
+            fill(rv, app, layout, w, h, over, frame.look, data, pour = true, underLayer = false)
             rv.setViewVisibility(over.fade, View.VISIBLE)
             if (frame.fadeIn) rv.setViewVisibility(over.slot, View.GONE)
             rv.setViewVisibility(over.slot, View.VISIBLE)
@@ -513,7 +512,7 @@ internal object HomeWidget {
             rv.setViewVisibility(over.fade, View.GONE)
             rv.setViewVisibility(over.slot, View.GONE)
 
-            fill(rv, app, layout, base, frame.look, data, pour = false, underLayer = false)
+            fill(rv, app, layout, w, h, base, frame.look, data, pour = false, underLayer = false)
             rv.setViewVisibility(base.fade, View.VISIBLE)
             rv.setViewVisibility(base.slot, View.VISIBLE)
             startAnimations(rv, base, frame.look, pour = false)
@@ -590,6 +589,8 @@ internal object HomeWidget {
         rv: RemoteViews,
         app: Context,
         layout: Layout,
+        w: Float,
+        h: Float,
         s: Slot,
         look: Look,
         d: Data,
@@ -655,12 +656,16 @@ internal object HomeWidget {
                 else R.string.shortcut_connect_short,
             ),
         )
-        if (kind == Kind.DROP) return
+        if (kind == Kind.DROP) {
+            applyDropGeometry(app, rv, w, h, s)
+            return
+        }
 
         imageRole(rv, s.btnBg, d, fill)
         rv.setOnClickPendingIntent(s.slot, d.open)
         val flagOnly = layout == Layout.COLUMN || layout == Layout.STRIP
-        rv.setTextViewText(s.name, if (flagOnly) d.flag else d.name)
+        val nameText = if (flagOnly) d.flag else d.name
+        rv.setTextViewText(s.name, nameText)
         if (flagOnly) {
             rv.setViewVisibility(s.name, shown(d.flag != null))
             rv.setContentDescription(s.name, d.name)
@@ -669,23 +674,19 @@ internal object HomeWidget {
         val on = look == Look.ON
         val runningClock = on && !underLayer
         rv.setViewVisibility(s.status, shown(!on))
-        rv.setTextViewText(
-            s.status,
-            app.getString(
-                when (look) {
-                    Look.CONNECTING -> R.string.widget_status_connecting
-                    Look.ERROR -> R.string.widget_status_error
-                    else -> R.string.widget_status_off
-                },
-            ),
+        val statusText = app.getString(
+            when (look) {
+                Look.CONNECTING -> R.string.widget_status_connecting
+                Look.ERROR -> R.string.widget_status_error
+                else -> R.string.widget_status_off
+            },
         )
+        rv.setTextViewText(s.status, statusText)
         textRole(rv, s.status, d, if (error) "error" else "onSurfaceVariant")
-        val bar = kind == Kind.PLAQUE
-        val large = kind == Kind.GLASS && layout != Layout.COLUMN
+        val large = layout == Layout.GLASS || layout == Layout.TALL
         val clockFormat = if (layout == Layout.PLAQUE) app.getString(R.string.widget_clock_format) else null
-        rv.setViewVisibility(if (bar) s.bar else s.onRow, shown(on))
         rv.setViewVisibility(s.clock, shown(on))
-        textRole(rv, s.clock, d, if (bar) "onSurfaceVariant" else "onSurface")
+        textRole(rv, s.clock, d, if (kind == Kind.PLAQUE) "onSurfaceVariant" else "onSurface")
         rv.setChronometer(s.clock, d.since, clockFormat, runningClock)
 
         if (large) {
@@ -699,8 +700,9 @@ internal object HomeWidget {
         }
         val value = d.ping?.takeIf { it.isNotBlank() }
         val hasPing = (on && value != null) || (large && d.measure != null)
+        val pingText = value ?: app.getString(R.string.widget_ping_label)
         rv.setViewVisibility(s.ping, shown(hasPing))
-        rv.setTextViewText(s.ping, value ?: app.getString(R.string.widget_ping_label))
+        rv.setTextViewText(s.ping, pingText)
         if (layout == Layout.STRIP || layout == Layout.SHORT) {
             textRole(rv, s.ping, d, "onSurfaceVariant")
         } else if (Build.VERSION.SDK_INT >= 31) {
@@ -708,6 +710,72 @@ internal object HomeWidget {
             backgroundRole(rv, s.ping, d, "secondaryContainer")
         } else {
             rv.setTextColor(s.ping, app.getColor(R.color.widget_on_secondary_container))
+        }
+        applyGeometry(app, rv, layout, w, h, s, large && d.refresh != null, nameText ?: "", pingText, statusText, clockFormat)
+    }
+
+    private val textPaint by lazy { Paint(Paint.ANTI_ALIAS_FLAG) }
+    private val mediumTypeface by lazy { Typeface.create("sans-serif-medium", Typeface.NORMAL) }
+    private val regularTypeface by lazy { Typeface.create("sans-serif", Typeface.NORMAL) }
+
+    private fun applyDropGeometry(app: Context, rv: RemoteViews, w: Float, h: Float, s: Slot) {
+        if (Build.VERSION.SDK_INT < 31 || w <= 0f || h <= 0f) return
+        val logoSize = (minOf(w, h) * 40f / 76f).coerceIn(18f, 42f)
+        for (id in listOf(s.logo, s.load, s.settle)) {
+            rv.setViewLayoutWidth(id, logoSize, TypedValue.COMPLEX_UNIT_DIP)
+            rv.setViewLayoutHeight(id, logoSize, TypedValue.COMPLEX_UNIT_DIP)
+        }
+    }
+
+    // setViewLayoutWidth/Height и Margin добавлены в API 31, на более старых остаются размеры из XML
+    private fun applyGeometry(
+        app: Context,
+        rv: RemoteViews,
+        layout: Layout,
+        w: Float,
+        h: Float,
+        s: Slot,
+        hasRefresh: Boolean,
+        nameText: String,
+        pingText: String,
+        statusText: String,
+        clockFormat: String?,
+    ) {
+        if (Build.VERSION.SDK_INT < 31 || w <= 0f || h <= 0f) return
+        val dm = app.resources.displayMetrics
+        val m = WidgetGeometry.TextWidth { text, sp, medium ->
+            textPaint.typeface = if (medium) mediumTypeface else regularTypeface
+            textPaint.textSize = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, sp, dm)
+            textPaint.measureText(text) / dm.density
+        }
+        val clockSample = if (clockFormat != null) {
+            runCatching { String.format(Locale.getDefault(), clockFormat, "88:88:88") }
+                .getOrDefault(clockFormat.replace("%s", "88:88:88"))
+        } else {
+            "88:88:88"
+        }
+        val fontScale = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, 1f, dm) / dm.density
+        val c = WidgetGeometry.compute(layout, w, h, hasRefresh, nameText, pingText, statusText, clockSample, m, fontScale)
+
+        fun box(id: Int, b: WidgetGeometry.Box) {
+            rv.setViewLayoutWidth(id, b.width, TypedValue.COMPLEX_UNIT_DIP)
+            rv.setViewLayoutHeight(id, b.height, TypedValue.COMPLEX_UNIT_DIP)
+            rv.setViewLayoutMargin(id, RemoteViews.MARGIN_START, b.left, TypedValue.COMPLEX_UNIT_DIP)
+            rv.setViewLayoutMargin(id, RemoteViews.MARGIN_TOP, b.top, TypedValue.COMPLEX_UNIT_DIP)
+        }
+        fun text(id: Int, b: WidgetGeometry.Box) {
+            box(id, b)
+            rv.setTextViewTextSize(id, TypedValue.COMPLEX_UNIT_SP, b.sp)
+        }
+        text(s.name, c.name)
+        text(s.status, c.status)
+        text(s.clock, c.clock)
+        text(s.ping, c.ping)
+        box(s.btn, c.btn)
+        box(s.refresh, c.refresh)
+        for (id in listOf(s.logo, s.load, s.settle)) {
+            rv.setViewLayoutWidth(id, c.logoSize, TypedValue.COMPLEX_UNIT_DIP)
+            rv.setViewLayoutHeight(id, c.logoSize, TypedValue.COMPLEX_UNIT_DIP)
         }
     }
 }

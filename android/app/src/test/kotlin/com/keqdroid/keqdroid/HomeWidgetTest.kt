@@ -367,18 +367,29 @@ class HomeWidgetTest {
         assertEquals("19 ms", updated.ping)
     }
 
+    private fun sizeOptions(w: Float, h: Float): android.os.Bundle = android.os.Bundle().apply {
+        putParcelableArrayList(AppWidgetManager.OPTION_APPWIDGET_SIZES, arrayListOf(SizeF(w, h)))
+        putInt(AppWidgetManager.OPTION_APPWIDGET_MIN_WIDTH, w.toInt())
+        putInt(AppWidgetManager.OPTION_APPWIDGET_MIN_HEIGHT, h.toInt())
+        putInt(AppWidgetManager.OPTION_APPWIDGET_MAX_WIDTH, w.toInt())
+        putInt(AppWidgetManager.OPTION_APPWIDGET_MAX_HEIGHT, h.toInt())
+    }
+
     @Test
     fun `connected strips and columns keep ping and time separate and fit the button`() {
         val app = RoboSession.context
         val manager = AppWidgetManager.getInstance(app)
         setVpnConnected("Finland")
+        RoboSession.setConnectedSince(SystemClock.elapsedRealtime() - 44648000L)
         val id = Shadows.shadowOf(manager).createWidget(HomeWidgetProvider::class.java, R.layout.widget_glass)
         HomeWidget.store(app, null, mapOf("key" to "Finland", "name" to "Finland", "flag" to "FI", "ping" to "128 ms"))
-        HomeWidget.render(app, intArrayOf(id))
-        val rv = extractLastRemoteViews(manager, id)!!
         val sizes = listOf(146 to 60, 210 to 68, 363 to 76, 60 to 156, 60 to 332,
-            120 to 100, 140 to 140, 162 to 156, 162 to 244, 162 to 332)
+            140 to 140, 162 to 156, 162 to 244, 162 to 332, 218 to 95, 296 to 95)
         for ((w, h) in sizes) {
+            val opts = sizeOptions(w.toFloat(), h.toFloat())
+            manager.updateAppWidgetOptions(id, opts)
+            HomeWidgetProvider().onAppWidgetOptionsChanged(app, manager, id, opts)
+            val rv = extractLastRemoteViews(manager, id)!!
             val view = inflateSized(app, rv, w.toFloat(), h.toFloat())
             val density = app.resources.displayMetrics.density
             fun exact(dp: Int) = View.MeasureSpec.makeMeasureSpec((dp * density).toInt(), View.MeasureSpec.EXACTLY)
@@ -389,8 +400,9 @@ class HomeWidgetTest {
             assertNotNull("$w x $h", ping)
             assertEquals("$w x $h", View.VISIBLE, ping.visibility)
             assertTrue("$w x $h", ping.text.startsWith("128 "))
-            assertEquals("$w x $h", 0, ping.layout.getEllipsisCount(0))
+            assertEquals("$w x $h: ${ping.text}", 0, ping.layout.getEllipsisCount(0))
             assertTrue("$w x $h", clock.width > 0 && clock.height > 0)
+            assertEquals("$w x $h: ${clock.text}", 0, clock.layout.getEllipsisCount(0))
             val button = view.findViewById<View>(R.id.w_a_btn)
             fun bounds(child: View) = android.graphics.Rect().also {
                 child.getDrawingRect(it)
@@ -410,22 +422,26 @@ class HomeWidgetTest {
         val app = RoboSession.context
         val manager = AppWidgetManager.getInstance(app)
         setVpnConnected("Finland")
+        RoboSession.setConnectedSince(SystemClock.elapsedRealtime() - 5048000L)
         val id = Shadows.shadowOf(manager).createWidget(HomeWidgetProvider::class.java, R.layout.widget_glass)
         HomeWidget.store(app, null, mapOf(
             "key" to "Finland", "name" to "Финляндия", "flag" to "FI", "ping" to "128 ms",
             "id" to "a", "subscriptionId" to "one", "allowPing" to true,
         ))
-        HomeWidget.render(app, intArrayOf(id))
+        HomeWidget.forget(app, intArrayOf(id))
         val host = AppWidgetHostView(app)
         host.setPadding(0, 0, 0, 0)
         // ShadowAppWidgetHostView 4.17 всегда берёт самый маленький макет и не обрабатывает смену размера
-        Shadow.directlyOn<Void?, AppWidgetHostView>(
-            host, AppWidgetHostView::class.java, "updateAppWidget",
-            ClassParameter.from(RemoteViews::class.java, extractLastRemoteViews(manager, id)!!),
-        )
         val sizes = listOf(60 to 60, 44 to 156, 60 to 156, 60 to 332, 146 to 60, 210 to 68,
-            363 to 76, 120 to 96, 162 to 156, 162 to 244, 162 to 332, 278 to 156, 60 to 332, 60 to 60)
+            363 to 76, 140 to 140, 162 to 156, 162 to 244, 162 to 332, 278 to 156, 60 to 332, 60 to 60)
         for ((w, h) in sizes) {
+            val opts = sizeOptions(w.toFloat(), h.toFloat())
+            manager.updateAppWidgetOptions(id, opts)
+            HomeWidgetProvider().onAppWidgetOptionsChanged(app, manager, id, opts)
+            Shadow.directlyOn<Void?, AppWidgetHostView>(
+                host, AppWidgetHostView::class.java, "updateAppWidget",
+                ClassParameter.from(RemoteViews::class.java, extractLastRemoteViews(manager, id)!!),
+            )
             val density = app.resources.displayMetrics.density
             fun exact(dp: Int) = View.MeasureSpec.makeMeasureSpec((dp * density).toInt(), View.MeasureSpec.EXACTLY)
             fun resize() {
@@ -441,7 +457,7 @@ class HomeWidgetTest {
             val ping = host.findViewById<TextView>(R.id.w_a_ping)
             if (w >= 162) {
                 val title = host.findViewById<TextView>(R.id.w_a_name)
-                assertEquals("$w x $h", 0, title.layout.getEllipsisCount(0))
+                assertEquals("$w x $h: ${title.text}", 0, title.layout.getEllipsisCount(0))
             }
             assertEquals("$w x $h", "128 мс", ping.text.toString())
             for (field in listOf(clock, ping)) {
@@ -454,28 +470,54 @@ class HomeWidgetTest {
     }
 
     @Test
-    fun `Android 12 and older launchers select the same layout at each size`() {
+    fun `launcher size from options selects its layout resource at every size`() {
         val app = RoboSession.context
         val manager = AppWidgetManager.getInstance(app)
         val id = Shadows.shadowOf(manager).createWidget(HomeWidgetProvider::class.java, R.layout.widget_glass)
-        HomeWidget.render(app, intArrayOf(id))
-        val rv = extractLastRemoteViews(manager, id)!!
         val host = themedContext(night = true)
         val sizes = mapOf(
-            Layout.DROP to listOf(55 to 55, 57 to 50, 96 to 48, 102 to 98, 105 to 100, 20 to 20),
-            Layout.COLUMN to listOf(60 to 156, 76 to 174, 76 to 332),
-            Layout.STRIP to listOf(145 to 60, 120 to 76),
-            Layout.SHORT to listOf(210 to 68, 250 to 76, 219 to 39),
-            Layout.PLAQUE to listOf(363 to 76),
-            Layout.COMPACT to listOf(130 to 120, 330 to 110),
-            Layout.GLASS to listOf(174 to 174, 268 to 174,
-                363 to 174, 363 to 260, 356 to 172, 356 to 240, 458 to 458),
-            Layout.TALL to listOf(162 to 244, 162 to 332),
+            Layout.DROP to listOf(55 to 55, 57 to 50, 96 to 48, 102 to 98, 105 to 100, 20 to 20, 63 to 96),
+            Layout.COLUMN to listOf(60 to 156, 76 to 174, 76 to 332, 63 to 203, 63 to 311),
+            Layout.STRIP to listOf(145 to 60, 120 to 76, 146 to 60, 140 to 96),
+            Layout.SHORT to listOf(210 to 68, 250 to 76, 218 to 96),
+            Layout.PLAQUE to listOf(363 to 76, 296 to 96, 373 to 96),
+            Layout.GLASS to listOf(174 to 174, 268 to 174, 363 to 174, 363 to 260, 140 to 203, 162 to 156, 120 to 120, 256 to 134),
+            Layout.TALL to listOf(162 to 244, 162 to 332, 140 to 311, 218 to 311, 186 to 224),
         )
         for ((layout, dims) in sizes) for ((w, h) in dims) {
             assertEquals("$w x $h", layout, HomeWidget.layoutFor(w, h))
+            val opts = sizeOptions(w.toFloat(), h.toFloat())
+            manager.updateAppWidgetOptions(id, opts)
+            HomeWidgetProvider().onAppWidgetOptionsChanged(app, manager, id, opts)
+            val rv = extractLastRemoteViews(manager, id)!!
             val view = inflateSized(host, rv, w.toFloat(), h.toFloat())
             assertEquals("$w x $h", layout.resource, Shadows.shadowOf(view).sourceLayoutResId)
+        }
+    }
+
+    @Test
+    @Config(sdk = [28], qualifiers = "ru-rRU-night-xxhdpi")
+    fun `Android 9 options size picks layout and skips API 31 layout actions`() {
+        val app = RoboSession.context
+        val manager = AppWidgetManager.getInstance(app)
+        val id = Shadows.shadowOf(manager).createWidget(HomeWidgetProvider::class.java, R.layout.widget_glass)
+        setVpnConnected("Finland")
+        HomeWidget.store(app, null, mapOf("key" to "Finland", "name" to "Finland", "flag" to "FI", "ping" to "128 ms"))
+        val cases = listOf(
+            Triple(146f, 60f, R.layout.widget_strip),
+            Triple(210f, 68f, R.layout.widget_short),
+            Triple(363f, 76f, R.layout.widget_plaque),
+            Triple(60f, 156f, R.layout.widget_column),
+            Triple(60f, 60f, R.layout.widget_drop),
+            Triple(162f, 156f, R.layout.widget_glass),
+            Triple(162f, 244f, R.layout.widget_tall),
+        )
+        for ((w, h, expected) in cases) {
+            val opts = sizeOptions(w, h)
+            manager.updateAppWidgetOptions(id, opts)
+            HomeWidgetProvider().onAppWidgetOptionsChanged(app, manager, id, opts)
+            val view = extractLastRemoteViews(manager, id)!!.apply(app, FrameLayout(app))
+            assertEquals("$w x $h", expected, Shadows.shadowOf(view).sourceLayoutResId)
         }
     }
 
@@ -509,6 +551,7 @@ class HomeWidgetTest {
             return inflateSized(app, extractLastRemoteViews(manager, id)!!, 162f, 244f)
         }
         HomeWidget.store(app, null, server)
+        manager.updateAppWidgetOptions(id, sizeOptions(162f, 244f))
         val view = screen()
         val refresh = view.findViewById<View>(R.id.w_a_refresh)
         val ping = view.findViewById<View>(R.id.w_a_ping)
@@ -606,7 +649,7 @@ class HomeWidgetTest {
         HomeWidget.render(app, intArrayOf(id))
         val onView = inflateSized(host, extractLastRemoteViews(manager, id)!!, 174f, 174f)
         assertEquals(View.VISIBLE, onView.findViewById<View>(R.id.w_b_slot).visibility)
-        assertEquals(View.VISIBLE, onView.findViewById<View>(R.id.w_b_on_row).visibility)
+        assertEquals(View.VISIBLE, onView.findViewById<View>(R.id.w_b_clock).visibility)
         assertEquals(connectedBase, onView.findViewById<Chronometer>(R.id.w_b_clock).base)
 
         // 3. ON -> OFF (service clears connectedSince = 0L before widget refreshes)
