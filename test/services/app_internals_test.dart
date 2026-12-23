@@ -1,9 +1,13 @@
+import 'dart:convert';
+import 'dart:io';
+
 import 'package:flutter_test/flutter_test.dart';
 import 'package:keqdroid/models/app_internals.dart';
 import 'package:keqdroid/services/app_internals_service.dart';
 import 'package:keqdroid/tunnel/connection_mode.dart';
 import 'package:keqdroid/tunnel/tunnel_state.dart';
 import 'package:keqdroid/utils/byte_format.dart';
+import 'package:keqdroid/utils/go_build_info.dart';
 
 void main() {
   group('версия модуля', () {
@@ -32,6 +36,51 @@ void main() {
       expect(AppInternalsService.formatVersion('(devel)'), isNull);
       expect(AppInternalsService.formatVersion(''), isNull);
       expect(AppInternalsService.formatVersion(null), isNull);
+    });
+  });
+
+  group('номер ядра на экране', () {
+    const dirs = [
+      'android/app/src/main/jniLibs/arm64-v8a/lib%.so',
+      'android/app/src/main/jniLibs/armeabi-v7a/lib%.so',
+      'assets/bin/linux/%',
+      'assets/bin/macos/arm64/%',
+      'assets/bin/macos/x86_64/%',
+      'assets/bin/windows/%.exe',
+    ];
+
+    for (final dir in dirs) {
+      test('$dir показывает номер релиза', () async {
+        final xray = await GoBuildInfo.fromFile(
+          File(dir.replaceFirst('%', 'xray')),
+        );
+        expect(
+          AppInternalsService.coreVersion(xray!),
+          AppInternalsService.xrayRelease,
+        );
+
+        final file = File(dir.replaceFirst('%', 'mihomo'));
+        final mihomo = await GoBuildInfo.fromFile(file);
+        const release = AppInternalsService.mihomoRelease;
+        expect(AppInternalsService.coreVersion(mihomo!), release);
+        expect(
+          latin1.decode(file.readAsBytesSync()).contains('v$release'),
+          isTrue,
+        );
+      });
+    }
+
+    test('незнакомая сборка xray показывает коммит, а не чужой номер', () {
+      const info = GoBuildInfo(
+        goVersion: 'go1.27.5',
+        modulePath: 'github.com/xtls/xray-core',
+        moduleVersion: 'v1.260327.1-0.20270101000000-abcdefabcdef',
+        deps: {},
+      );
+      expect(
+        AppInternalsService.coreVersion(info),
+        'v1.260327.1 · abcdefabcdef',
+      );
     });
   });
 

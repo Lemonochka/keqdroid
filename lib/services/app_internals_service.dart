@@ -134,7 +134,7 @@ class AppInternalsService {
     return CoreInfo(
       name: name,
       role: role,
-      version: info == null ? null : formatVersion(info.moduleVersion),
+      version: info == null ? null : coreVersion(info),
       goVersion: info?.goVersion,
       path: path,
       sizeBytes: stat.size,
@@ -159,6 +159,23 @@ class AppInternalsService {
       if (formatted != null) engines[entry.value] = formatted;
     }
     return engines;
+  }
+
+  // номера релиза в данных сборки нет: у xray коммит, у mihomo и xray для мака (devel).
+  // после обновления ядер поправить, тест сверяет с файлами ядер
+  static const xrayRelease = '26.12.22';
+  static const _xrayCommit = 'cb0b20ee851d';
+  static const mihomoRelease = '1.19.35';
+
+  static String? coreVersion(GoBuildInfo info) {
+    final raw = info.moduleVersion;
+    final formatted = formatVersion(raw);
+    if (info.isModule('xtls/xray-core')) {
+      final commit = _pseudoVersion.firstMatch(raw ?? '')?.group(3);
+      if (formatted == null || commit == _xrayCommit) return xrayRelease;
+    }
+    if (info.isModule('metacubex/mihomo')) return formatted ?? mihomoRelease;
+    return formatted;
   }
 
   static String? formatVersion(String? raw) {
