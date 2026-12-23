@@ -1608,10 +1608,10 @@ class CustomXrayConfig {
     final multiplex = settings is Map ? settings['multiplex'] : null;
     var hasMux = mux is Map && mux['enabled'] == true;
     if (multiplex is Map) {
-      final maxInner = (multiplex['maxInnerConns'] as num?)?.toInt() ?? 0;
-      final xudpMaxInner =
-          (multiplex['xudpMaxInnerConns'] as num?)?.toInt() ?? 0;
-      hasMux = maxInner > 0 || xudpMaxInner > 0;
+      bool positive(Object? v) => v is num && v > 0;
+      hasMux =
+          positive(multiplex['maxInnerConns']) ||
+          positive(multiplex['xudpMaxInnerConns']);
     }
 
     var hasVision = false;
@@ -1675,18 +1675,14 @@ class CustomXrayConfig {
           o['tag']?.toString().trim() ?? '',
     }..remove('');
 
-    final routingKey = copy.keys
-        .where((k) => CoreConfigGuard.foldGoAsciiKey(k) == 'routing')
-        .firstOrNull;
+    final routingKey = CoreConfigGuard.foldedKeyOf(copy, 'routing');
     final routing = routingKey != null && copy[routingKey] is Map
         ? Map<String, dynamic>.from(copy[routingKey] as Map)
         : <String, dynamic>{};
     routing.removeWhere(
       (k, _) => CoreConfigGuard.foldGoAsciiKey(k) == 'balancers',
     );
-    final rulesKey = routing.keys
-        .where((k) => CoreConfigGuard.foldGoAsciiKey(k) == 'rules')
-        .firstOrNull;
+    final rulesKey = CoreConfigGuard.foldedKeyOf(routing, 'rules');
     final rawRules = rulesKey != null ? routing[rulesKey] : null;
     final nextRules = <Map<String, dynamic>>[];
     var hasCatchAll = false;
@@ -1694,9 +1690,7 @@ class CustomXrayConfig {
       for (final raw in rawRules) {
         if (raw is! Map) continue;
         final rule = _asStringMap(raw);
-        final balKey = rule.keys
-            .where((k) => CoreConfigGuard.foldGoAsciiKey(k) == 'balancertag')
-            .firstOrNull;
+        final balKey = CoreConfigGuard.foldedKeyOf(rule, 'balancertag');
         final balVal = balKey != null
             ? rule[balKey]?.toString().trim() ?? ''
             : '';
@@ -1709,9 +1703,7 @@ class CustomXrayConfig {
           rule['outboundTag'] = target;
           if (_isDefaultExitRule(rule)) hasCatchAll = true;
         } else if (_isDefaultExitRule(rule)) {
-          final outKey = rule.keys
-              .where((k) => CoreConfigGuard.foldGoAsciiKey(k) == 'outboundtag')
-              .firstOrNull;
+          final outKey = CoreConfigGuard.foldedKeyOf(rule, 'outboundtag');
           final outVal = outKey != null
               ? rule[outKey]?.toString().trim() ?? ''
               : '';

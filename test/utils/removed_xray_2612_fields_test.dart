@@ -430,7 +430,8 @@ void main() {
               'settings': {
                 'address': 'b.example',
                 'port': 443,
-                'multiplex': {'maxInnerConns': 0, 'xudpMaxInnerConns': 0},
+                // чужой JSON: число строкой не должно ронять список маршрутов
+                'multiplex': {'maxInnerConns': '8', 'xudpMaxInnerConns': 0},
               },
             },
           ],

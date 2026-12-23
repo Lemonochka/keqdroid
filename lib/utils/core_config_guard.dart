@@ -155,6 +155,13 @@ class CoreConfigGuard {
     return true;
   }
 
+  static String? foldedKeyOf(Map<String, dynamic> map, String folded) {
+    for (final key in map.keys) {
+      if (foldGoAsciiKey(key) == folded) return key;
+    }
+    return null;
+  }
+
   // encoding/json и structure.go сверяют ключи через EqualFold, где U+017F и U+212A равны s и k
   static String foldGoAsciiKey(String key) {
     StringBuffer? buf;

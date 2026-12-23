@@ -1452,19 +1452,12 @@ class ConfigGeneratorV2 {
     }
   }
 
-  static String? _findFoldedKey(Map<String, dynamic> map, String foldedTarget) {
-    for (final k in map.keys) {
-      if (CoreConfigGuard.foldGoAsciiKey(k) == foldedTarget) return k;
-    }
-    return null;
-  }
-
   static Map<String, dynamic> _mergeDnsOutboundBlockIpv6(Object? existing) {
     if (existing is! Map) return _dnsOutboundSettings(blockIpv6: true);
     final merged = <String, dynamic>{
       for (final kv in existing.entries) kv.key.toString(): kv.value,
     };
-    final rulesKey = _findFoldedKey(merged, 'rules') ?? 'rules';
+    final rulesKey = CoreConfigGuard.foldedKeyOf(merged, 'rules') ?? 'rules';
     final rawRules = merged[rulesKey];
     if (rawRules is! List || rawRules.isEmpty) {
       final fallbackRules = _dnsOutboundSettings(blockIpv6: true)['rules'];
@@ -1476,9 +1469,9 @@ class ConfigGeneratorV2 {
       final r = <String, dynamic>{
         for (final kv in raw.entries) kv.key.toString(): kv.value,
       };
-      final actionKey = _findFoldedKey(r, 'action');
-      final qTypeKey = _findFoldedKey(r, 'qtype');
-      final rCodeKey = _findFoldedKey(r, 'rcode');
+      final actionKey = CoreConfigGuard.foldedKeyOf(r, 'action');
+      final qTypeKey = CoreConfigGuard.foldedKeyOf(r, 'qtype');
+      final rCodeKey = CoreConfigGuard.foldedKeyOf(r, 'rcode');
       if (actionKey == null || qTypeKey == null || rCodeKey == null) {
         return false;
       }
@@ -1503,8 +1496,8 @@ class ConfigGeneratorV2 {
       final r = <String, dynamic>{
         for (final kv in rule.entries) kv.key.toString(): kv.value,
       };
-      final actionKey = _findFoldedKey(r, 'action');
-      final qTypeKey = _findFoldedKey(r, 'qtype');
+      final actionKey = CoreConfigGuard.foldedKeyOf(r, 'action');
+      final qTypeKey = CoreConfigGuard.foldedKeyOf(r, 'qtype');
       final qTypeRaw = qTypeKey == null ? null : r[qTypeKey]?.toString();
       if (actionKey != null &&
           qTypeKey != null &&
@@ -2066,18 +2059,22 @@ class ConfigGeneratorV2 {
             o['protocol']?.toString().toLowerCase() == 'freedom') {
           final outbound = <String, dynamic>{...o.cast<String, dynamic>()};
           final targetStreamKey =
-              _findFoldedKey(outbound, 'streamsettings') ?? 'streamSettings';
+              CoreConfigGuard.foldedKeyOf(outbound, 'streamsettings') ??
+              'streamSettings';
           final rawStream = outbound[targetStreamKey];
           final stream = rawStream is Map
               ? Map<String, dynamic>.from(rawStream)
               : <String, dynamic>{};
           final targetSockoptKey =
-              _findFoldedKey(stream, 'sockopt') ?? 'sockopt';
+              CoreConfigGuard.foldedKeyOf(stream, 'sockopt') ?? 'sockopt';
           final rawSockopt = stream[targetSockoptKey];
           final sockopt = rawSockopt is Map
               ? Map<String, dynamic>.from(rawSockopt)
               : <String, dynamic>{};
-          final strategyKey = _findFoldedKey(sockopt, 'domainstrategy');
+          final strategyKey = CoreConfigGuard.foldedKeyOf(
+            sockopt,
+            'domainstrategy',
+          );
           final existingStrategy = strategyKey == null
               ? ''
               : (sockopt[strategyKey]?.toString().trim() ?? '');
@@ -2102,7 +2099,7 @@ class ConfigGeneratorV2 {
             for (final kv in o.entries) kv.key.toString(): kv.value,
           };
           final settingsKey =
-              _findFoldedKey(outbound, 'settings') ?? 'settings';
+              CoreConfigGuard.foldedKeyOf(outbound, 'settings') ?? 'settings';
           outbound[settingsKey] = _mergeDnsOutboundBlockIpv6(
             outbound[settingsKey],
           );
