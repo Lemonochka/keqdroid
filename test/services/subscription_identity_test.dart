@@ -300,6 +300,26 @@ void main() {
     });
   });
 
+  test('device and version catalogues have no duplicates', () {
+    for (final list in [
+      DeviceModelPresets.all,
+      OsVersionPresets.all,
+      DeviceOsPresets.all,
+      ClientUaPresets.rotation,
+    ]) {
+      expect(list.toSet().length, list.length);
+    }
+  });
+
+  test('the rotation offers the same clients as the catalogue', () {
+    expect({
+      ...ClientUaPresets.android,
+      ...ClientUaPresets.ios,
+      ...ClientUaPresets.desktop,
+      ...ClientUaPresets.cores,
+    }, containsAll(ClientUaPresets.rotation));
+  });
+
   group('Subscription identity persistence', () {
     test('survives a json round-trip', () {
       const sub = Subscription(
