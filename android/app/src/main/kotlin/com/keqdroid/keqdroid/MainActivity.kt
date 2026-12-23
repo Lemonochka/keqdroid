@@ -1263,7 +1263,8 @@ class MainActivity : FlutterFragmentActivity() {
         setIntent(intent)
         notifyLaunchActionIfNeeded()
         // движок пересоздаётся и канала нет: отложим до getPendingDeepLink
-        deepLinkFrom(intent)?.takeIf { isNewLaunchLink(it) }?.let { url ->
+        // метку запуска здесь не трогаем: второе нажатие на ту же ссылку это снова просьба её открыть
+        deepLinkFrom(intent)?.let { url ->
             intent.data = null
             intent.action = Intent.ACTION_MAIN
             setIntent(intent)

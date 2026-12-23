@@ -137,8 +137,10 @@ final androidSnapshotSyncProvider = Provider<void>((ref) {
     final status = ref.read(vpnStateProvider).value?.status;
     if (!isSessionIdle(status)) return;
 
-    final activeServer = ref.read(serversProvider).activeServer;
-    if (activeServer == null) {
+    final servers = ref.read(serversProvider);
+    // список ещё читается с диска: пустой выбор здесь стирал снимок плитки при каждом запуске
+    if (servers.isLoading) return;
+    if (servers.activeServer == null) {
       generation++;
       unawaited(VpnNativeBridge.clearSessionSnapshot());
       return;
@@ -181,6 +183,8 @@ final androidSnapshotSyncProvider = Provider<void>((ref) {
         s.activeServer?.config,
         s.activeServer?.displayName,
         s.activeServer?.subscriptionId,
+        s.activeServer?.pinnedExitTag,
+        s.isLoading,
       ),
     ),
     (_, _) => scheduleSync(),

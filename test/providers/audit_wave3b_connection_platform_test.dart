@@ -415,6 +415,7 @@ void main() {
         container.read(androidSnapshotSyncProvider);
 
         await Future<void>.delayed(const Duration(milliseconds: 120));
+        expect(calls.where((c) => c.method == 'clearSessionSnapshot'), isEmpty);
         final initialSync = calls
             .where((c) => c.method == 'syncSessionSnapshot')
             .toList();
@@ -437,6 +438,14 @@ void main() {
           (serverSync.last.arguments as Map)['serverName'],
           _serverB.displayName,
         );
+
+        // Pin a route while disconnected -> the tile gets the new config
+        calls.clear();
+        await container
+            .read(serversProvider.notifier)
+            .setPinnedExitTag(_serverB.id, 'exit-2');
+        await Future<void>.delayed(const Duration(milliseconds: 120));
+        expect(calls.where((c) => c.method == 'syncSessionSnapshot'), isNotEmpty);
 
         // Update split tunneling while disconnected -> syncs excludePackages
         calls.clear();
@@ -494,6 +503,53 @@ void main() {
         );
       },
     );
+  });
+
+  group('Android snapshot on a cold start', () {
+    Future<({ProviderContainer container, List<String> calls})> start(
+      List<ServerItem> servers,
+    ) async {
+      VpnStateNotifier.debugHostPlatform = HostPlatform.android;
+      VpnNativeBridge.debugIsAndroidOverride = true;
+      final calls = <String>[];
+      final messenger =
+          TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+      messenger.setMockMethodCallHandler(VpnNativeBridge.channel, (call) async {
+        calls.add(call.method);
+        return null;
+      });
+      addTearDown(
+        () => messenger.setMockMethodCallHandler(VpnNativeBridge.channel, null),
+      );
+      final storage = await buildStorageService();
+      await storage.saveServers(servers);
+      if (servers.isNotEmpty) await storage.setActiveServerId(servers.first.id);
+      final container = ProviderContainer(
+        overrides: [
+          storageProvider.overrideWithValue(storage),
+          vpnEngineProvider.overrideWithValue(
+            VpnEngine.withBackend(_ControllableBackend()),
+          ),
+        ],
+      );
+      addTearDown(container.dispose);
+      container.read(androidSnapshotSyncProvider);
+      return (container: container, calls: calls);
+    }
+
+    test('the saved server is not wiped while the list is loading', () async {
+      final run = await start([_serverA]);
+      expect(run.container.read(serversProvider).isLoading, isTrue);
+      await Future<void>.delayed(const Duration(milliseconds: 60));
+      expect(run.container.read(serversProvider).isLoading, isFalse);
+      expect(run.calls, isNot(contains('clearSessionSnapshot')));
+    });
+
+    test('an empty list still clears the snapshot once it is loaded', () async {
+      final run = await start(const []);
+      await Future<void>.delayed(const Duration(milliseconds: 60));
+      expect(run.calls, contains('clearSessionSnapshot'));
+    });
   });
 
   group('3.3 + 3.4: FileDialogUnavailableException and HotkeyService', () {
