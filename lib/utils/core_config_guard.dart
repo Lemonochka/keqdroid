@@ -156,10 +156,12 @@ class CoreConfigGuard {
   }
 
   static String? foldedKeyOf(Map<String, dynamic> map, String folded) {
+    // в encoding/json при дубликатах ключей в разном регистре побеждает последний
+    String? found;
     for (final key in map.keys) {
-      if (foldGoAsciiKey(key) == folded) return key;
+      if (foldGoAsciiKey(key) == folded) found = key;
     }
-    return null;
+    return found;
   }
 
   // encoding/json и structure.go сверяют ключи через EqualFold, где U+017F и U+212A равны s и k

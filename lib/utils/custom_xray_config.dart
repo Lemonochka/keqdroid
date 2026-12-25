@@ -145,7 +145,8 @@ class CustomXrayConfig {
   }
 
   static bool _isXrayOutbound(Map<String, dynamic> outbound) =>
-      outbound.containsKey('protocol') && !outbound.containsKey('type');
+      CoreConfigGuard.foldedKeyOf(outbound, 'protocol') != null &&
+      CoreConfigGuard.foldedKeyOf(outbound, 'type') == null;
 
   static List<String> extractConfigs(
     String raw, {
@@ -244,74 +245,72 @@ class CustomXrayConfig {
       }
     }
 
-    final outbounds = map['outbounds'];
+    void trimKey(Map<dynamic, dynamic> map, String foldedKey) {
+      final key = _foldedMapKey(map, foldedKey);
+      if (key != null && map[key] is String) {
+        map[key] = (map[key] as String).trim();
+      }
+    }
+
+    void trimListKey(Map<dynamic, dynamic> map, String foldedKey) {
+      final key = _foldedMapKey(map, foldedKey);
+      if (key != null && map[key] is List) {
+        map[key] = [
+          for (final item in map[key] as List)
+            item is String ? item.trim() : item,
+        ];
+      }
+    }
+
+    final outboundsKey = CoreConfigGuard.foldedKeyOf(map, 'outbounds');
+    final outbounds = outboundsKey != null ? map[outboundsKey] : null;
     if (outbounds is List) {
       outbounds.removeWhere(CoreGeodataToken.isGeodataXrayOutbound);
       for (final item in outbounds) {
         if (item is! Map) continue;
-        if (item['tag'] is String) item['tag'] = (item['tag'] as String).trim();
-        final ps = item['proxySettings'];
-        if (ps is Map && ps['tag'] is String) {
-          ps['tag'] = (ps['tag'] as String).trim();
-        }
+        trimKey(item, 'tag');
+        final psKey = _foldedMapKey(item, 'proxysettings');
+        final ps = psKey != null ? item[psKey] : null;
+        if (ps is Map) trimKey(ps, 'tag');
         trimDialerSubtree(item);
       }
     }
-    final inbounds = map['inbounds'];
+    final inboundsKey = CoreConfigGuard.foldedKeyOf(map, 'inbounds');
+    final inbounds = inboundsKey != null ? map[inboundsKey] : null;
     if (inbounds is List) {
       for (final item in inbounds) {
-        if (item is Map && item['tag'] is String) {
-          item['tag'] = (item['tag'] as String).trim();
-        }
+        if (item is Map) trimKey(item, 'tag');
       }
     }
-    final routing = map['routing'];
+    final routingKey = CoreConfigGuard.foldedKeyOf(map, 'routing');
+    final routing = routingKey != null ? map[routingKey] : null;
     if (routing is Map) {
-      final rules = routing['rules'];
+      final rulesKey = _foldedMapKey(routing, 'rules');
+      final rules = rulesKey != null ? routing[rulesKey] : null;
       if (rules is List) {
         for (final rule in rules) {
           if (rule is! Map) continue;
-          if (rule['outboundTag'] is String) {
-            rule['outboundTag'] = (rule['outboundTag'] as String).trim();
-          }
-          if (rule['balancerTag'] is String) {
-            rule['balancerTag'] = (rule['balancerTag'] as String).trim();
-          }
-          if (rule['inboundTag'] is List) {
-            rule['inboundTag'] = [
-              for (final t in rule['inboundTag'] as List)
-                t is String ? t.trim() : t,
-            ];
-          }
+          trimKey(rule, 'outboundtag');
+          trimKey(rule, 'balancertag');
+          trimListKey(rule, 'inboundtag');
         }
       }
-      final balancers = routing['balancers'];
+      final balancersKey = _foldedMapKey(routing, 'balancers');
+      final balancers = balancersKey != null ? routing[balancersKey] : null;
       if (balancers is List) {
         for (final b in balancers) {
           if (b is! Map) continue;
-          if (b['tag'] is String) b['tag'] = (b['tag'] as String).trim();
-          if (b['fallbackTag'] is String) {
-            b['fallbackTag'] = (b['fallbackTag'] as String).trim();
-          }
-          if (b['selector'] is List) {
-            b['selector'] = [
-              for (final s in b['selector'] as List) s is String ? s.trim() : s,
-            ];
-          }
+          trimKey(b, 'tag');
+          trimKey(b, 'fallbacktag');
+          trimListKey(b, 'selector');
         }
       }
     }
-    for (final obsKey in const [
-      'observatory',
-      'burstObservatory',
-      'burstobservatory',
-    ]) {
-      final obs = map[obsKey];
-      if (obs is Map && obs['subjectSelector'] is List) {
-        obs['subjectSelector'] = [
-          for (final s in obs['subjectSelector'] as List)
-            s is String ? s.trim() : s,
-        ];
+    for (final entry in map.entries) {
+      final folded = CoreConfigGuard.foldGoAsciiKey(entry.key);
+      if ((folded == 'observatory' || folded == 'burstobservatory') &&
+          entry.value is Map) {
+        trimListKey(entry.value as Map, 'subjectselector');
       }
     }
     return map;
@@ -330,7 +329,9 @@ class CustomXrayConfig {
   Map<String, dynamic>? get primaryOutbound {
     final outbounds = _outboundsOf(json);
     for (final outbound in outbounds) {
-      final protocol = outbound['protocol']?.toString().toLowerCase() ?? '';
+      final protocol =
+          _foldedFieldValue(outbound, 'protocol')?.toString().toLowerCase() ??
+          '';
       if (_localOutboundProtocols.contains(protocol)) continue;
       return outbound;
     }
@@ -456,7 +457,8 @@ class CustomXrayConfig {
       final item = outbounds[i];
       if (item is! Map) continue;
       if (firstMap < 0) firstMap = i;
-      final proto = item['protocol']?.toString().toLowerCase() ?? '';
+      final proto =
+          _foldedMapValue(item, 'protocol')?.toString().toLowerCase() ?? '';
       if (!_localOutboundProtocols.contains(proto)) return i;
     }
     return firstMap;
@@ -466,12 +468,13 @@ class CustomXrayConfig {
     final idx = _primaryOutboundIndex(outbounds);
     if (idx < 0) return 'proxy';
     final primary = outbounds[idx] as Map;
-    final own = primary['tag']?.toString().trim() ?? '';
+    final own = _foldedMapValue(primary, 'tag')?.toString().trim() ?? '';
     if (own.isNotEmpty) return own;
     final taken = <String>{
       for (var i = 0; i < outbounds.length; i++)
         if (i != idx && outbounds[i] is Map)
-          if (((outbounds[i] as Map)['tag']?.toString().trim() ?? '')
+          if ((_foldedMapValue(outbounds[i] as Map, 'tag')?.toString().trim() ??
+                  '')
               case final String t when t.isNotEmpty)
             t,
       'keq-direct',
@@ -494,7 +497,8 @@ class CustomXrayConfig {
     if (idx < 0) return;
     final primary = outbounds[idx];
     if (primary is Map<String, dynamic> &&
-        (primary['tag']?.toString().trim() ?? '').isEmpty) {
+        (_foldedFieldValue(primary, 'tag')?.toString().trim() ?? '').isEmpty) {
+      _removeFoldedKeys(primary, 'tag');
       primary['tag'] = _choosePrimaryTag(outbounds);
     }
   }
@@ -750,18 +754,18 @@ class CustomXrayConfig {
     Map<String, dynamic> routing,
     String inbound,
   ) {
-    final rules = routing['rules'];
-    if (rules is! List) return null;
-    for (final rule in rules.whereType<Map<String, dynamic>>()) {
-      final networks = _stringList(rule['network']);
+    final rules = _rulesOf(routing);
+    if (rules == null) return null;
+    for (final rule in rules) {
+      final networks = _stringList(_foldedFieldValue(rule, 'network'));
       if (networks.isNotEmpty &&
           !networks.any((n) => n.toLowerCase() == 'tcp')) {
         continue;
       }
-      final tags = _rawSelectorList(rule['inboundTag']);
-      if (tags.isEmpty) return null;
-      if (!tags.contains(inbound)) continue;
-      final rest = Map<String, dynamic>.of(rule)..remove('inboundTag');
+      final tags = _rawSelectorList(_foldedFieldValue(rule, 'inboundtag'));
+      if (tags.isEmpty || !tags.contains(inbound)) continue;
+      final rest = Map<String, dynamic>.of(rule);
+      _removeFoldedKeys(rest, 'inboundtag');
       return _isDefaultExitRule(rest) ? rule : null;
     }
     return null;
@@ -1050,9 +1054,9 @@ class CustomXrayConfig {
   }
 
   Map<String, dynamic>? get authorDns {
-    final raw = json['dns'];
+    final raw = _foldedFieldValue(json, 'dns');
     if (raw is! Map) return null;
-    final servers = raw['servers'];
+    final servers = _foldedMapValue(raw, 'servers');
     if (servers is! List || servers.isEmpty) return null;
     return {
       ..._dnsForCore(raw),
@@ -1063,15 +1067,15 @@ class CustomXrayConfig {
   // доменные резолверы автора (например 77.88.8.8 на мобильном белом списке) в пинге обязаны идти +local:
   // без +local запрос к DNS попадёт в роутер и уйдёт в ещё не поднятый прокси; geosite/geoip убираем, в пинге нет geoIndex
   List<Map<String, dynamic>> get authorPingDnsServers {
-    final raw = json['dns'];
+    final raw = _foldedFieldValue(json, 'dns');
     if (raw is! Map) return const [];
-    final servers = raw['servers'];
+    final servers = _foldedMapValue(raw, 'servers');
     if (servers is! List || servers.isEmpty) return const [];
     final out = <Map<String, dynamic>>[];
     for (final server in servers) {
       if (server is! Map) continue;
       final map = _asStringMap(server);
-      final rawDomains = map['domains'];
+      final rawDomains = _foldedFieldValue(map, 'domains');
       if (rawDomains is! List || rawDomains.isEmpty) continue;
       final domains = <String>[
         for (final item in rawDomains)
@@ -1079,15 +1083,16 @@ class CustomXrayConfig {
       ];
       if (domains.isEmpty) continue;
       final localAddr = _toLocalDnsAddress(
-        map['address']?.toString().trim() ?? '',
-        int.tryParse(map['port']?.toString() ?? ''),
+        _foldedFieldValue(map, 'address')?.toString().trim() ?? '',
+        int.tryParse(_foldedFieldValue(map, 'port')?.toString() ?? ''),
       );
       if (localAddr == null) continue;
       var lostIpFilter = false;
       final cleaned = <String, dynamic>{
         'address': localAddr,
         'domains': domains,
-        if (map['skipFallback'] == true) 'skipFallback': true,
+        if (_foldedFieldValue(map, 'skipfallback') == true)
+          'skipFallback': true,
       };
       for (final field in const ['expectIPs', 'expectedIPs', 'unexpectedIPs']) {
         final rawIps = map[field];
@@ -1352,29 +1357,40 @@ class CustomXrayConfig {
         (out['routing'] as Map?)?.cast<String, dynamic>() ?? const {},
       );
       if (routingDomainStrategy != null && routingDomainStrategy.isNotEmpty) {
+        _removeOtherFoldedKeys(routing, 'domainStrategy');
         routing['domainStrategy'] = routingDomainStrategy;
       }
       if (prependRules.isNotEmpty || appendRules.isNotEmpty) {
-        final guardsTunIpv6 = prependRules.any(
-          (r) => r['ruleTag'] == 'tun-ipv6',
-        );
-        bool hasTunIpv6Tag(Map<String, dynamic> r) => r.entries.any(
-          (kv) =>
-              CoreConfigGuard.foldGoAsciiKey(kv.key) == 'ruletag' &&
-              kv.value == 'tun-ipv6',
-        );
-        Map<String, dynamic> renameTunIpv6Tag(Map<String, dynamic> r) => {
-          for (final kv in r.entries)
-            kv.key:
-                CoreConfigGuard.foldGoAsciiKey(kv.key) == 'ruletag' &&
-                    kv.value == 'tun-ipv6'
-                ? 'author-tun-ipv6'
-                : kv.value,
+        final reservedRuleTags = <String>{
+          for (final r in [...prependRules, ...appendRules])
+            if (_foldedFieldValue(r, 'ruletag') case final Object v
+                when v.toString().isNotEmpty)
+              v.toString(),
         };
+        final usedRuleTags = <String>{...reservedRuleTags};
+        Map<String, dynamic> renameCollidingRuleTag(Map<String, dynamic> r) {
+          final rawTag = _foldedFieldValue(r, 'ruletag')?.toString() ?? '';
+          if (rawTag.isEmpty) return r;
+          if (!reservedRuleTags.contains(rawTag) && usedRuleTags.add(rawTag)) {
+            return r;
+          }
+          var candidate = 'author-$rawTag';
+          var n = 2;
+          while (usedRuleTags.contains(candidate)) {
+            candidate = 'author-$rawTag-$n';
+            n++;
+          }
+          usedRuleTags.add(candidate);
+          final next = Map<String, dynamic>.of(r);
+          _removeFoldedKeys(next, 'ruletag');
+          next['ruleTag'] = candidate;
+          return next;
+        }
         final authorRules = <Map<String, dynamic>>[
           for (final r in _rulesOf(routing) ?? const <Map<String, dynamic>>[])
-            if (guardsTunIpv6 && hasTunIpv6Tag(r)) renameTunIpv6Tag(r) else r,
+            renameCollidingRuleTag(r),
         ];
+        _removeOtherFoldedKeys(routing, 'rules');
         routing['rules'] = <Map<String, dynamic>>[
           ...prependRules,
           ...authorRules,
@@ -1440,9 +1456,10 @@ class CustomXrayConfig {
     _ensurePrimaryTag(outbounds);
     final out = <String>{};
     for (final o in outbounds) {
-      final tag = o['tag']?.toString().trim() ?? '';
+      final tag = _foldedFieldValue(o, 'tag')?.toString().trim() ?? '';
       if (tag.isEmpty) continue;
-      final proto = o['protocol']?.toString().toLowerCase() ?? '';
+      final proto =
+          _foldedFieldValue(o, 'protocol')?.toString().toLowerCase() ?? '';
       if (!_localOutboundProtocols.contains(proto)) {
         out.add(tag);
       }
@@ -1453,13 +1470,13 @@ class CustomXrayConfig {
   bool get hasBalancerOrMultipleExits {
     final tags = proxyOutboundTags;
     if (tags.length > 1) return true;
-    final routing = json['routing'];
+    final routing = _foldedFieldValue(json, 'routing');
     if (routing is Map) {
-      final balancers = _asStringMap(routing)['balancers'];
+      final balancers = _foldedMapValue(routing, 'balancers');
       if (balancers is List) {
         for (final raw in balancers) {
           if (raw is! Map) continue;
-          final selectors = _rawSelectorList(raw['selector']);
+          final selectors = _rawSelectorList(_foldedMapValue(raw, 'selector'));
           if (tags.any((t) => selectors.any(t.startsWith))) return true;
         }
       }
@@ -1670,10 +1687,15 @@ class CustomXrayConfig {
     final local = <String>{
       for (final o in _outboundsOf(copy))
         if (_localOutboundProtocols.contains(
-          o['protocol']?.toString().toLowerCase(),
+          _foldedFieldValue(o, 'protocol')?.toString().toLowerCase(),
         ))
-          o['tag']?.toString().trim() ?? '',
+          _foldedFieldValue(o, 'tag')?.toString().trim() ?? '',
     }..remove('');
+    final outboundsByTag = <String, Map<String, dynamic>>{
+      for (final o in _outboundsOf(copy))
+        if ((_foldedFieldValue(o, 'tag')?.toString().trim() ?? '').isNotEmpty)
+          _foldedFieldValue(o, 'tag')!.toString().trim(): o,
+    };
 
     final routingKey = CoreConfigGuard.foldedKeyOf(copy, 'routing');
     final routing = routingKey != null && copy[routingKey] is Map
@@ -1690,29 +1712,33 @@ class CustomXrayConfig {
       for (final raw in rawRules) {
         if (raw is! Map) continue;
         final rule = _asStringMap(raw);
-        final balKey = CoreConfigGuard.foldedKeyOf(rule, 'balancertag');
-        final balVal = balKey != null
-            ? rule[balKey]?.toString().trim() ?? ''
-            : '';
-        if (balVal.isNotEmpty) {
-          rule
-            ..remove(balKey)
-            ..removeWhere(
-              (k, _) => CoreConfigGuard.foldGoAsciiKey(k) == 'outboundtag',
-            );
+        // в infra/conf/router.go:169-177 outboundTag сильнее balancerTag
+        final outVal =
+            _foldedFieldValue(rule, 'outboundtag')?.toString().trim() ?? '';
+        final balVal =
+            _foldedFieldValue(rule, 'balancertag')?.toString().trim() ?? '';
+        if (outVal.isEmpty && balVal.isNotEmpty) {
+          _removeFoldedKeys(rule, 'balancertag');
+          _removeFoldedKeys(rule, 'outboundtag');
           rule['outboundTag'] = target;
           if (_isDefaultExitRule(rule)) hasCatchAll = true;
-        } else if (_isDefaultExitRule(rule)) {
-          final outKey = CoreConfigGuard.foldedKeyOf(rule, 'outboundtag');
-          final outVal = outKey != null
-              ? rule[outKey]?.toString().trim() ?? ''
-              : '';
-          if (outVal.isNotEmpty && !local.contains(outVal)) {
-            rule
-              ..remove(outKey)
-              ..['outboundTag'] = target;
+        } else if (_isCatchAll(rule)) {
+          if (outVal.isNotEmpty) {
+            final loopbackTarget = _resolveLoopbackExit(
+              routing,
+              outboundsByTag,
+              outVal,
+            );
+            final isLocal = loopbackTarget != null
+                ? loopbackTarget.isLocal
+                : local.contains(outVal);
+            if (!isLocal) {
+              _removeFoldedKeys(rule, 'outboundtag');
+              _removeFoldedKeys(rule, 'balancertag');
+              rule['outboundTag'] = target;
+            }
           }
-          hasCatchAll = true;
+          if (_isDefaultExitRule(rule)) hasCatchAll = true;
         }
         nextRules.add(rule);
       }
@@ -1724,9 +1750,9 @@ class CustomXrayConfig {
         'outboundTag': target,
       });
     }
-    if (rulesKey != null && rulesKey != 'rules') routing.remove(rulesKey);
+    _removeOtherFoldedKeys(routing, 'rules');
     routing['rules'] = nextRules;
-    if (routingKey != null && routingKey != 'routing') copy.remove(routingKey);
+    _removeOtherFoldedKeys(copy, 'routing');
     copy['routing'] = routing;
     return CustomXrayConfig._(copy);
   }
@@ -1734,69 +1760,121 @@ class CustomXrayConfig {
   // Не учитывать правила провайдера: уходят его сайты напрямую и в блок и его catch-all. Правила к его узлам
   // и технические (протокол, порт, вход) остаются, без них ломаются конфиги на несколько узлов
   CustomXrayConfig withoutProviderRules() {
-    final routingKey = CoreConfigGuard.foldedKeyOf(json, 'routing');
-    final routing = routingKey != null ? json[routingKey] : null;
+    final routing = _foldedFieldValue(json, 'routing');
     if (routing is! Map) return this;
     final routingMap = _asStringMap(routing);
-    final rulesKey = CoreConfigGuard.foldedKeyOf(routingMap, 'rules');
-    final rawRules = rulesKey != null ? routingMap[rulesKey] : null;
+    final rawRules = _foldedFieldValue(routingMap, 'rules');
     if (rawRules is! List) return this;
     final rules = [
       for (final item in rawRules)
         if (item is Map) _asStringMap(item),
     ];
+    final outbounds = _outboundsOf(json);
+    final outboundsByTag = <String, Map<String, dynamic>>{
+      for (final o in outbounds)
+        if ((_foldedFieldValue(o, 'tag')?.toString().trim() ?? '').isNotEmpty)
+          _foldedFieldValue(o, 'tag')!.toString().trim(): o,
+    };
     final local = <String>{
-      for (final outbound in _outboundsOf(json))
+      for (final outbound in outbounds)
         if (const {
           'freedom',
           'blackhole',
           'direct',
           'block',
         }.contains(
-          _foldedFieldValue(outbound, 'protocol')?.toString().trim().toLowerCase(),
+          _foldedFieldValue(outbound, 'protocol')?.toString().toLowerCase(),
         ))
           _foldedFieldValue(outbound, 'tag')?.toString().trim() ?? '',
     }..remove('');
-    final nextRouting = <String, dynamic>{
-      ...routingMap,
-      'rules': [
-        for (final rule in rules)
-          if (!_isProviderSiteRule(rule, local) && !_isCatchAll(rule)) rule,
-      ],
-    };
-    if (rulesKey != null && rulesKey != 'rules') nextRouting.remove(rulesKey);
-    final nextJson = <String, dynamic>{...json, 'routing': nextRouting};
-    if (routingKey != null && routingKey != 'routing') {
-      nextJson.remove(routingKey);
+    for (final entry in outboundsByTag.entries) {
+      final resolved = _resolveLoopbackExit(
+        routingMap,
+        outboundsByTag,
+        entry.key,
+      );
+      if (resolved != null && resolved.isLocal) local.add(entry.key);
     }
+    final nextRouting = Map<String, dynamic>.of(routingMap);
+    _removeOtherFoldedKeys(nextRouting, 'rules');
+    nextRouting['rules'] = [
+      for (final rule in rules)
+        if (!_isProviderSiteRule(rule, local) && !_isCatchAll(rule)) rule,
+    ];
+    final nextJson = Map<String, dynamic>.of(json);
+    _removeOtherFoldedKeys(nextJson, 'routing');
+    nextJson['routing'] = nextRouting;
     return CustomXrayConfig._(nextJson);
   }
 
   // куда вело его правило на всё остальное, если не напрямую и не в блок. null, если на главный выход
   Map<String, String>? get providerExit {
-    final routing = json['routing'];
+    final routing = _foldedFieldValue(json, 'routing');
     if (routing is! Map) return null;
-    final catchAll = _rulesOf(
-      _asStringMap(routing),
-    )?.where(_isDefaultExitRule).firstOrNull;
+    final routingMap = _asStringMap(routing);
+    final catchAll = _rulesOf(routingMap)?.where(_isDefaultExitRule).firstOrNull;
     if (catchAll == null) return null;
-    final outbound = catchAll['outboundTag']?.toString().trim() ?? '';
+    final outbounds = _outboundsOf(json);
+    final outboundsByTag = <String, Map<String, dynamic>>{
+      for (final o in outbounds)
+        if ((_foldedFieldValue(o, 'tag')?.toString().trim() ?? '').isNotEmpty)
+          _foldedFieldValue(o, 'tag')!.toString().trim(): o,
+    };
+    final local = <String>{
+      for (final o in outbounds)
+        if (_localOutboundProtocols.contains(
+          _foldedFieldValue(o, 'protocol')?.toString().toLowerCase(),
+        ))
+          _foldedFieldValue(o, 'tag')?.toString().trim() ?? '',
+    }..remove('');
+    final outbound =
+        _foldedFieldValue(catchAll, 'outboundtag')?.toString().trim() ?? '';
     if (outbound.isNotEmpty) {
-      final local = {
-        for (final o in _outboundsOf(json))
-          if (_localOutboundProtocols.contains(
-            o['protocol']?.toString().toLowerCase(),
-          ))
-            o['tag']?.toString().trim(),
-      };
+      final loopback = _resolveLoopbackExit(
+        routingMap,
+        outboundsByTag,
+        outbound,
+      );
+      if (loopback != null) {
+        if (loopback.isLocal ||
+            loopback.exit?['outboundTag'] == primaryOutboundTag) {
+          return null;
+        }
+        return loopback.exit;
+      }
       if (outbound == primaryOutboundTag || local.contains(outbound)) {
         return null;
       }
       return {'outboundTag': outbound};
     }
-    final balancer = catchAll['balancerTag']?.toString().trim() ?? '';
+    final balancer =
+        _foldedFieldValue(catchAll, 'balancertag')?.toString().trim() ?? '';
     if (balancer.isNotEmpty) return {'balancerTag': balancer};
     return null;
+  }
+
+  bool get hasLocalCatchAll {
+    final routing = _foldedFieldValue(json, 'routing');
+    if (routing is! Map) return false;
+    final routingMap = _asStringMap(routing);
+    final catchAll = _rulesOf(routingMap)?.where(_isDefaultExitRule).firstOrNull;
+    if (catchAll == null) return false;
+    final outbound =
+        _foldedFieldValue(catchAll, 'outboundtag')?.toString().trim() ?? '';
+    if (outbound.isEmpty) return false;
+    final outbounds = _outboundsOf(json);
+    final outboundsByTag = <String, Map<String, dynamic>>{
+      for (final o in outbounds)
+        if ((_foldedFieldValue(o, 'tag')?.toString().trim() ?? '').isNotEmpty)
+          _foldedFieldValue(o, 'tag')!.toString().trim(): o,
+    };
+    final loopback = _resolveLoopbackExit(routingMap, outboundsByTag, outbound);
+    if (loopback != null) return loopback.isLocal;
+    final proto =
+        _foldedFieldValue(outboundsByTag[outbound] ?? const {}, 'protocol')
+            ?.toString()
+            .toLowerCase();
+    return const {'freedom', 'blackhole', 'direct', 'block'}.contains(proto);
   }
 
   bool get hasProviderDns => authorDns != null;
@@ -1822,6 +1900,88 @@ class CustomXrayConfig {
           raw.any((e) => e != null && e.toString().trim().isNotEmpty)) ||
       (raw is String && raw.trim().isNotEmpty);
 
+  static String? _foldedMapKey(Map<dynamic, dynamic> map, String lowerKey) {
+    String? found;
+    for (final key in map.keys) {
+      if (CoreConfigGuard.foldGoAsciiKey(key.toString()) == lowerKey) {
+        found = key.toString();
+      }
+    }
+    return found;
+  }
+
+  static Object? _foldedMapValue(Map<dynamic, dynamic> map, String lowerKey) {
+    Object? found;
+    var matched = false;
+    for (final entry in map.entries) {
+      if (CoreConfigGuard.foldGoAsciiKey(entry.key.toString()) == lowerKey) {
+        found = entry.value;
+        matched = true;
+      }
+    }
+    return matched ? found : null;
+  }
+
+  static void _removeFoldedKeys(Map<String, dynamic> map, String lowerKey) {
+    map.removeWhere((k, _) => CoreConfigGuard.foldGoAsciiKey(k) == lowerKey);
+  }
+
+  static void _removeOtherFoldedKeys(
+    Map<String, dynamic> map,
+    String canonical,
+  ) {
+    final lower = CoreConfigGuard.foldGoAsciiKey(canonical);
+    map.removeWhere(
+      (k, _) => k != canonical && CoreConfigGuard.foldGoAsciiKey(k) == lower,
+    );
+  }
+
+  static ({bool isLocal, Map<String, String>? exit})? _resolveLoopbackExit(
+    Map<String, dynamic> routing,
+    Map<String, Map<String, dynamic>> outboundsByTag,
+    String startTag,
+  ) {
+    final visited = <String>{};
+    var tag = startTag;
+    var sawLoopback = false;
+    for (var step = 0; step < 32; step++) {
+      final node = outboundsByTag[tag];
+      if (node == null) return null;
+      final proto =
+          _foldedFieldValue(node, 'protocol')?.toString().toLowerCase() ?? '';
+      if (proto != 'loopback') {
+        if (!sawLoopback) return null;
+        return (
+          isLocal: const {'freedom', 'blackhole', 'direct', 'block'}
+              .contains(proto),
+          exit: {'outboundTag': tag},
+        );
+      }
+      if (!visited.add(tag)) return null;
+      sawLoopback = true;
+      final settings = _foldedFieldValue(node, 'settings');
+      if (settings is! Map) return null;
+      final inbound =
+          _foldedMapValue(settings, 'inboundtag')?.toString().trim() ?? '';
+      if (inbound.isEmpty) return null;
+      final rule = _loopbackRule(routing, inbound);
+      if (rule == null) return null;
+      final nextOut =
+          _foldedFieldValue(rule, 'outboundtag')?.toString().trim() ?? '';
+      if (nextOut.isNotEmpty) {
+        tag = nextOut;
+        continue;
+      }
+      final nextBal =
+          _foldedFieldValue(rule, 'balancertag')?.toString().trim() ?? '';
+      if (nextBal.isNotEmpty) {
+        return (isLocal: false, exit: {'balancerTag': nextBal});
+      }
+      return null;
+    }
+    return null;
+  }
+
   static Object? _foldedFieldValue(Map<String, dynamic> map, String lowerKey) {
     final key = CoreConfigGuard.foldedKeyOf(map, lowerKey);
     return key != null ? map[key] : null;
@@ -1833,11 +1993,13 @@ class CustomXrayConfig {
   ) {
     final outTag = _foldedFieldValue(rule, 'outboundtag')?.toString().trim() ?? '';
     if (!local.contains(outTag)) return false;
-    return rule.entries.any((entry) {
-      final key = CoreConfigGuard.foldGoAsciiKey(entry.key);
-      return (key == 'domain' || key == 'domains' || key == 'ip') &&
-          _hasRuleEntries(entry.value);
-    });
+    final folded = <String, Object?>{};
+    for (final entry in rule.entries) {
+      folded[CoreConfigGuard.foldGoAsciiKey(entry.key)] = entry.value;
+    }
+    return _hasRuleEntries(folded['domain']) ||
+        _hasRuleEntries(folded['domains']) ||
+        _hasRuleEntries(folded['ip']);
   }
 
   // порт 0-65535 и ip 0.0.0.0/0, ::/0 тоже catch-all (шаблон панели 16.11.2026);
@@ -1861,16 +2023,56 @@ class CustomXrayConfig {
         (set.contains('::/1') && set.contains('8000::/1'));
   }
 
+  static bool _coversAllPorts(Object rawPort) {
+    final text = rawPort.toString().replaceAll(RegExp(r'\s+'), '');
+    if (text == '0-65535' || text == '1-65535') return true;
+    final ranges = <(int, int)>[];
+    for (final part in text.split(',')) {
+      if (part.isEmpty) continue;
+      final dash = part.indexOf('-');
+      final int? start;
+      final int? end;
+      if (dash < 0) {
+        start = int.tryParse(part);
+        end = start;
+      } else {
+        start = int.tryParse(part.substring(0, dash));
+        end = int.tryParse(part.substring(dash + 1));
+      }
+      if (start == null || end == null || start > end) return false;
+      ranges.add((start, end));
+    }
+    if (ranges.isEmpty) return false;
+    ranges.sort((a, b) => a.$1.compareTo(b.$1));
+    var coveredEnd = -1;
+    for (final r in ranges) {
+      if (coveredEnd < 0) {
+        if (r.$1 > 1) return false;
+        coveredEnd = r.$2;
+      } else if (r.$1 <= coveredEnd + 1) {
+        if (r.$2 > coveredEnd) coveredEnd = r.$2;
+      } else {
+        return false;
+      }
+    }
+    return coveredEnd >= 65535;
+  }
+
   static bool _matchesCatchAll(
     Map<String, dynamic> rule, {
     required bool ipv6OnlyCounts,
     required bool singleNetworkCounts,
   }) {
+    // при дубликатах ключей в разном регистре берём последнее значение, как encoding/json
+    final foldedFields = <String, Object?>{};
+    for (final entry in rule.entries) {
+      foldedFields[CoreConfigGuard.foldGoAsciiKey(entry.key)] = entry.value;
+    }
     Object? rawNetwork;
     Object? rawPort;
     Object? rawIp;
-    for (final entry in rule.entries) {
-      final folded = CoreConfigGuard.foldGoAsciiKey(entry.key);
+    for (final entry in foldedFields.entries) {
+      final folded = entry.key;
       if (!_ruleConditionFields.contains(folded)) continue;
       final val = entry.value;
       if (val == null) continue;
@@ -1895,10 +2097,7 @@ class CustomXrayConfig {
       final nets = {for (final n in _stringList(rawNetwork)) n.toLowerCase()};
       if (nets.isNotEmpty && !nets.contains('tcp')) return false;
     }
-    if (rawPort != null) {
-      final port = rawPort.toString().replaceAll(' ', '');
-      if (port != '0-65535' && port != '1-65535') return false;
-    }
+    if (rawPort != null && !_coversAllPorts(rawPort)) return false;
     if (rawIp != null) {
       final ips = _stringList(rawIp);
       if (ips.isNotEmpty) {
@@ -1948,7 +2147,7 @@ class CustomXrayConfig {
       <String, dynamic>{for (final e in raw.entries) e.key.toString(): e.value};
 
   static List<Map<String, dynamic>> _outboundsOf(Map<String, dynamic> map) {
-    final raw = map[_requiredKey];
+    final raw = _foldedFieldValue(map, _requiredKey);
     if (raw is! List) return const [];
     return [
       for (final item in raw)
@@ -1957,7 +2156,7 @@ class CustomXrayConfig {
   }
 
   static List<Map<String, dynamic>>? _rulesOf(Map<String, dynamic> routing) {
-    final raw = routing['rules'];
+    final raw = _foldedFieldValue(routing, 'rules');
     if (raw is! List) return null;
     return [
       for (final item in raw)
@@ -2160,10 +2359,16 @@ List<String> stripUnknownGeoFromConfig(
     'localip',
   };
 
-  final rawRouting = config['routing'];
+  final routingKey = CoreConfigGuard.foldedKeyOf(config, 'routing');
+  final rawRouting = routingKey != null ? config[routingKey] : null;
   if (rawRouting is Map) {
-    final routing = config['routing'] = Map<String, dynamic>.from(rawRouting);
-    final rules = routing['rules'];
+    final routing = Map<String, dynamic>.from(rawRouting);
+    config.removeWhere(
+      (k, _) => k != 'routing' && CoreConfigGuard.foldGoAsciiKey(k) == 'routing',
+    );
+    config['routing'] = routing;
+    final rulesKey = CoreConfigGuard.foldedKeyOf(routing, 'rules');
+    final rules = rulesKey != null ? routing[rulesKey] : null;
     if (rules is List) {
       final keptRules = <Map<String, dynamic>>[];
       for (final rawRule in rules) {
@@ -2189,16 +2394,25 @@ List<String> stripUnknownGeoFromConfig(
         if (lostCondition || !_ruleHasCondition(rule)) continue;
         keptRules.add(rule);
       }
+      routing.removeWhere(
+        (k, _) => k != 'rules' && CoreConfigGuard.foldGoAsciiKey(k) == 'rules',
+      );
       routing['rules'] = keptRules;
     }
   }
 
   const serverIpFilterFields = {'expectips', 'expectedips', 'unexpectedips'};
 
-  final rawDns = config['dns'];
+  final dnsKey = CoreConfigGuard.foldedKeyOf(config, 'dns');
+  final rawDns = dnsKey != null ? config[dnsKey] : null;
   if (rawDns is Map) {
-    final dns = config['dns'] = Map<String, dynamic>.from(rawDns);
-    final servers = dns['servers'];
+    final dns = Map<String, dynamic>.from(rawDns);
+    config.removeWhere(
+      (k, _) => k != 'dns' && CoreConfigGuard.foldGoAsciiKey(k) == 'dns',
+    );
+    config['dns'] = dns;
+    final serversKey = CoreConfigGuard.foldedKeyOf(dns, 'servers');
+    final servers = serversKey != null ? dns[serversKey] : null;
     if (servers is List) {
       final keptServers = <Object?>[];
       for (final rawServer in servers) {
@@ -2236,6 +2450,10 @@ List<String> stripUnknownGeoFromConfig(
         }
         if (!dropServer) keptServers.add(server);
       }
+      dns.removeWhere(
+        (k, _) =>
+            k != 'servers' && CoreConfigGuard.foldGoAsciiKey(k) == 'servers',
+      );
       dns['servers'] = keptServers;
     }
 

@@ -1759,8 +1759,7 @@ class ConfigGeneratorV2 {
     );
     final authorHasFakeDns =
         (!ownDns &&
-            (custom.json.containsKey('fakedns') ||
-                custom.json.containsKey('fakeDns'))) ||
+            CoreConfigGuard.foldedKeyOf(custom.json, 'fakedns') != null) ||
         _dnsUsesFakeIp(effectiveDns);
     final usesFakeDns = sessionFakeDns || authorHasFakeDns;
 
@@ -1862,23 +1861,33 @@ class ConfigGeneratorV2 {
         );
 
     // при IPIfNonMatch ловушка любая сеть отменила бы правила по адресу для соединений по домену, см. _wrapConfig
-    final authorRouting = custom.json['routing'];
-    final authorStrategy = authorRouting is Map
-        ? authorRouting['domainStrategy']?.toString().trim() ?? ''
+    final authorRoutingKey = CoreConfigGuard.foldedKeyOf(custom.json, 'routing');
+    final authorRouting = authorRoutingKey != null
+        ? custom.json[authorRoutingKey]
+        : null;
+    final authorStrategyKey = authorRouting is Map
+        ? CoreConfigGuard.foldedKeyOf(
+            authorRouting.cast<String, dynamic>(),
+            'domainstrategy',
+          )
+        : null;
+    final authorStrategy = authorRouting is Map && authorStrategyKey != null
+        ? authorRouting[authorStrategyKey]?.toString().trim() ?? ''
         : '';
+    final authorStrategyLower = authorStrategy.toLowerCase();
     final userStrategy = settings.xrayCore.routingDomainStrategy;
     final String? routingDomainStrategyOverride;
     if (userStrategy != 'AsIs') {
       routingDomainStrategyOverride = userStrategy;
     } else if (hasUserIpRules &&
-        (authorStrategy.isEmpty || authorStrategy == 'AsIs')) {
+        (authorStrategyLower.isEmpty || authorStrategyLower == 'asis')) {
       routingDomainStrategyOverride = 'IPIfNonMatch';
     } else {
       routingDomainStrategyOverride = null;
     }
     final effectiveRoutingStrategy =
-        routingDomainStrategyOverride ?? authorStrategy;
-    final resolvesForIpRules = effectiveRoutingStrategy == 'IPIfNonMatch';
+        (routingDomainStrategyOverride ?? authorStrategy).toLowerCase();
+    final resolvesForIpRules = effectiveRoutingStrategy == 'ipifnonmatch';
     Map<String, dynamic> customRule(String tag, Map<String, dynamic> fields) =>
         {'type': 'field', 'ruleTag': tag, ...fields};
     final desktopHead = desktopTun == null
@@ -1890,10 +1899,20 @@ class ConfigGeneratorV2 {
             blockTag: blockTag ?? _customBlockTag,
             rule: customRule,
           );
-    // при выключенных правилах провайдера личные маршруты и DNS идут раньше оставшихся правил провайдера
+    final desktopTail = desktopTun == null
+        ? const <Map<String, dynamic>>[]
+        : _desktopTunTailRules(
+            desktopTun,
+            directTag: directTag,
+            blockTag: blockTag ?? _customBlockTag,
+            rule: customRule,
+          );
+    // при выключенных правилах провайдера личные маршруты и DNS идут раньше оставшихся правил провайдера;
+    // при своём DNS dns-out тоже идёт выше правил провайдера на порт 53
     final userBeforeAuthor = settings.ignoreProviderRules;
+    final dnsBeforeAuthor = userBeforeAuthor || settings.ignoreProviderDns;
     final appendRules = <Map<String, dynamic>>[
-      if (!userBeforeAuthor) ...dnsRules,
+      if (!dnsBeforeAuthor) ...dnsRules,
       if (!userBeforeAuthor) ...userRules,
       // как у ссылок; если провайдер прислал своё правило на локалку, оно стоит раньше и решает само
       customRule('direct-private', {
@@ -1901,13 +1920,6 @@ class ConfigGeneratorV2 {
         'outboundTag': directTag,
       }),
       ...resolverRules,
-      if (desktopTun != null)
-        ..._desktopTunTailRules(
-          desktopTun,
-          directTag: directTag,
-          blockTag: blockTag ?? _customBlockTag,
-          rule: customRule,
-        ),
       {
         'type': 'field',
         'ruleTag': 'final',
@@ -1922,6 +1934,7 @@ class ConfigGeneratorV2 {
     final usedTags = <String>{
       for (final rule in [
         ...desktopHead,
+        ...desktopTail,
         ...bootstrapDnsRules,
         ...dnsRules,
         ...userRules,
@@ -1947,6 +1960,8 @@ class ConfigGeneratorV2 {
                   : rule,
           ];
 
+    final probeFollowsLocalCatchAll =
+        !settings.ignoreProviderRules && custom.hasLocalCatchAll;
     final hasBootstrapDns =
         bootstrapDomains.isNotEmpty && (ownDns || custom.authorDns == null);
     final config = custom.buildSessionConfig(
@@ -1962,18 +1977,21 @@ class ConfigGeneratorV2 {
         ...lanRules,
         ...tunDnsRules,
         ...bootstrapDnsRules,
-        {
-          'type': 'field',
-          'ruleTag': 'exit-ip-probe',
-          ..._exitIpProbeFields(custom.primaryOutboundTag),
-        },
+        if (!probeFollowsLocalCatchAll)
+          {
+            'type': 'field',
+            'ruleTag': 'exit-ip-probe',
+            ..._exitIpProbeFields(custom.primaryOutboundTag),
+          },
         ..._routeServerDirectRules(
           routeServers,
           directTag,
           (tag, fields) => {'type': 'field', 'ruleTag': tag, ...fields},
         ),
-        if (userBeforeAuthor) ...dnsRules,
+        if (dnsBeforeAuthor) ...dnsRules,
         if (userBeforeAuthor) ...userRules,
+        // без единого выбранного приложения в onlySelected правила провайдера не должны уводить трафик в VPN
+        ...desktopTail,
       ]),
       appendRules: viaProviderExit(appendRules),
       routingDomainStrategy: routingDomainStrategyOverride,
@@ -2118,9 +2136,25 @@ class ConfigGeneratorV2 {
       }
     }
     if (resolvesForIpRules) {
+      final defaultTag =
+          finalTag == custom.primaryOutboundTag &&
+              providerExit?['outboundTag'] != null
+          ? providerExit!['outboundTag']!
+          : finalTag;
       final outbounds = [...config['outbounds'] as List];
       final index = outbounds.indexWhere(
-        (o) => o is Map && o['tag'] == finalTag,
+        (o) =>
+            o is Map &&
+            CoreConfigGuard.foldedKeyOf(
+                  o.cast<String, dynamic>(),
+                  'tag',
+                ) !=
+                null &&
+            o[CoreConfigGuard.foldedKeyOf(
+                  o.cast<String, dynamic>(),
+                  'tag',
+                )!] ==
+                defaultTag,
       );
       if (index > 0) outbounds.insert(0, outbounds.removeAt(index));
       config['outbounds'] = outbounds;
@@ -2246,21 +2280,21 @@ class ConfigGeneratorV2 {
     rules
       ..addAll(_appRouteRules(appBlock, appTarget, rule, macos: macos))
       ..addAll(protocol(RouteTarget.block));
-    if (appOther.isNotEmpty) {
-      rules.addAll(
-        _lanRules(
-          explicitLanRoutes(
-            apps: appRoutes,
-            servers: routeServers,
-            direct: settings.directRules,
-            proxy: settings.proxyRules,
-            parse: _parseRuleList,
-          ),
-          appTarget,
-          rule,
-          macos: macos,
+    rules.addAll(
+      _lanRules(
+        explicitLanRoutes(
+          apps: appRoutes,
+          servers: routeServers,
+          direct: settings.directRules,
+          proxy: settings.proxyRules,
+          parse: _parseRuleList,
         ),
-      );
+        appTarget,
+        rule,
+        macos: macos,
+      ),
+    );
+    if (appOther.isNotEmpty) {
       rules.add(
         rule('app-private', {
           'ip': [...kBasePrivateRanges],
@@ -2271,6 +2305,12 @@ class ConfigGeneratorV2 {
     }
     rules.addAll(protocol(RouteTarget.direct));
     addGroup(settings.directRules, directTag, 'user-direct');
+    rules.add(
+      rule('user-direct-private', {
+        'ip': [...kBasePrivateRanges],
+        'outboundTag': directTag,
+      }),
+    );
     rules
       ..addAll(
         _appRouteRules(_placedRoutes(appRoutes), appTarget, rule, macos: macos),
@@ -2286,15 +2326,81 @@ class ConfigGeneratorV2 {
     CustomXrayConfig custom,
     String protocol,
   ) {
-    final outbounds = custom.json['outbounds'];
+    final outboundsKey = CoreConfigGuard.foldedKeyOf(custom.json, 'outbounds');
+    final outbounds = outboundsKey != null ? custom.json[outboundsKey] : null;
     if (outbounds is! List) return null;
+    final aliases = switch (protocol) {
+      'freedom' => const {'freedom', 'direct'},
+      'blackhole' => const {'blackhole', 'block'},
+      _ => {protocol},
+    };
     for (final item in outbounds) {
       if (item is! Map) continue;
-      if (item['protocol']?.toString().toLowerCase() != protocol) continue;
-      final tag = item['tag']?.toString().trim() ?? '';
-      if (tag.isNotEmpty) return tag;
+      final map = item.cast<String, dynamic>();
+      final protoKey = CoreConfigGuard.foldedKeyOf(map, 'protocol');
+      final itemProto = protoKey != null
+          ? map[protoKey]?.toString().toLowerCase()
+          : null;
+      if (!aliases.contains(itemProto)) continue;
+      final tagKey = CoreConfigGuard.foldedKeyOf(map, 'tag');
+      final tag = tagKey != null ? map[tagKey]?.toString().trim() ?? '' : '';
+      if (tag.isEmpty) continue;
+      if (protocol == 'freedom' && _hasCustomFreedomBehavior(map)) {
+        continue;
+      }
+      if (protocol == 'dns' && _hasCustomDnsOutboundBehavior(map)) {
+        continue;
+      }
+      return tag;
     }
     return null;
+  }
+
+  static bool _hasCustomFreedomBehavior(Map<String, dynamic> outbound) {
+    for (final key in const ['sendthrough', 'proxysettings']) {
+      if (CoreConfigGuard.foldedKeyOf(outbound, key) != null) return true;
+    }
+    final streamKey = CoreConfigGuard.foldedKeyOf(outbound, 'streamsettings');
+    final stream = streamKey != null ? outbound[streamKey] : null;
+    if (stream is Map) {
+      final sKey = CoreConfigGuard.foldedKeyOf(
+        stream.cast<String, dynamic>(),
+        'sockopt',
+      );
+      final sockopt = sKey != null ? stream[sKey] : null;
+      if (sockopt is Map &&
+          CoreConfigGuard.foldedKeyOf(
+                sockopt.cast<String, dynamic>(),
+                'dialerproxy',
+              ) !=
+              null) {
+        return true;
+      }
+    }
+    final settingsKey = CoreConfigGuard.foldedKeyOf(outbound, 'settings');
+    final settings = settingsKey != null ? outbound[settingsKey] : null;
+    if (settings is Map) {
+      for (final key in const ['fragment', 'redirect', 'noises']) {
+        final found = CoreConfigGuard.foldedKeyOf(
+          settings.cast<String, dynamic>(),
+          key,
+        );
+        if (found != null && settings[found] != null) return true;
+      }
+    }
+    return false;
+  }
+
+  static bool _hasCustomDnsOutboundBehavior(Map<String, dynamic> outbound) {
+    final settingsKey = CoreConfigGuard.foldedKeyOf(outbound, 'settings');
+    final settings = settingsKey != null ? outbound[settingsKey] : null;
+    if (settings is! Map) return false;
+    final map = settings.cast<String, dynamic>();
+    for (final key in const ['address', 'port', 'nonipquery']) {
+      final found = CoreConfigGuard.foldedKeyOf(map, key);
+      if (found != null && map[found] != null) return true;
+    }
+    return false;
   }
 
   // иначе авторское правило могло увести пробу напрямую, и пинг мерил бы не сервер
