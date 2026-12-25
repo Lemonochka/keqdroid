@@ -410,6 +410,208 @@ void main() {
       );
     });
 
+    test('ключи в разном регистре и пробелы в теге тоже отфильтровываются', () {
+      final mixed = CustomXrayConfig.tryParse(
+        jsonEncode({
+          'outbounds': [
+            {'TAG': 'proxy', 'Protocol': 'vless'},
+            {'tag': ' direct ', 'protocol': 'FREEDOM'},
+            {'tag': 'block', 'PROTOCOL': 'Blackhole'},
+          ],
+          'Routing': {
+            'Rules': [
+              {
+                'Domain': ['geosite:category-ru'],
+                'OutboundTag': 'direct',
+              },
+              {
+                'DOMAINS': ['domain:old.example'],
+                'outboundtag': ' direct ',
+              },
+              {
+                'IP': ['geoip:private'],
+                'outboundTag': 'block',
+              },
+            ],
+          },
+        }),
+      )!;
+      expect(mixed.hasProviderRules, isTrue);
+      final cleaned = mixed.withoutProviderRules().json['routing'] as Map;
+      expect(cleaned['rules'], isEmpty);
+      expect(mixed.withoutProviderRules().json.containsKey('Routing'), isFalse);
+    });
+
+    test(
+      'при выключенных правилах провайдера личные маршруты и DNS идут выше оставшихся правил к его узлам',
+      () {
+        final input = jsonEncode({
+          'outbounds': [
+            {
+              'tag': 'proxy',
+              'protocol': 'vless',
+              'settings': {
+                'vnext': [
+                  {
+                    'address': '198.51.100.70',
+                    'port': 443,
+                    'users': [
+                      {
+                        'id': '00000000-0000-4000-8000-000000000000',
+                        'encryption': 'none',
+                      },
+                    ],
+                  },
+                ],
+              },
+              'streamSettings': {'network': 'tcp', 'security': 'tls'},
+            },
+            {
+              'tag': 'proxy-fast',
+              'protocol': 'vless',
+              'settings': {
+                'vnext': [
+                  {
+                    'address': '198.51.100.71',
+                    'port': 443,
+                    'users': [
+                      {
+                        'id': '00000000-0000-4000-8000-000000000000',
+                        'encryption': 'none',
+                      },
+                    ],
+                  },
+                ],
+              },
+              'streamSettings': {'network': 'tcp', 'security': 'tls'},
+            },
+            {'tag': 'direct', 'protocol': 'freedom'},
+            {'tag': 'block', 'protocol': 'blackhole'},
+          ],
+          'routing': {
+            'balancers': [
+              {
+                'tag': 'auto-lb',
+                'selector': ['proxy'],
+              },
+            ],
+            'rules': [
+              {'type': 'field', 'port': '53', 'outboundTag': 'direct'},
+              {
+                'type': 'field',
+                'domain': ['domain:video.example'],
+                'outboundTag': 'proxy-fast',
+              },
+              {
+                'type': 'field',
+                'domain': ['domain:other.example'],
+                'outboundTag': 'proxy-fast',
+              },
+              {'type': 'field', 'network': 'tcp,udp', 'balancerTag': 'auto-lb'},
+            ],
+          },
+        });
+        const own = AppSettings(
+          ignoreProviderRules: true,
+          directRules: 'video.example',
+          blockedRules: 'ads.example',
+        );
+        final generated =
+            jsonDecode(
+                  ConfigGeneratorV2.generateConfig(
+                    input,
+                    own,
+                    pinnedExitTag: 'proxy-fast',
+                  ),
+                )
+                as Map<String, dynamic>;
+        final rules = ((generated['routing'] as Map)['rules'] as List)
+            .cast<Map<String, dynamic>>();
+        final dnsOutIdx = rules.indexWhere((r) => r['ruleTag'] == 'dns-out');
+        final directIdx = rules.indexWhere(
+          (r) => r['ruleTag'] == 'user-direct-domains',
+        );
+        final providerPort53Idx = rules.indexWhere(
+          (r) => r['ruleTag'] == null && r['port'] == '53',
+        );
+        expect(dnsOutIdx, lessThan(providerPort53Idx));
+        expect(directIdx, lessThan(providerPort53Idx));
+        expect(
+          simulateXray(generated, const XrayConn(host: 'video.example')),
+          'direct',
+        );
+        expect(
+          simulateXray(generated, const XrayConn(host: 'ads.example')),
+          'block',
+        );
+        expect(
+          simulateXray(generated, const XrayConn(host: 'other.example')),
+          'proxy-fast',
+        );
+        expect(
+          simulateXray(generated, const XrayConn(host: 'rest.example')),
+          'proxy-fast',
+        );
+        expect(
+          simulateXray(
+            generated,
+            const XrayConn(inbound: 'socks-in', port: 53, network: 'udp'),
+          ),
+          'keq-dns-out',
+        );
+        // даже при ignoreProviderRules: false без исходного catch-all закреплённый выход не глушит личные правила
+        final withoutCatchAll = jsonEncode({
+          'outbounds': (jsonDecode(input) as Map)['outbounds'],
+          'routing': {
+            'balancers': [
+              {
+                'tag': 'auto-lb',
+                'selector': ['proxy'],
+              },
+            ],
+            'rules': [
+              {
+                'type': 'field',
+                'domain': ['domain:only-provider.example'],
+                'balancerTag': 'auto-lb',
+              },
+            ],
+          },
+        });
+        final pinnedNoIgnore =
+            jsonDecode(
+                  ConfigGeneratorV2.generateConfig(
+                    withoutCatchAll,
+                    const AppSettings(
+                      blockedRules: 'ads.example',
+                      directRules: 'direct.example',
+                    ),
+                    pinnedExitTag: 'proxy-fast',
+                  ),
+                )
+                as Map<String, dynamic>;
+        expect(
+          simulateXray(pinnedNoIgnore, const XrayConn(host: 'ads.example')),
+          'block',
+        );
+        expect(
+          simulateXray(pinnedNoIgnore, const XrayConn(host: 'direct.example')),
+          'direct',
+        );
+        expect(
+          simulateXray(pinnedNoIgnore, const XrayConn(host: 'rest.example')),
+          'proxy-fast',
+        );
+        expect(
+          simulateXray(
+            pinnedNoIgnore,
+            const XrayConn(inbound: 'socks-in', port: 53, network: 'udp'),
+          ),
+          'keq-dns-out',
+        );
+      },
+    );
+
     test('что выбросит, видно заранее', () {
       expect(
         config([
@@ -597,6 +799,46 @@ rules:
       final rules = [for (final r in out['rules'] as List) r.toString()];
       expect(rules.last, 'MATCH,Auto');
       expect(rules, contains('DOMAIN-SUFFIX,vpn.example,Auto'));
+    });
+
+    test('при выключенных правилах провайдера личные маршруты идут выше оставшихся правил к его группам', () {
+      const yaml = '''
+proxies:
+  - name: "NL"
+    type: trojan
+    server: 198.51.100.64
+    port: 443
+    password: password
+proxy-groups:
+  - name: "Proxy"
+    type: select
+    proxies: ["NL"]
+rules:
+  - DST-PORT,53,DIRECT
+  - DOMAIN-SUFFIX,video.example,Proxy
+  - MATCH,Proxy
+''';
+      final out =
+          jsonDecode(
+                MihomoConfigGen.generate(
+                  yaml,
+                  const AppSettings(
+                    ignoreProviderRules: true,
+                    directRules: 'video.example',
+                  ),
+                  socksPort: 2080,
+                ),
+              )
+              as Map;
+      final rules = [for (final r in out['rules'] as List) r.toString()];
+      expect(
+        rules.indexOf('DOMAIN-SUFFIX,video.example,DIRECT'),
+        lessThan(rules.indexOf('DOMAIN-SUFFIX,video.example,Proxy')),
+      );
+      expect(
+        rules.indexOf('DOMAIN-SUFFIX,video.example,DIRECT'),
+        lessThan(rules.indexOf('DST-PORT,53,DIRECT')),
+      );
     });
 
     test('что выбросит, видно заранее', () {

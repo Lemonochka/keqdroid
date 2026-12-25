@@ -515,7 +515,7 @@ class ConfigGeneratorV2 {
         ? parsedCustom?.withoutProviderRules()
         : parsedCustom;
     final custom = activePinned != null
-        ? baseCustom?.withPinnedExit(activePinned)
+        ? baseCustom?.withPinnedExit(activePinned, addCatchAll: false)
         : baseCustom;
     final Map<String, dynamic> config;
     if (chain != null) {
@@ -1890,9 +1890,11 @@ class ConfigGeneratorV2 {
             blockTag: blockTag ?? _customBlockTag,
             rule: customRule,
           );
+    // при выключенных правилах провайдера личные маршруты и DNS идут раньше оставшихся правил провайдера
+    final userBeforeAuthor = settings.ignoreProviderRules;
     final appendRules = <Map<String, dynamic>>[
-      ...dnsRules,
-      ...userRules,
+      if (!userBeforeAuthor) ...dnsRules,
+      if (!userBeforeAuthor) ...userRules,
       // как у ссылок; если провайдер прислал своё правило на локалку, оно стоит раньше и решает само
       customRule('direct-private', {
         'ip': [...kBasePrivateRanges],
@@ -1918,7 +1920,13 @@ class ConfigGeneratorV2 {
     ];
 
     final usedTags = <String>{
-      for (final rule in [...desktopHead, ...bootstrapDnsRules, ...appendRules])
+      for (final rule in [
+        ...desktopHead,
+        ...bootstrapDnsRules,
+        ...dnsRules,
+        ...userRules,
+        ...appendRules,
+      ])
         rule['outboundTag'] as String,
       if (settings.lanSharing) blockTag ?? _customBlockTag,
       if (outsideVpn != null) outsideVpn['outboundTag'] as String,
@@ -1964,6 +1972,8 @@ class ConfigGeneratorV2 {
           directTag,
           (tag, fields) => {'type': 'field', 'ruleTag': tag, ...fields},
         ),
+        if (userBeforeAuthor) ...dnsRules,
+        if (userBeforeAuthor) ...userRules,
       ]),
       appendRules: viaProviderExit(appendRules),
       routingDomainStrategy: routingDomainStrategyOverride,

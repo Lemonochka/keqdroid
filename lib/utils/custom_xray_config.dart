@@ -1659,7 +1659,7 @@ class CustomXrayConfig {
     );
   }
 
-  CustomXrayConfig withPinnedExit(String exitTag) {
+  CustomXrayConfig withPinnedExit(String exitTag, {bool addCatchAll = true}) {
     final target = exitTag.trim();
     if (target.isEmpty || !proxyOutboundTags.contains(target)) return this;
     final copy = _deepCopy(json)
@@ -1717,7 +1717,7 @@ class CustomXrayConfig {
         nextRules.add(rule);
       }
     }
-    if (!hasCatchAll) {
+    if (!hasCatchAll && addCatchAll) {
       nextRules.add({
         'type': 'field',
         'network': 'tcp,udp',
@@ -1734,11 +1734,17 @@ class CustomXrayConfig {
   // Не учитывать правила провайдера: уходят его сайты напрямую и в блок и его catch-all. Правила к его узлам
   // и технические (протокол, порт, вход) остаются, без них ломаются конфиги на несколько узлов
   CustomXrayConfig withoutProviderRules() {
-    final routing = json['routing'];
+    final routingKey = CoreConfigGuard.foldedKeyOf(json, 'routing');
+    final routing = routingKey != null ? json[routingKey] : null;
     if (routing is! Map) return this;
     final routingMap = _asStringMap(routing);
-    final rules = _rulesOf(routingMap);
-    if (rules == null) return this;
+    final rulesKey = CoreConfigGuard.foldedKeyOf(routingMap, 'rules');
+    final rawRules = rulesKey != null ? routingMap[rulesKey] : null;
+    if (rawRules is! List) return this;
+    final rules = [
+      for (final item in rawRules)
+        if (item is Map) _asStringMap(item),
+    ];
     final local = <String>{
       for (final outbound in _outboundsOf(json))
         if (const {
@@ -1746,19 +1752,24 @@ class CustomXrayConfig {
           'blackhole',
           'direct',
           'block',
-        }.contains(outbound['protocol']?.toString().toLowerCase()))
-          outbound['tag']?.toString() ?? '',
+        }.contains(
+          _foldedFieldValue(outbound, 'protocol')?.toString().trim().toLowerCase(),
+        ))
+          _foldedFieldValue(outbound, 'tag')?.toString().trim() ?? '',
     }..remove('');
-    return CustomXrayConfig._({
-      ...json,
-      'routing': {
-        ...routingMap,
-        'rules': [
-          for (final rule in rules)
-            if (!_isProviderSiteRule(rule, local) && !_isCatchAll(rule)) rule,
-        ],
-      },
-    });
+    final nextRouting = <String, dynamic>{
+      ...routingMap,
+      'rules': [
+        for (final rule in rules)
+          if (!_isProviderSiteRule(rule, local) && !_isCatchAll(rule)) rule,
+      ],
+    };
+    if (rulesKey != null && rulesKey != 'rules') nextRouting.remove(rulesKey);
+    final nextJson = <String, dynamic>{...json, 'routing': nextRouting};
+    if (routingKey != null && routingKey != 'routing') {
+      nextJson.remove(routingKey);
+    }
+    return CustomXrayConfig._(nextJson);
   }
 
   // куда вело его правило на всё остальное, если не напрямую и не в блок. null, если на главный выход
@@ -1791,9 +1802,13 @@ class CustomXrayConfig {
   bool get hasProviderDns => authorDns != null;
 
   bool get hasProviderRules {
-    final routing = json['routing'];
+    final routing = _foldedFieldValue(json, 'routing');
     if (routing is! Map) return false;
-    final before = _rulesOf(_asStringMap(routing))?.length ?? 0;
+    final routingMap = _asStringMap(routing);
+    final beforeRaw = _foldedFieldValue(routingMap, 'rules');
+    final before = beforeRaw is List
+        ? beforeRaw.whereType<Map<dynamic, dynamic>>().length
+        : 0;
     final after =
         _rulesOf(
           _asStringMap(withoutProviderRules().json['routing'] as Map),
@@ -1807,14 +1822,23 @@ class CustomXrayConfig {
           raw.any((e) => e != null && e.toString().trim().isNotEmpty)) ||
       (raw is String && raw.trim().isNotEmpty);
 
+  static Object? _foldedFieldValue(Map<String, dynamic> map, String lowerKey) {
+    final key = CoreConfigGuard.foldedKeyOf(map, lowerKey);
+    return key != null ? map[key] : null;
+  }
+
   static bool _isProviderSiteRule(
     Map<String, dynamic> rule,
     Set<String> local,
-  ) =>
-      local.contains(rule['outboundTag']?.toString()) &&
-      (_hasRuleEntries(rule['domain']) ||
-          _hasRuleEntries(rule['domains']) ||
-          _hasRuleEntries(rule['ip']));
+  ) {
+    final outTag = _foldedFieldValue(rule, 'outboundtag')?.toString().trim() ?? '';
+    if (!local.contains(outTag)) return false;
+    return rule.entries.any((entry) {
+      final key = CoreConfigGuard.foldGoAsciiKey(entry.key);
+      return (key == 'domain' || key == 'domains' || key == 'ip') &&
+          _hasRuleEntries(entry.value);
+    });
+  }
 
   // порт 0-65535 и ip 0.0.0.0/0, ::/0 тоже catch-all (шаблон панели 16.11.2026);
   // правило только на ::/0 или udp не ловит IPv4 TCP и не перебивает выход ниже

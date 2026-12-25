@@ -420,6 +420,16 @@ class MihomoConfigGen {
     final authorProviders = clash.map['rule-providers'];
     final authorSubRules = clash.map['sub-rules'];
     final dnsName = splitDns ? _availableDnsName(clash) : null;
+    final userRules = buildUserRules(
+      settings,
+      proxyTarget: clash.primaryTarget,
+      ruleLists: ruleLists,
+      routeServers: routeServers,
+      appRoutes: appRoutes,
+      macos: macos,
+    );
+    // при выключенных правилах провайдера личные маршруты идут раньше оставшихся правил провайдера
+    final userBeforeAuthor = settings.ignoreProviderRules;
     return clash.buildSessionConfig(
       inbound: _inbound(
         settings,
@@ -475,16 +485,10 @@ class MihomoConfigGen {
           closedLoopbackIpv6Rule,
           closedAnyIpv6Rule,
         ],
+        if (userBeforeAuthor) ...userRules,
       ],
       appendRules: [
-        ...buildUserRules(
-          settings,
-          proxyTarget: clash.primaryTarget,
-          ruleLists: ruleLists,
-          routeServers: routeServers,
-          appRoutes: appRoutes,
-          macos: macos,
-        ),
+        if (!userBeforeAuthor) ...userRules,
         // без финального MATCH несовпавший пакет в режиме rule молча уходит в DIRECT (tunnel.go:709)
         if (settings.ignoreProviderRules || !clash.hasMatchRule)
           'MATCH,${_customFinalTarget(settings, clash, routingMode, managedProcessNames)}',

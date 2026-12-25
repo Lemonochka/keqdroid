@@ -38,9 +38,6 @@
   "rules": [
     "AND,((NOT,((IN-TYPE,TUN))),(DOMAIN,www.cloudflare.com)),Proxy",
     "IP-CIDR,198.51.100.42/32,DIRECT,no-resolve",
-    "DOMAIN-SUFFIX,video.example,DE",
-    "DST-PORT,53,DIRECT",
-    "PROCESS-NAME,provider-tool.exe,DIRECT",
     "DOMAIN-SUFFIX,ads.example,REJECT",
     "GEOSITE,category-ads-all,REJECT",
     "DOMAIN-SUFFIX,direct.example,DIRECT",
@@ -58,6 +55,9 @@
     "DOMAIN-SUFFIX,proxy.example,Proxy",
     "GEOSITE,google,Proxy",
     "IP-CIDR,10.10.0.0/16,DIRECT",
+    "DOMAIN-SUFFIX,video.example,DE",
+    "DST-PORT,53,DIRECT",
+    "PROCESS-NAME,provider-tool.exe,DIRECT",
     "MATCH,Proxy"
   ],
   "socks-port": 2080,
