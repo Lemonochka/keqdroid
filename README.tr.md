@@ -11,7 +11,7 @@ Xray-core ve mihomo üzerine kurulu Android, Android TV, Windows, Linux ve macOS
 
 keqdroid sunucu sağlamaz. Seçtiğiniz bir sağlayıcıdan bir abonelik veya sunucu yapılandırması gerektirir. Ülkenizin yasalarına uymaktan siz sorumlusunuz.
 
-https://github.com/user-attachments/assets/e1f899dd-4f2c-4ca2-896c-1da64a3a5645
+https://github.com/user-attachments/assets/506624ed-f11e-4aef-b6a6-bae9db434abc
 
 ## İndirme
 
