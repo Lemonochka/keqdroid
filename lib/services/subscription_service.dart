@@ -1312,9 +1312,10 @@ class SubscriptionService {
             SubscriptionBodyParser.hasBodyUserInfoLine(effectiveBody),
         usedUserAgent: usedUserAgent,
         profile: payload.profile,
-        routing:
-            payload.bodyRouting ??
-            providerRoutingFromHeaders((name) => response.headers.value(name)),
+        routing: resolveProviderRouting(
+          payload.bodyRouting,
+          (name) => response.headers.value(name),
+        ),
         clashTemplate: payload.clashTemplate,
       );
     } on DioException catch (e) {
@@ -1446,9 +1447,10 @@ class SubscriptionService {
             SubscriptionBodyParser.hasBodyUserInfoLine(body),
         usedUserAgent: null,
         profile: payload.profile,
-        routing:
-            payload.bodyRouting ??
-            providerRoutingFromHeaders((name) => response.headers.value(name)),
+        routing: resolveProviderRouting(
+          payload.bodyRouting,
+          (name) => response.headers.value(name),
+        ),
         clashTemplate: payload.clashTemplate,
       );
     } on FormatException catch (fe) {
@@ -1519,9 +1521,10 @@ class SubscriptionService {
       expiresAt: headerMeta.expiresAt ?? bodyMeta?.expiresAt,
       usedUserAgent: response.requestOptions.headers['User-Agent'] as String?,
       profile: payload.profile,
-      routing:
-          payload.bodyRouting ??
-          providerRoutingFromHeaders((name) => response.headers.value(name)),
+      routing: resolveProviderRouting(
+        payload.bodyRouting,
+        (name) => response.headers.value(name),
+      ),
       clashTemplate: payload.clashTemplate,
     );
   }
@@ -1704,11 +1707,10 @@ class SubscriptionService {
             expiresAt: headerMeta.expiresAt ?? bodyMeta?.expiresAt,
             usedUserAgent: null,
             profile: payload.profile,
-            routing:
-                payload.bodyRouting ??
-                providerRoutingFromHeaders(
-                  (name) => dioLikeHeaders.value(name),
-                ),
+            routing: resolveProviderRouting(
+              payload.bodyRouting,
+              (name) => dioLikeHeaders.value(name),
+            ),
             clashTemplate: payload.clashTemplate,
           );
         } on _ResponseTooLargeException {
@@ -2299,7 +2301,9 @@ class SubscriptionService {
           item = item.copyWith(autoSkip: live.autoSkip);
         }
         if (live.pinnedExitTag != base.pinnedExitTag) {
-          item = item.copyWith(pinnedExitTag: live.pinnedExitTag);
+          item = item.copyWith(
+            pinnedExitTag: _retainedPinnedExit(live.pinnedExitTag, item.config),
+          );
         }
         if (item.config == live.config &&
             (live.ipv6CheckedAt != base.ipv6CheckedAt ||
@@ -2441,6 +2445,16 @@ class SubscriptionService {
     );
   }
 
+  static String? _retainedPinnedExit(String? tag, String config) {
+    final trimmed = tag?.trim() ?? '';
+    if (trimmed.isEmpty) return null;
+    final parsed = CustomXrayConfig.tryParse(config);
+    if (parsed == null || !parsed.proxyOutboundTags.contains(trimmed)) {
+      return null;
+    }
+    return trimmed;
+  }
+
   static ({
     List<ServerItem> servers,
     Map<String, int> protocolCounts,
@@ -2531,7 +2545,12 @@ class SubscriptionService {
           if (usedOldIds.add(candidate.id)) {
             matched[i] = candidate.configOverridden
                 ? candidate
-                : candidate.copyWith(config: config);
+                : candidate.copyWith(
+                    config: config,
+                    pinnedExitTag: candidate.config == config
+                        ? candidate.pinnedExitTag
+                        : _retainedPinnedExit(candidate.pinnedExitTag, config),
+                  );
             break;
           }
         }
@@ -2617,7 +2636,13 @@ class SubscriptionService {
       usedOldIds.add(chosen.id);
       matched[i] = chosen.configOverridden
           ? chosen
-          : chosen.copyWith(config: config, namesFallbackAt: null);
+          : chosen.copyWith(
+              config: config,
+              namesFallbackAt: null,
+              pinnedExitTag: chosen.config == config
+                  ? chosen.pinnedExitTag
+                  : _retainedPinnedExit(chosen.pinnedExitTag, config),
+            );
     }
 
     // провайдер сменил адрес, uuid или первый выход json-сервера: узнаём по имени и протоколу,
@@ -2647,7 +2672,13 @@ class SubscriptionService {
           same.length == 1 &&
           unmatchedNew[key] == 1 &&
           usedOldIds.add(same.single.id)) {
-        return same.single.copyWith(config: config, namesFallbackAt: null);
+        return same.single.copyWith(
+          config: config,
+          namesFallbackAt: null,
+          pinnedExitTag: same.single.config == config
+              ? same.single.pinnedExitTag
+              : _retainedPinnedExit(same.single.pinnedExitTag, config),
+        );
       }
       return ServerItem.fromRaw(config, subscriptionId: input.subscriptionId);
     }

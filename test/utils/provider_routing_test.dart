@@ -542,5 +542,36 @@ void main() {
         AppSettings.finalOutboundDirect,
       );
     });
+
+    test('Routing-Enable: 0 и false сильнее ссылки в теле подписки', () {
+      final link = routingLinkOf(
+        name: 'x',
+        finalOutbound: AppSettings.finalOutboundProxy,
+        routes: const [],
+      ).link;
+      final body = parseProviderRouting(link);
+      expect(body, isA<ProviderRoutingRules>());
+      expect(
+        resolveProviderRouting(
+          body,
+          (name) => name == 'routing-enable' ? '0' : null,
+        ),
+        isA<ProviderRoutingOff>(),
+      );
+      expect(
+        resolveProviderRouting(
+          body,
+          (name) => name == 'routing-enable' ? 'false' : null,
+        ),
+        isA<ProviderRoutingOff>(),
+      );
+      expect(
+        resolveProviderRouting(
+          body,
+          (name) => name == 'routing-enable' ? '1' : null,
+        ),
+        same(body),
+      );
+    });
   });
 }

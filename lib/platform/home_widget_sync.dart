@@ -204,7 +204,10 @@ final androidSnapshotSyncProvider = Provider<void>((ref) {
   ref.listen(routingProfilesProvider, (_, _) => scheduleSync());
   ref.listen(
     subscriptionsProvider.select(
-      (a) => [for (final s in a.value ?? const []) (s.id, s.groupChoices)],
+      (a) => [
+        for (final s in a.value ?? const [])
+          (s.id, s.groupChoices, s.lastUpdatedAt),
+      ],
     ),
     (_, _) => scheduleSync(),
   );

@@ -102,6 +102,16 @@ ProviderRouting? providerRoutingFromHeaders(
   return value == null ? null : parseProviderRouting(value);
 }
 
+// явное отключение в заголовке сильнее ссылки, оставшейся в теле подписки
+ProviderRouting? resolveProviderRouting(
+  ProviderRouting? bodyRouting,
+  String? Function(String name) header,
+) {
+  final headerRouting = providerRoutingFromHeaders(header);
+  if (headerRouting is ProviderRoutingOff) return headerRouting;
+  return bodyRouting ?? headerRouting;
+}
+
 ProviderRouting? _fromObject(Map<String, dynamic> json) {
   if (json['rules'] is List) return _fromXrayRouting(json);
   const happKeys = {

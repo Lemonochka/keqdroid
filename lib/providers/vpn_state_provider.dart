@@ -1286,10 +1286,12 @@ class VpnStateNotifier extends AsyncNotifier<VpnState> {
         ? await GeoAssetService.index()
         : null;
     if (clashGeoIndex != null) {
+      final rawClash = CustomClashConfig.tryParse(runConfig);
+      final effectiveClash = stored.ignoreProviderRules
+          ? rawClash?.withoutProviderRules()
+          : rawClash;
       final dropped =
-          CustomClashConfig.tryParse(
-            runConfig,
-          )?.withKnownGeo(clashGeoIndex).dropped ??
+          effectiveClash?.withKnownGeo(clashGeoIndex).dropped ??
           const <String>[];
       if (dropped.isNotEmpty) {
         AppLogger.instance.warn(
@@ -1305,7 +1307,10 @@ class VpnStateNotifier extends AsyncNotifier<VpnState> {
         ? await GeoAssetService.index()
         : null;
     if (server.protocol == 'custom') {
-      final parsed = CustomXrayConfig.tryParse(server.config);
+      final rawParsed = CustomXrayConfig.tryParse(server.config);
+      final parsed = stored.ignoreProviderRules
+          ? rawParsed?.withoutProviderRules()
+          : rawParsed;
       final dead = parsed == null
           ? (rules: 0, tags: const <String>[])
           : previewDeadInboundRules(
@@ -1323,7 +1328,10 @@ class VpnStateNotifier extends AsyncNotifier<VpnState> {
       }
     }
     if (customGeoIndex != null && !customGeoIndex.isEmpty) {
-      final parsed = CustomXrayConfig.tryParse(server.config);
+      final rawParsed = CustomXrayConfig.tryParse(server.config);
+      final parsed = stored.ignoreProviderRules
+          ? rawParsed?.withoutProviderRules()
+          : rawParsed;
       final lost = parsed == null
           ? (tokens: const <String>[], removedRules: 0)
           : previewUnknownGeo(parsed.json, customGeoIndex);
