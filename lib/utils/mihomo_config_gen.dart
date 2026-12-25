@@ -420,16 +420,32 @@ class MihomoConfigGen {
     final authorProviders = clash.map['rule-providers'];
     final authorSubRules = clash.map['sub-rules'];
     final dnsName = splitDns ? _availableDnsName(clash) : null;
+    // при выключенных правилах провайдера личные маршруты идут раньше оставшихся правил провайдера
+    final userBeforeAuthor = settings.ignoreProviderRules;
+    final unnamedSelection =
+        processRules &&
+        routingMode == AppRoutingMode.onlySelected &&
+        managedProcessNames.every((name) => name.trim().isEmpty);
+    final blockedUserRules = userBeforeAuthor
+        ? buildUserRules(
+            settings,
+            proxyTarget: clash.primaryTarget,
+            blockedOnly: true,
+            ruleLists: ruleLists,
+            routeServers: routeServers,
+            appRoutes: appRoutes,
+            macos: macos,
+          )
+        : const <String>[];
     final userRules = buildUserRules(
       settings,
       proxyTarget: clash.primaryTarget,
+      skipBlocked: userBeforeAuthor,
       ruleLists: ruleLists,
       routeServers: routeServers,
       appRoutes: appRoutes,
       macos: macos,
     );
-    // при выключенных правилах провайдера личные маршруты идут раньше оставшихся правил провайдера
-    final userBeforeAuthor = settings.ignoreProviderRules;
     return clash.buildSessionConfig(
       inbound: _inbound(
         settings,
@@ -473,6 +489,7 @@ class MihomoConfigGen {
             macos: macos,
           ),
         if (dnsName != null) _tunDnsRule(dnsName),
+        if (userBeforeAuthor) ...blockedUserRules,
         ...buildServerDirectRules(
           serverAddress: clash.address,
           resolvedServerIp: resolvedServerIp,
@@ -486,6 +503,7 @@ class MihomoConfigGen {
           closedAnyIpv6Rule,
         ],
         if (userBeforeAuthor) ...userRules,
+        if (unnamedSelection) 'IN-TYPE,TUN,DIRECT',
       ],
       appendRules: [
         if (!userBeforeAuthor) ...userRules,

@@ -456,6 +456,14 @@ class ClashTemplate {
     final type = trimmed.substring(0, firstComma).trim().toUpperCase();
     var rest = trimmed.substring(firstComma + 1).trimLeft();
     if (type == 'MATCH') return resolveTail(rest);
+    if (const {
+      'DOMAIN-REGEX',
+      'PROCESS-NAME-REGEX',
+      'PROCESS-PATH-REGEX',
+    }.contains(type)) {
+      final last = rest.lastIndexOf(',');
+      return last < 0 ? null : resolveTail(rest.substring(last + 1));
+    }
     if (rest.startsWith('(')) {
       var depth = 0;
       var end = -1;
@@ -715,14 +723,35 @@ class ClashTemplate {
     if (out['rules'] is List) {
       final rawRules = out['rules'] as List;
       final subRules = out['sub-rules'];
+      final reachableSubRules = <String>{};
+      if (subRules is Map) {
+        final queue = <String>[
+          for (final r in rawRules) r.toString(),
+        ];
+        final subRuleRe = RegExp(
+          r'^\s*SUB-RULE\s*,\s*\(.+\)\s*,\s*([^,]+)',
+          caseSensitive: false,
+        );
+        while (queue.isNotEmpty) {
+          final text = queue.removeLast();
+          final m = subRuleRe.firstMatch(text);
+          if (m == null) continue;
+          final name = m.group(1)!.trim();
+          if (!reachableSubRules.add(name)) continue;
+          final list = subRules[name];
+          if (list is List) {
+            queue.addAll(list.map((e) => e.toString()));
+          }
+        }
+      }
       final hasNonMatchProxyRule = [
         for (final r in rawRules)
           if (!r.toString().trimLeft().toUpperCase().startsWith('MATCH'))
             r.toString(),
         if (subRules is Map)
-          for (final list in subRules.values)
-            if (list is List)
-              for (final r in list)
+          for (final name in reachableSubRules)
+            if (subRules[name] is List)
+              for (final r in subRules[name] as List)
                 if (!r.toString().trimLeft().toUpperCase().startsWith('MATCH'))
                   r.toString(),
       ].any((ruleText) {
@@ -742,7 +771,7 @@ class ClashTemplate {
             final target = text.substring(comma + 1).trim();
             final first = target.split(',').first.trim();
             final upperFirst = first.toUpperCase();
-            if (upperFirst == 'PASS' || upperFirst == 'PASS-RULE') {
+            if (upperFirst == 'PASS') {
               return rawRule;
             }
             final matchedGroup = findGroupKey(target) ?? findGroupKey(first);

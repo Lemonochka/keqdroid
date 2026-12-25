@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:io' show InternetAddress, InternetAddressType;
 import 'dart:math' as math;
 
 import 'package:yaml/yaml.dart';
@@ -506,8 +507,36 @@ class CustomClashConfig {
 
   // на группу, а не на узел: узлы переключают внутри неё, и правило должно ехать за выбором
   String get primaryTarget {
-    final name = _primaryName?.trim() ?? '';
-    return name.isEmpty ? 'DIRECT' : name;
+    final raw = _primaryName;
+    if (raw == null) return 'DIRECT';
+    final trimmed = raw.trim();
+    if (trimmed.isEmpty) return 'DIRECT';
+    if (raw == trimmed) return trimmed;
+    final taken = _takenTargetNames(map);
+    if (!taken.contains(trimmed)) return trimmed;
+    return _uniqueAliasName(trimmed, taken);
+  }
+
+  static Set<String> _takenTargetNames(Map<String, dynamic> source) {
+    final authorGroups = source['proxy-groups'];
+    return {
+      ..._builtinTargets,
+      for (final proxy in proxiesOf(source))
+        if (proxy['name'] != null) proxy['name'].toString(),
+      if (authorGroups is List)
+        for (final group in authorGroups)
+          if (group is Map && group['name'] != null) group['name'].toString(),
+    };
+  }
+
+  static String _uniqueAliasName(String base, Set<String> taken) {
+    var candidate = '$base (keq)';
+    var n = 2;
+    while (taken.contains(candidate)) {
+      candidate = '$base (keq-$n)';
+      n++;
+    }
+    return candidate;
   }
 
   String finalTarget(String finalOutbound) => switch (finalOutbound) {
@@ -544,16 +573,27 @@ class CustomClashConfig {
     );
     if (matched != null) return matched;
     if (groups is List) {
-      for (final pass in [false, true]) {
-        for (final group in groups) {
-          if (group is! Map) continue;
-          final name = group['name']?.toString() ?? '';
-          if (name.trim().isEmpty || hops.contains(name)) continue;
-          if (pass ||
-              !_isNonProxyTarget(name, groupsByName, proxiesByName)) {
-            return name;
-          }
+      for (final group in groups) {
+        if (group is! Map) continue;
+        final name = group['name']?.toString() ?? '';
+        if (name.trim().isEmpty || hops.contains(name)) continue;
+        if (!_isNonProxyTarget(name, groupsByName, proxiesByName)) {
+          return name;
         }
+      }
+    }
+    for (final proxy in proxies) {
+      final type = proxy['type']?.toString().trim().toLowerCase() ?? '';
+      if (_localAdapterTypes.contains(type)) continue;
+      final name = proxy['name']?.toString() ?? '';
+      return name.trim().isEmpty ? null : name;
+    }
+    if (groups is List) {
+      for (final group in groups) {
+        if (group is! Map) continue;
+        final name = group['name']?.toString() ?? '';
+        if (name.trim().isEmpty || hops.contains(name)) continue;
+        return name;
       }
     }
     final first = proxies.isEmpty ? null : proxies.first;
@@ -1054,7 +1094,7 @@ class CustomClashConfig {
       final parsed = _parseRule(rule);
       if (parsed == null ||
           parsed.type == 'SUB-RULE' ||
-          !_localTargets.contains(parsed.target)) {
+          !_localTargets.contains(parsed.target.toUpperCase())) {
         return true;
       }
     }
@@ -1169,13 +1209,7 @@ class CustomClashConfig {
     final target = primaryTarget;
     if (raw == null || raw == target) return out;
     final authorGroups = out['proxy-groups'];
-    final taken = {
-      ..._builtinTargets,
-      for (final proxy in proxiesOf(out)) proxy['name']?.toString(),
-      if (authorGroups is List)
-        for (final group in authorGroups)
-          if (group is Map) group['name']?.toString(),
-    };
+    final taken = _takenTargetNames(out);
     if (taken.contains(target)) return out;
     return {
       ...out,
@@ -1252,20 +1286,140 @@ class CustomClashConfig {
     return out;
   }
 
-  // то же, что у xray: его сайты в DIRECT и REJECT и его MATCH уходят, свой MATCH ставит генератор
+  // то же, что у xray: его сайты в DIRECT/REJECT/COMPATIBLE и локальные группы, его sub-rules и MATCH уходят
   CustomClashConfig withoutProviderRules() {
-    final raw = map['rules'];
-    if (raw is! List) return this;
-    return CustomClashConfig._(
-      {
-        ...map,
-        'rules': [
-          for (final rule in raw)
-            if (!_isProviderSiteRule(rule.toString())) rule,
-        ],
-      },
-      primaryOverride: _primaryName,
-    );
+    final local = _localRuleTargets(map);
+    final rawRules = map['rules'];
+    final rawSubRules = map['sub-rules'];
+    Map<String, dynamic>? nextSubRules;
+    final emptySubRules = <String>{};
+    if (rawSubRules is Map) {
+      nextSubRules = <String, dynamic>{};
+      for (final MapEntry(:key, :value) in rawSubRules.entries) {
+        final name = key.toString();
+        if (value is! List) {
+          nextSubRules[name] = value;
+          continue;
+        }
+        final kept = [
+          for (final rule in value)
+            if (!_isProviderSiteRule(rule.toString(), local)) rule,
+        ];
+        if (kept.isEmpty) {
+          emptySubRules.add(name);
+        } else {
+          nextSubRules[name] = kept;
+        }
+      }
+    }
+    List<Object?>? nextRules;
+    if (rawRules is List) {
+      nextRules = [
+        for (final rule in rawRules)
+          if (!_isProviderSiteRule(rule.toString(), local) &&
+              !_referencesEmptySubRule(rule.toString(), emptySubRules))
+            rule,
+      ];
+    }
+    if (nextRules == null && nextSubRules == null) return this;
+    final nextMap = Map<String, dynamic>.of(map);
+    if (nextRules != null) nextMap['rules'] = nextRules;
+    if (nextSubRules != null) {
+      if (nextSubRules.isEmpty) {
+        nextMap.remove('sub-rules');
+      } else {
+        nextMap['sub-rules'] = nextSubRules;
+      }
+    }
+    final rawProviders = nextMap['rule-providers'];
+    if (rawProviders is Map) {
+      final referenced = _referencedRuleProviders(nextMap);
+      final keptProviders = <String, dynamic>{
+        for (final MapEntry(:key, :value) in rawProviders.entries)
+          if (referenced.contains(key.toString())) key.toString(): value,
+      };
+      if (keptProviders.isEmpty) {
+        nextMap.remove('rule-providers');
+      } else {
+        nextMap['rule-providers'] = keptProviders;
+      }
+    }
+    return CustomClashConfig._(nextMap, primaryOverride: _primaryName);
+  }
+
+  static bool _referencesEmptySubRule(String rule, Set<String> emptySubRules) {
+    if (emptySubRules.isEmpty) return false;
+    final parsed = _parseRule(rule);
+    return parsed != null &&
+        parsed.type == 'SUB-RULE' &&
+        emptySubRules.contains(parsed.target.trim());
+  }
+
+  static final _ruleSetCondition = RegExp(
+    r'(?:^|\()\s*RULE-SET\s*,\s*([^,)\s]+)',
+    caseSensitive: false,
+  );
+
+  static Set<String> _referencedRuleProviders(Map<String, dynamic> source) {
+    final used = <String>{};
+    void scanRule(Object? raw) {
+      final text = raw.toString();
+      for (final m in _ruleSetCondition.allMatches(text)) {
+        final name = m.group(1)?.trim() ?? '';
+        if (name.isNotEmpty) used.add(name);
+      }
+    }
+
+    void scanList(Object? raw) {
+      if (raw is List) {
+        for (final item in raw) {
+          scanRule(item);
+        }
+      }
+    }
+
+    scanList(source['rules']);
+    final subRules = source['sub-rules'];
+    if (subRules is Map) {
+      for (final list in subRules.values) {
+        scanList(list);
+      }
+    }
+    final dns = source['dns'];
+    if (dns is Map) {
+      for (final key in const [
+        'nameserver-policy',
+        'proxy-server-nameserver-policy',
+      ]) {
+        final policy = dns[key];
+        if (policy is Map) {
+          for (final k in policy.keys) {
+            final s = k.toString().trim();
+            if (s.toLowerCase().startsWith('rule-set:')) {
+              for (final part in s.substring('rule-set:'.length).split(',')) {
+                final name = part.trim();
+                if (name.isNotEmpty) used.add(name);
+              }
+            }
+          }
+        }
+      }
+      final filter = dns['fake-ip-filter'];
+      if (filter is List) {
+        for (final item in filter) {
+          final s = item.toString().trim();
+          if (s.toLowerCase().startsWith('rule-set:')) {
+            for (final part in s.substring('rule-set:'.length).split(',')) {
+              final name = part.trim();
+              if (name.isNotEmpty) used.add(name);
+            }
+          } else {
+            scanRule(s);
+          }
+        }
+      }
+    }
+    return used;
   }
 
   // на коде, которого нет в geosite.dat, mihomo отказывает всему конфигу (list ru-direct not found);
@@ -1298,6 +1452,41 @@ class CustomClashConfig {
             for (final s in subs)
               'GEOSITE,${s.substring('geosite:'.length)}$tail',
           ]);
+        } else if (parsed != null &&
+            (parsed.type == 'AND' || parsed.type == 'OR') &&
+            subs != null &&
+            unknown.startsWith('geosite:')) {
+          final rawCode = unknown.substring('geosite:'.length);
+          final tokenRe = RegExp(
+            r'\(\s*GEOSITE\s*,\s*' +
+                RegExp.escape(rawCode) +
+                r'(@[^,)\s]+)?\s*\)',
+            caseSensitive: false,
+          );
+          if (tokenRe.hasMatch(text)) {
+            if (parsed.type == 'OR') {
+              out.add(
+                text.replaceFirstMapped(tokenRe, (m) {
+                  final attr = m.group(1) ?? '';
+                  return [
+                    for (final s in subs)
+                      '(GEOSITE,${s.substring('geosite:'.length)}$attr)',
+                  ].join(',');
+                }),
+              );
+            } else {
+              for (final s in subs) {
+                out.add(
+                  text.replaceFirstMapped(tokenRe, (m) {
+                    final attr = m.group(1) ?? '';
+                    return '(GEOSITE,${s.substring('geosite:'.length)}$attr)';
+                  }),
+                );
+              }
+            }
+          } else {
+            dropped.add(unknown);
+          }
         } else {
           dropped.add(unknown);
         }
@@ -1333,14 +1522,19 @@ class CustomClashConfig {
   ) {
     final dns = Map<String, dynamic>.from(rawDns);
     List<String> resolveGeositeCode(String rawCode) {
-      var code = rawCode.trim().toLowerCase();
+      final trimmed = rawCode.trim();
+      var code = trimmed.toLowerCase();
       final attr = code.indexOf('@');
+      final attrSuffix = attr >= 0 ? trimmed.substring(attr) : '';
       if (attr >= 0) code = code.substring(0, attr);
       final token = 'geosite:$code';
-      if (isKnownGeoToken(token, index)) return [rawCode.trim()];
+      if (isKnownGeoToken(token, index)) return [trimmed];
       final subs = geoSubstitutes(token, index);
       if (subs != null) {
-        return [for (final s in subs) s.substring('geosite:'.length)];
+        return [
+          for (final s in subs)
+            '${s.substring('geosite:'.length)}$attrSuffix',
+        ];
       }
       dropped.add(token);
       return const [];
@@ -1423,6 +1617,12 @@ class CustomClashConfig {
         ];
       }
       dns['fallback-filter'] = fb;
+    } else if (dns['fallback'] is List &&
+        (dns['fallback'] as List).isNotEmpty &&
+        !isKnownGeoToken('geoip:cn', index)) {
+      // без fallback-filter ядро включает geoip:cn по умолчанию (config/config.go:517-522)
+      dns['fallback-filter'] = {'geoip': false};
+      dropped.add('geoip:cn');
     }
     return dns;
   }
@@ -1434,13 +1634,13 @@ class CustomClashConfig {
   );
 
   static final _geoCondition = RegExp(
-    r'(?:^|\()\s*(GEOSITE|GEOIP)\s*,\s*([^,)\s]+)',
+    r'(?:^|\()\s*(GEOSITE|SRC-GEOIP|GEOIP)\s*,\s*([^,)\s]+)',
     caseSensitive: false,
   );
 
   static String? _unknownGeoIn(String rule, GeoAssetIndex index) {
     for (final m in _geoCondition.allMatches(rule)) {
-      final geoip = m.group(1)!.toUpperCase() == 'GEOIP';
+      final geoip = m.group(1)!.toUpperCase().endsWith('GEOIP');
       var code = m.group(2)!.trim().toLowerCase();
       final attr = code.indexOf('@');
       if (attr >= 0) code = code.substring(0, attr);
@@ -1451,7 +1651,20 @@ class CustomClashConfig {
     return null;
   }
 
-  bool get hasProviderRules => _rulesOf(map).any(_isProviderSiteRule);
+  bool get hasProviderRules {
+    final local = _localRuleTargets(map);
+    if (_rulesOf(map).any((r) => _isProviderSiteRule(r, local))) return true;
+    final subRules = map['sub-rules'];
+    if (subRules is Map) {
+      for (final list in subRules.values) {
+        if (list is List &&
+            list.any((r) => _isProviderSiteRule(r.toString(), local))) {
+          return true;
+        }
+      }
+    }
+    return false;
+  }
 
   static const _siteRuleTypes = {
     'DOMAIN',
@@ -1461,28 +1674,79 @@ class CustomClashConfig {
     'DOMAIN-WILDCARD',
     'GEOSITE',
     'GEOIP',
+    'SRC-GEOIP',
     'IP-CIDR',
     'IP-CIDR6',
     'IP-SUFFIX',
     'IP-ASN',
+    'SRC-IP-ASN',
     'RULE-SET',
   };
 
-  static const _localTargets = {'DIRECT', 'REJECT', 'REJECT-DROP'};
+  static const _localTargets = {
+    'DIRECT',
+    'REJECT',
+    'REJECT-DROP',
+    'COMPATIBLE',
+  };
 
-  static bool _isProviderSiteRule(String rule) {
+  static Set<String> _localRuleTargets(Map<String, dynamic> source) {
+    final groups = source['proxy-groups'];
+    final groupsByName = <String, Map<Object?, Object?>>{
+      if (groups is List)
+        for (final g in groups)
+          if (g is Map && (g['name']?.toString() ?? '').trim().isNotEmpty)
+            g['name'].toString(): g,
+    };
+    final proxiesByName = <String, Map<String, dynamic>>{
+      for (final p in proxiesOf(source))
+        if ((p['name']?.toString() ?? '').trim().isNotEmpty)
+          p['name'].toString(): p,
+    };
+    final out = <String>{..._localTargets};
+    for (final entry in proxiesByName.entries) {
+      if (_isNonProxyTarget(entry.key, groupsByName, proxiesByName)) {
+        out.add(entry.key.trim().toUpperCase());
+      }
+    }
+    for (final entry in groupsByName.entries) {
+      if (_isNonProxyTarget(entry.key, groupsByName, proxiesByName)) {
+        out.add(entry.key.trim().toUpperCase());
+      }
+    }
+    return out;
+  }
+
+  static final _logicSubRuleType = RegExp(r'\(\s*([A-Z0-9-]+)\s*,');
+
+  static bool _isAllIpv6Prefix(String payload) {
+    final trimmed = payload.trim();
+    if (trimmed == '::/0' || trimmed == '::0/0') return true;
+    final slash = trimmed.indexOf('/');
+    if (slash < 0 || trimmed.substring(slash + 1) != '0') return false;
+    final addr = InternetAddress.tryParse(trimmed.substring(0, slash));
+    return addr != null &&
+        addr.type == InternetAddressType.IPv6 &&
+        addr.rawAddress.every((b) => b == 0);
+  }
+
+  static bool _isProviderSiteRule(String rule, Set<String> local) {
     final parsed = _parseRule(rule);
     if (parsed == null) return false;
     if (parsed.type == 'MATCH') return true;
-    if (const {'IP-CIDR', 'IP-CIDR6'}.contains(parsed.type) &&
-        const {'0.0.0.0/0', '::/0'}.contains(parsed.payload.trim())) {
+    if (parsed.type == 'IP-CIDR' && parsed.payload.trim() == '0.0.0.0/0') {
       return true;
     }
-    if (!_localTargets.contains(parsed.target.toUpperCase())) return false;
+    if (parsed.type == 'IP-CIDR6' && _isAllIpv6Prefix(parsed.payload)) {
+      return true;
+    }
+    if (!local.contains(parsed.target.trim().toUpperCase())) return false;
     if (_siteRuleTypes.contains(parsed.type)) return true;
     if (const {'AND', 'OR', 'NOT'}.contains(parsed.type)) {
       final payload = parsed.payload.toUpperCase();
-      return _siteRuleTypes.any((type) => payload.contains('($type,'));
+      return _logicSubRuleType
+          .allMatches(payload)
+          .any((m) => _siteRuleTypes.contains(m.group(1)));
     }
     return false;
   }
@@ -1578,7 +1842,8 @@ class CustomClashConfig {
     final parsed = _parseRule(rule);
     if (parsed == null || parsed.type != 'MATCH') return false;
     final upper = parsed.target.trim().toUpperCase();
-    return upper != 'PASS' && upper != 'PASS-RULE';
+    // в tunnel.go:679 на верхнем уровне пропускает только Pass (PASS-RULE работает лишь в sub-rules)
+    return upper != 'PASS';
   }
 
   // своего MATCH не добавляем: без авторского ядро само шлёт в DIRECT, это его решение

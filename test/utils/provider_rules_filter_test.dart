@@ -6,6 +6,7 @@ import 'package:keqdroid/tunnel/app_routing_mode.dart';
 import 'package:keqdroid/utils/custom_clash_config.dart';
 import 'package:keqdroid/utils/config_gen.dart';
 import 'package:keqdroid/utils/custom_xray_config.dart';
+import 'package:keqdroid/utils/geo_asset_index.dart';
 import 'package:keqdroid/utils/mihomo_config_gen.dart';
 import 'package:keqdroid/utils/socks5_credentials.dart';
 
@@ -635,6 +636,190 @@ void main() {
         isFalse,
       );
     });
+
+    test('дубликаты ключей в разном регистре берутся по последнему ключу, а ruleTag не конфликтуют', () {
+      final dup = CustomXrayConfig.tryParse(
+        jsonEncode({
+          'outbounds': [
+            {'tag': 'proxy', 'protocol': 'vless'},
+            {'tag': 'proxy-2', 'protocol': 'vless'},
+            {'tag': 'direct', 'Protocol': 'freedom'},
+            {'tag': 'block', 'Protocol': 'blackhole'},
+          ],
+          'routing': {
+            'domainStrategy': 'AsIs',
+            'rules': [
+              {
+                'type': 'field',
+                'ruleTag': 'final',
+                'domain': ['domain:keep.example'],
+                'outboundTag': 'proxy',
+              },
+            ],
+          },
+          'Routing': {
+            'DomainStrategy': 'ipifnonmatch',
+            'Rules': [
+              {
+                'type': 'field',
+                'ruleTag': 'dns-out',
+                'outboundTag': 'proxy',
+                'OutboundTag': 'direct',
+                'domain': ['geosite:category-ru'],
+              },
+              {
+                'type': 'field',
+                'network': 'tcp,udp',
+                'outboundTag': 'direct',
+              },
+            ],
+          },
+        }),
+      )!;
+      expect(dup.providerExit, isNull);
+      expect(dup.hasLocalCatchAll, isTrue);
+      final cleaned = dup.withoutProviderRules();
+      expect(cleaned.json.containsKey('Routing'), isFalse);
+      expect(((cleaned.json['routing'] as Map)['rules'] as List), isEmpty);
+
+      final gen = jsonDecode(
+        ConfigGeneratorV2.generateConfig(
+          jsonEncode({
+            'outbounds': [
+              {
+                'tag': 'proxy',
+                'protocol': 'vless',
+                'settings': {
+                  'vnext': [
+                    {
+                      'address': '198.51.100.70',
+                      'port': 443,
+                      'users': [
+                        {
+                          'id': '00000000-0000-4000-8000-000000000000',
+                          'encryption': 'none',
+                        },
+                      ],
+                    },
+                  ],
+                },
+                'streamSettings': {'network': 'tcp', 'security': 'tls'},
+              },
+              {
+                'tag': 'proxy-2',
+                'protocol': 'vless',
+                'settings': {
+                  'vnext': [
+                    {
+                      'address': '198.51.100.71',
+                      'port': 443,
+                      'users': [
+                        {
+                          'id': '00000000-0000-4000-8000-000000000000',
+                          'encryption': 'none',
+                        },
+                      ],
+                    },
+                  ],
+                },
+                'streamSettings': {'network': 'tcp', 'security': 'tls'},
+              },
+              {'tag': 'direct', 'Protocol': 'freedom'},
+            ],
+            'routing': {
+              'domainStrategy': 'ipifnonmatch',
+              'rules': [
+                {
+                  'type': 'field',
+                  'ruleTag': 'final',
+                  'domain': ['domain:keep.example'],
+                  'outboundTag': 'proxy-2',
+                },
+                {
+                  'type': 'field',
+                  'port': '53',
+                  'outboundTag': 'direct',
+                },
+              ],
+            },
+          }),
+          const AppSettings(
+            ignoreProviderDns: true,
+            proxyRules: '0.0.0.0/0',
+          ),
+          pinnedExitTag: 'proxy-2',
+        ),
+      ) as Map<String, dynamic>;
+      final rules = ((gen['routing'] as Map)['rules'] as List)
+          .cast<Map<String, dynamic>>();
+      final tags = [
+        for (final r in rules)
+          if (r['ruleTag'] != null) r['ruleTag'],
+      ];
+      expect(tags.length, tags.toSet().length);
+      expect(
+        rules.indexWhere((r) => r['ruleTag'] == 'dns-out'),
+        lessThan(
+          rules.indexWhere((r) => r['port'] == '53' && r['ruleTag'] == null),
+        ),
+      );
+      expect(rules.last['ip'], equals(['0.0.0.0/0', '::/0']));
+      expect((gen['outbounds'] as List).first['tag'], 'proxy-2');
+      expect(
+        simulateXray(gen, const XrayConn(ip: '192.168.1.1')),
+        'direct',
+      );
+    });
+
+    test('withPinnedExit уважает outboundTag раньше balancerTag и переписывает udp и ::/0', () {
+      final cfg = CustomXrayConfig.tryParse(
+        jsonEncode({
+          'outbounds': [
+            {'tag': 'proxy-1', 'protocol': 'vless'},
+            {'tag': 'proxy-2', 'protocol': 'vless'},
+            {'tag': 'direct', 'Protocol': 'freedom'},
+            {'tag': 'block', 'protocol': 'blackhole'},
+          ],
+          'routing': {
+            'balancers': [
+              {
+                'tag': 'auto-lb',
+                'selector': ['proxy-'],
+              },
+            ],
+            'rules': [
+              {
+                'type': 'field',
+                'domain': ['domain:direct.example'],
+                'outboundTag': 'direct',
+                'balancerTag': 'auto-lb',
+              },
+              {
+                'type': 'field',
+                'network': 'udp',
+                'outboundTag': 'proxy-1',
+              },
+              {
+                'type': 'field',
+                'ip': ['::/0'],
+                'outboundTag': 'proxy-1',
+              },
+              {
+                'type': 'field',
+                'network': 'tcp',
+                'outboundTag': 'proxy-1',
+              },
+            ],
+          },
+        }),
+      )!.withPinnedExit('proxy-2', addCatchAll: false);
+      final rules = ((cfg.json['routing'] as Map)['rules'] as List)
+          .cast<Map<String, dynamic>>();
+      expect(rules[0]['outboundTag'], 'direct');
+      expect(rules[1]['outboundTag'], 'proxy-2');
+      expect(rules[2]['outboundTag'], 'proxy-2');
+      expect(rules[3]['outboundTag'], 'proxy-2');
+    });
   });
 
   group('Clash', () {
@@ -844,6 +1029,135 @@ rules:
     test('что выбросит, видно заранее', () {
       expect(config(['DOMAIN-SUFFIX,ru,DIRECT']).hasProviderRules, isTrue);
       expect(config(['DST-PORT,53,DIRECT']).hasProviderRules, isFalse);
+    });
+
+    test('sub-rules, COMPATIBLE, пробелы в AND и неиспользуемые rule-providers очищаются', () {
+      final parsed = CustomClashConfig.tryParse('''
+proxies:
+  - name: "FAST"
+    type: direct
+  - name: " FAST "
+    type: trojan
+    server: 198.51.100.64
+    port: 443
+    password: password
+proxy-groups:
+  - name: "AdBlock"
+    type: select
+    proxies: ["REJECT", "DIRECT"]
+rule-providers:
+  ads:
+    type: http
+    behavior: domain
+    url: https://provider.example/ads.yaml
+sub-rules:
+  domestic:
+    - GEOSITE,category-ru,COMPATIBLE
+    - MATCH,DIRECT
+rules:
+  - SUB-RULE,(NETWORK,TCP),domestic
+  - AND,(( GEOSITE , ru ),(NETWORK,TCP)),DIRECT
+  - RULE-SET,ads,AdBlock
+  - IP-CIDR6,0:0:0:0:0:0:0:0/0,FAST
+  - MATCH,PASS-RULE
+''')!;
+      expect(parsed.hasProviderRules, isTrue);
+      expect(parsed.hasMatchRule, isTrue);
+      expect(parsed.primaryTarget, 'FAST (keq)');
+      final cleaned = parsed.withoutProviderRules();
+      expect(cleaned.map['rules'], isEmpty);
+      expect(cleaned.map.containsKey('sub-rules'), isFalse);
+      expect(cleaned.map.containsKey('rule-providers'), isFalse);
+
+      final geoCleaned = CustomClashConfig.tryParse('''
+proxies:
+  - name: "NL"
+    type: trojan
+    server: 198.51.100.64
+    port: 443
+    password: password
+dns:
+  enable: true
+  nameserver: [https://1.1.1.1/dns-query]
+  fallback: [https://8.8.8.8/dns-query]
+  nameserver-policy:
+    "geosite:ru-direct@cn": https://77.88.8.8/dns-query
+rules:
+  - SRC-GEOIP,CUSTOM,DIRECT
+  - AND,((GEOSITE,ru-direct),(NETWORK,TCP)),DIRECT
+  - OR,((GEOSITE,ru-direct),(NETWORK,UDP)),DIRECT
+  - MATCH,NL
+''')!.withKnownGeo(
+        const GeoAssetIndex(
+          geoipCodes: {'ru'},
+          geositeCodes: {'category-ru', 'ru-available-only-inside', 'tld-ru'},
+        ),
+      );
+      final outRules = geoCleaned.config.map['rules'] as List;
+      expect(outRules.any((r) => r.toString().contains('SRC-GEOIP')), isFalse);
+      expect(
+        outRules.any(
+          (r) => r.toString().startsWith('AND,((GEOSITE,category-ru)'),
+        ),
+        isTrue,
+      );
+      expect(
+        outRules.any(
+          (r) => r.toString().contains(
+            '(GEOSITE,category-ru),(GEOSITE,ru-available-only-inside)',
+          ),
+        ),
+        isTrue,
+      );
+      final dns = geoCleaned.config.map['dns'] as Map;
+      expect((dns['fallback-filter'] as Map)['geoip'], isFalse);
+      expect(
+        (dns['nameserver-policy'] as Map).keys.single.toString(),
+        contains('@cn'),
+      );
+      expect(
+        CustomClashConfig.tryParse('''
+proxies:
+  - name: "NL"
+    type: trojan
+    server: 198.51.100.64
+    port: 443
+    password: password
+rules:
+  - DOMAIN-SUFFIX,ru,direct
+  - MATCH,NL
+''')!.hasPriorDnsOverride,
+        isFalse,
+      );
+
+      final onlySelectedEmpty = jsonDecode(
+        MihomoConfigGen.generate(
+          '''
+proxies:
+  - name: "NL"
+    type: trojan
+    server: 198.51.100.64
+    port: 443
+    password: password
+rules:
+  - MATCH,NL
+''',
+          const AppSettings(),
+          socksPort: 2080,
+          routingMode: AppRoutingMode.onlySelected,
+          managedProcessNames: const [],
+          tun: const MihomoTunOptions(
+            device: 'keq0',
+            mtu: 1500,
+            stack: 'gvisor',
+          ),
+        ),
+      ) as Map<String, dynamic>;
+      final tunRules = [for (final r in onlySelectedEmpty['rules'] as List) r.toString()];
+      expect(
+        tunRules.indexOf('IN-TYPE,TUN,DIRECT'),
+        lessThan(tunRules.indexOf('MATCH,NL')),
+      );
     });
   });
 }

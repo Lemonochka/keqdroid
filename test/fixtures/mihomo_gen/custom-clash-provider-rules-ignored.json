@@ -28,18 +28,11 @@
       ]
     }
   ],
-  "rule-providers": {
-    "ads": {
-      "type": "http",
-      "behavior": "domain",
-      "url": "https://provider.example/ads.yaml"
-    }
-  },
   "rules": [
     "AND,((NOT,((IN-TYPE,TUN))),(DOMAIN,www.cloudflare.com)),Proxy",
-    "IP-CIDR,198.51.100.42/32,DIRECT,no-resolve",
     "DOMAIN-SUFFIX,ads.example,REJECT",
     "GEOSITE,category-ads-all,REJECT",
+    "IP-CIDR,198.51.100.42/32,DIRECT,no-resolve",
     "DOMAIN-SUFFIX,direct.example,DIRECT",
     "IP-CIDR,10.10.0.0/16,DIRECT,no-resolve",
     "IP-CIDR,0.0.0.0/8,DIRECT,no-resolve",

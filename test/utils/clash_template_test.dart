@@ -623,5 +623,60 @@ rules:
         expect((generated['rules'] as List).last, 'MATCH,Основной');
       },
     );
+
+    test(
+      'DOMAIN-REGEX с запятой и скобкой не ломает разбор цели и недостижимые sub-rules не мешают MATCH',
+      () {
+        const regexYaml = '''
+proxies:
+  - name: "DE"
+    type: trojan
+    server: 198.51.100.1
+    port: 443
+    password: pass
+proxy-groups:
+  - name: "Основной"
+    type: select
+    proxies: ["DE"]
+  - name: "Streaming"
+    type: select
+    proxies: ["DE", "DIRECT"]
+sub-rules:
+  unused:
+    - DOMAIN-SUFFIX,unused.example,Streaming
+rules:
+  - DOMAIN-REGEX,^(foo|bar)\\.{1,3}example\\.com\$,Streaming
+  - MATCH,DIRECT
+''';
+        final template = ClashTemplate.fromBody(regexYaml)!;
+        expect(template.isRuleTarget('Streaming'), isTrue);
+        final parsed = CustomClashConfig.tryParse(template.sessionConfig(node: 'DE'))!;
+        expect((parsed.map['rules'] as List).last, 'MATCH,DIRECT');
+
+        const unreachableSubYaml = '''
+proxies:
+  - name: "DE"
+    type: trojan
+    server: 198.51.100.1
+    port: 443
+    password: pass
+proxy-groups:
+  - name: "Основной"
+    type: select
+    proxies: ["DE"]
+  - name: "Streaming"
+    type: select
+    proxies: ["DE", "DIRECT"]
+sub-rules:
+  unused:
+    - DOMAIN-SUFFIX,unused.example,Streaming
+rules:
+  - MATCH,DIRECT
+''';
+        final unusedSub = ClashTemplate.fromBody(unreachableSubYaml)!;
+        final session = CustomClashConfig.tryParse(unusedSub.sessionConfig(node: 'DE'))!;
+        expect((session.map['rules'] as List).last, 'MATCH,Основной');
+      },
+    );
   });
 }
