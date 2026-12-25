@@ -763,7 +763,12 @@ class CustomXrayConfig {
         continue;
       }
       final tags = _rawSelectorList(_foldedFieldValue(rule, 'inboundtag'));
-      if (tags.isEmpty || !tags.contains(inbound)) continue;
+      if (tags.isEmpty) {
+        // общий catch-all без inboundTag сработает в router.go раньше правила для loopback
+        if (_isDefaultExitRule(rule)) return null;
+        continue;
+      }
+      if (!tags.contains(inbound)) continue;
       final rest = Map<String, dynamic>.of(rule);
       _removeFoldedKeys(rest, 'inboundtag');
       return _isDefaultExitRule(rest) ? rule : null;
@@ -1778,13 +1783,14 @@ class CustomXrayConfig {
     final local = <String>{
       for (final outbound in outbounds)
         if (const {
-          'freedom',
-          'blackhole',
-          'direct',
-          'block',
-        }.contains(
-          _foldedFieldValue(outbound, 'protocol')?.toString().toLowerCase(),
-        ))
+              'freedom',
+              'blackhole',
+              'direct',
+              'block',
+            }.contains(
+              _foldedFieldValue(outbound, 'protocol')?.toString().toLowerCase(),
+            ) &&
+            !hasDialerProxy(outbound))
           _foldedFieldValue(outbound, 'tag')?.toString().trim() ?? '',
     }..remove('');
     for (final entry in outboundsByTag.entries) {
@@ -1870,11 +1876,11 @@ class CustomXrayConfig {
     };
     final loopback = _resolveLoopbackExit(routingMap, outboundsByTag, outbound);
     if (loopback != null) return loopback.isLocal;
+    final target = outboundsByTag[outbound] ?? const {};
     final proto =
-        _foldedFieldValue(outboundsByTag[outbound] ?? const {}, 'protocol')
-            ?.toString()
-            .toLowerCase();
-    return const {'freedom', 'blackhole', 'direct', 'block'}.contains(proto);
+        _foldedFieldValue(target, 'protocol')?.toString().toLowerCase();
+    return const {'freedom', 'blackhole', 'direct', 'block'}.contains(proto) &&
+        !hasDialerProxy(target);
   }
 
   bool get hasProviderDns => authorDns != null;
@@ -1884,14 +1890,12 @@ class CustomXrayConfig {
     if (routing is! Map) return false;
     final routingMap = _asStringMap(routing);
     final beforeRaw = _foldedFieldValue(routingMap, 'rules');
-    final before = beforeRaw is List
-        ? beforeRaw.whereType<Map<dynamic, dynamic>>().length
+    if (beforeRaw is! List) return false;
+    final before = beforeRaw.whereType<Map<dynamic, dynamic>>().length;
+    final cleanedRouting = withoutProviderRules().json['routing'];
+    final after = cleanedRouting is Map
+        ? _rulesOf(_asStringMap(cleanedRouting))?.length ?? 0
         : 0;
-    final after =
-        _rulesOf(
-          _asStringMap(withoutProviderRules().json['routing'] as Map),
-        )?.length ??
-        0;
     return after < before;
   }
 
@@ -1952,8 +1956,10 @@ class CustomXrayConfig {
       if (proto != 'loopback') {
         if (!sawLoopback) return null;
         return (
-          isLocal: const {'freedom', 'blackhole', 'direct', 'block'}
-              .contains(proto),
+          isLocal:
+              const {'freedom', 'blackhole', 'direct', 'block'}
+                  .contains(proto) &&
+              !hasDialerProxy(node),
           exit: {'outboundTag': tag},
         );
       }
@@ -1980,6 +1986,15 @@ class CustomXrayConfig {
       return null;
     }
     return null;
+  }
+
+  static bool hasDialerProxy(Map<String, dynamic> outbound) {
+    final stream = _foldedFieldValue(outbound, 'streamsettings');
+    if (stream is! Map) return false;
+    final sockopt = _foldedMapValue(stream, 'sockopt');
+    if (sockopt is! Map) return false;
+    final dialer = _foldedMapValue(sockopt, 'dialerproxy');
+    return dialer is String && dialer.trim().isNotEmpty;
   }
 
   static Object? _foldedFieldValue(Map<String, dynamic> map, String lowerKey) {
@@ -2309,9 +2324,9 @@ class CustomXrayConfig {
 }
 
 int _routingRuleCount(Map<String, dynamic> config) {
-  final routing = config['routing'];
+  final routing = CustomXrayConfig._foldedFieldValue(config, 'routing');
   if (routing is! Map) return 0;
-  final rules = routing['rules'];
+  final rules = CustomXrayConfig._foldedMapValue(routing, 'rules');
   return rules is List ? rules.length : 0;
 }
 

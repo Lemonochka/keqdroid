@@ -1920,6 +1920,7 @@ class ConfigGeneratorV2 {
         'outboundTag': directTag,
       }),
       ...resolverRules,
+      if (!userBeforeAuthor) ...desktopTail,
       {
         'type': 'field',
         'ruleTag': 'final',
@@ -1990,8 +1991,8 @@ class ConfigGeneratorV2 {
         ),
         if (dnsBeforeAuthor) ...dnsRules,
         if (userBeforeAuthor) ...userRules,
-        // без единого выбранного приложения в onlySelected правила провайдера не должны уводить трафик в VPN
-        ...desktopTail,
+        // без единого выбранного приложения в onlySelected ставим после userRules, чтобы они не глушились
+        if (userBeforeAuthor) ...desktopTail,
       ]),
       appendRules: viaProviderExit(appendRules),
       routingDomainStrategy: routingDomainStrategyOverride,
@@ -2082,10 +2083,19 @@ class ConfigGeneratorV2 {
       final outbounds = config['outbounds'] as List;
       for (var i = 0; i < outbounds.length; i++) {
         final o = outbounds[i];
-        if (o is Map &&
-            o['tag'] == directTag &&
-            o['protocol']?.toString().toLowerCase() == 'freedom') {
-          final outbound = <String, dynamic>{...o.cast<String, dynamic>()};
+        if (o is Map) {
+          final map = o.cast<String, dynamic>();
+          final tagKey = CoreConfigGuard.foldedKeyOf(map, 'tag');
+          final protoKey = CoreConfigGuard.foldedKeyOf(map, 'protocol');
+          final oTag = tagKey != null ? map[tagKey]?.toString().trim() : null;
+          final oProto = protoKey != null
+              ? map[protoKey]?.toString().toLowerCase()
+              : null;
+          if (oTag != directTag ||
+              (oProto != 'freedom' && oProto != 'direct')) {
+            continue;
+          }
+          final outbound = <String, dynamic>{...map};
           final targetStreamKey =
               CoreConfigGuard.foldedKeyOf(outbound, 'streamsettings') ??
               'streamSettings';
@@ -2119,12 +2129,19 @@ class ConfigGeneratorV2 {
       final outbounds = config['outbounds'] as List;
       for (var i = 0; i < outbounds.length; i++) {
         final o = outbounds[i];
-        if (o is Map &&
-            o['tag'] == dnsOutTag &&
-            o['tag'] != _customDnsTag &&
-            o['protocol']?.toString().toLowerCase() == 'dns') {
+        if (o is Map) {
+          final map = o.cast<String, dynamic>();
+          final tagKey = CoreConfigGuard.foldedKeyOf(map, 'tag');
+          final protoKey = CoreConfigGuard.foldedKeyOf(map, 'protocol');
+          final oTag = tagKey != null ? map[tagKey]?.toString().trim() : null;
+          final oProto = protoKey != null
+              ? map[protoKey]?.toString().toLowerCase()
+              : null;
+          if (oTag != dnsOutTag || oTag == _customDnsTag || oProto != 'dns') {
+            continue;
+          }
           final outbound = <String, dynamic>{
-            for (final kv in o.entries) kv.key.toString(): kv.value,
+            for (final kv in map.entries) kv.key.toString(): kv.value,
           };
           final settingsKey =
               CoreConfigGuard.foldedKeyOf(outbound, 'settings') ?? 'settings';
@@ -2360,27 +2377,29 @@ class ConfigGeneratorV2 {
     for (final key in const ['sendthrough', 'proxysettings']) {
       if (CoreConfigGuard.foldedKeyOf(outbound, key) != null) return true;
     }
+    if (CustomXrayConfig.hasDialerProxy(outbound)) return true;
     final streamKey = CoreConfigGuard.foldedKeyOf(outbound, 'streamsettings');
     final stream = streamKey != null ? outbound[streamKey] : null;
     if (stream is Map) {
-      final sKey = CoreConfigGuard.foldedKeyOf(
+      final fmKey = CoreConfigGuard.foldedKeyOf(
         stream.cast<String, dynamic>(),
-        'sockopt',
+        'finalmask',
       );
-      final sockopt = sKey != null ? stream[sKey] : null;
-      if (sockopt is Map &&
-          CoreConfigGuard.foldedKeyOf(
-                sockopt.cast<String, dynamic>(),
-                'dialerproxy',
-              ) !=
-              null) {
-        return true;
-      }
+      if (fmKey != null && stream[fmKey] != null) return true;
     }
     final settingsKey = CoreConfigGuard.foldedKeyOf(outbound, 'settings');
     final settings = settingsKey != null ? outbound[settingsKey] : null;
     if (settings is Map) {
-      for (final key in const ['fragment', 'redirect', 'noises']) {
+      for (final key in const [
+        'fragment',
+        'redirect',
+        'noises',
+        'noise',
+        'proxyprotocol',
+        'firewall',
+        'finalrules',
+        'ipsblocked',
+      ]) {
         final found = CoreConfigGuard.foldedKeyOf(
           settings.cast<String, dynamic>(),
           key,
@@ -2396,7 +2415,15 @@ class ConfigGeneratorV2 {
     final settings = settingsKey != null ? outbound[settingsKey] : null;
     if (settings is! Map) return false;
     final map = settings.cast<String, dynamic>();
-    for (final key in const ['address', 'port', 'nonipquery']) {
+    for (final key in const [
+      'address',
+      'port',
+      'rewriteaddress',
+      'rewriteport',
+      'rewritenetwork',
+      'nonipquery',
+      'blocktypes',
+    ]) {
       final found = CoreConfigGuard.foldedKeyOf(map, key);
       if (found != null && map[found] != null) return true;
     }
