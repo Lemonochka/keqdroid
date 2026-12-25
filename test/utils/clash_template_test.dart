@@ -676,6 +676,33 @@ rules:
         final unusedSub = ClashTemplate.fromBody(unreachableSubYaml)!;
         final session = CustomClashConfig.tryParse(unusedSub.sessionConfig(node: 'DE'))!;
         expect((session.map['rules'] as List).last, 'MATCH,Основной');
+
+        const parensSubYaml = '''
+proxies:
+  - name: "DE"
+    type: trojan
+    server: 198.51.100.1
+    port: 443
+    password: pass
+proxy-groups:
+  - name: "Основной"
+    type: select
+    proxies: ["DE"]
+  - name: "Streaming"
+    type: select
+    proxies: ["DE", "DIRECT"]
+sub-rules:
+  "streaming (hd)":
+    - DOMAIN-SUFFIX,video.example,Streaming
+rules:
+  - SUB-RULE,(NETWORK,TCP),streaming (hd)
+  - MATCH,DIRECT
+''';
+        final parensSub = ClashTemplate.fromBody(parensSubYaml)!;
+        final parensSession = CustomClashConfig.tryParse(
+          parensSub.sessionConfig(node: 'DE'),
+        )!;
+        expect((parensSession.map['rules'] as List).last, 'MATCH,DIRECT');
       },
     );
   });

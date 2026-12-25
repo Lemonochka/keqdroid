@@ -728,16 +728,30 @@ class ClashTemplate {
         final queue = <String>[
           for (final r in rawRules) r.toString(),
         ];
-        final subRuleRe = RegExp(
-          r'^\s*SUB-RULE\s*,\s*\(.+\)\s*,\s*([^,]+)',
-          caseSensitive: false,
-        );
         while (queue.isNotEmpty) {
-          final text = queue.removeLast();
-          final m = subRuleRe.firstMatch(text);
-          if (m == null) continue;
-          final name = m.group(1)!.trim();
-          if (!reachableSubRules.add(name)) continue;
+          final text = queue.removeLast().trim();
+          final firstComma = text.indexOf(',');
+          if (firstComma < 0 ||
+              text.substring(0, firstComma).trim().toUpperCase() !=
+                  'SUB-RULE') {
+            continue;
+          }
+          final rest = text.substring(firstComma + 1).trimLeft();
+          if (!rest.startsWith('(')) continue;
+          var depth = 0;
+          var end = -1;
+          for (var i = 0; i < rest.length; i++) {
+            if (rest[i] == '(') depth++;
+            if (rest[i] == ')' && --depth == 0) {
+              end = i;
+              break;
+            }
+          }
+          if (end < 0) continue;
+          final tail = rest.substring(end + 1).trimLeft();
+          if (!tail.startsWith(',')) continue;
+          final name = tail.substring(1).split(',').first.trim();
+          if (name.isEmpty || !reachableSubRules.add(name)) continue;
           final list = subRules[name];
           if (list is List) {
             queue.addAll(list.map((e) => e.toString()));

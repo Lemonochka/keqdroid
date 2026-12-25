@@ -190,12 +190,12 @@ class MihomoConfigGen {
         managedProcessNames.any((name) => name.trim().isNotEmpty);
 
     final authored = CustomClashConfig.tryParse(input);
-    final parsedClash = geoIndex == null
-        ? authored
-        : authored?.withKnownGeo(geoIndex).config;
-    final clash = settings.ignoreProviderRules
-        ? parsedClash?.withoutProviderRules()
-        : parsedClash;
+    final strippedClash = settings.ignoreProviderRules
+        ? authored?.withoutProviderRules()
+        : authored;
+    final clash = geoIndex == null
+        ? strippedClash
+        : strippedClash?.withKnownGeo(geoIndex).config;
     if (clash != null) {
       final customMap = _buildCustom(
         clash,
@@ -503,10 +503,11 @@ class MihomoConfigGen {
           closedAnyIpv6Rule,
         ],
         if (userBeforeAuthor) ...userRules,
-        if (unnamedSelection) 'IN-TYPE,TUN,DIRECT',
+        if (userBeforeAuthor && unnamedSelection) 'IN-TYPE,TUN,DIRECT',
       ],
       appendRules: [
         if (!userBeforeAuthor) ...userRules,
+        if (!userBeforeAuthor && unnamedSelection) 'IN-TYPE,TUN,DIRECT',
         // без финального MATCH несовпавший пакет в режиме rule молча уходит в DIRECT (tunnel.go:709)
         if (settings.ignoreProviderRules || !clash.hasMatchRule)
           'MATCH,${_customFinalTarget(settings, clash, routingMode, managedProcessNames)}',

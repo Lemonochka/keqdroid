@@ -820,6 +820,126 @@ void main() {
       expect(rules[2]['outboundTag'], 'proxy-2');
       expect(rules[3]['outboundTag'], 'proxy-2');
     });
+
+    test('hasProviderRules не падает без rules, loopback учитывает catch-all выше и previewUnknownGeo видит Routing', () {
+      final noRules = CustomXrayConfig.tryParse(
+        jsonEncode({
+          'outbounds': [
+            {'tag': 'proxy', 'protocol': 'vless'},
+          ],
+          'Routing': {'domainStrategy': 'AsIs'},
+        }),
+      )!;
+      expect(noRules.hasProviderRules, isFalse);
+
+      final loopbackShadowed = CustomXrayConfig.tryParse(
+        jsonEncode({
+          'outbounds': [
+            {'tag': 'proxy', 'protocol': 'vless'},
+            {
+              'tag': 'loop',
+              'protocol': 'loopback',
+              'settings': {'inboundTag': 'loop-in'},
+            },
+            {'tag': 'direct', 'protocol': 'freedom'},
+          ],
+          'routing': {
+            'rules': [
+              {
+                'type': 'field',
+                'domain': ['domain:via-loop.example'],
+                'outboundTag': 'loop',
+              },
+              {
+                'type': 'field',
+                'network': 'tcp,udp',
+                'outboundTag': 'proxy',
+              },
+              {
+                'type': 'field',
+                'inboundTag': ['loop-in'],
+                'outboundTag': 'direct',
+              },
+            ],
+          },
+        }),
+      )!;
+      expect(loopbackShadowed.hasLocalCatchAll, isFalse);
+      final afterLoop = loopbackShadowed.withoutProviderRules().json['routing'] as Map;
+      expect(
+        (afterLoop['rules'] as List).any(
+          (r) => (r as Map)['outboundTag'] == 'loop',
+        ),
+        isTrue,
+      );
+
+      final mixedGeo = previewUnknownGeo(
+        {
+          'Routing': {
+            'Rules': [
+              {
+                'domain': ['geosite:missing'],
+                'outboundTag': 'proxy',
+              },
+              {
+                'domain': ['domain:ok.example'],
+                'outboundTag': 'proxy',
+              },
+            ],
+          },
+        },
+        const GeoAssetIndex(geoipCodes: {'ru'}, geositeCodes: {'category-ru'}),
+      );
+      expect(mixedGeo.removedRules, 1);
+
+      final firewallFreedom = jsonDecode(
+        ConfigGeneratorV2.generateConfig(
+          jsonEncode({
+            'outbounds': [
+              {
+                'tag': 'proxy',
+                'protocol': 'vless',
+                'settings': {
+                  'vnext': [
+                    {
+                      'address': '198.51.100.70',
+                      'port': 443,
+                      'users': [
+                        {
+                          'id': '00000000-0000-4000-8000-000000000000',
+                          'encryption': 'none',
+                        },
+                      ],
+                    },
+                  ],
+                },
+                'streamSettings': {'network': 'tcp', 'security': 'tls'},
+              },
+              {
+                'tag': 'fw-block',
+                'protocol': 'freedom',
+                'settings': {
+                  'firewall': [
+                    {'action': 'block'},
+                  ],
+                },
+              },
+              {'tag': 'plain-dir', 'protocol': 'direct'},
+            ],
+            'routing': {
+              'rules': [
+                {'type': 'field', 'network': 'tcp,udp', 'outboundTag': 'proxy'},
+              ],
+            },
+          }),
+          const AppSettings(directRules: 'direct.example'),
+        ),
+      ) as Map<String, dynamic>;
+      final directRule = ((firewallFreedom['routing'] as Map)['rules'] as List)
+          .cast<Map<String, dynamic>>()
+          .firstWhere((r) => r['ruleTag'] == 'user-direct-domains');
+      expect(directRule['outboundTag'], 'plain-dir');
+    });
   });
 
   group('Clash', () {
@@ -1127,7 +1247,139 @@ rules:
   - DOMAIN-SUFFIX,ru,direct
   - MATCH,NL
 ''')!.hasPriorDnsOverride,
+        isTrue,
+      );
+      expect(
+        CustomClashConfig.tryParse('''
+proxies:
+  - name: "NL"
+    type: trojan
+    server: 198.51.100.64
+    port: 443
+    password: password
+rules:
+  - DOMAIN-SUFFIX,ru,DIRECT
+  - MATCH,NL
+''')!.hasPriorDnsOverride,
         isFalse,
+      );
+
+      // ревью: nested NOT/AND, вторые неизвестные коды, висячие SUB-RULE, регистр целей и пробелы в rule-providers
+      final tricky = CustomClashConfig.tryParse('''
+proxies:
+  - name: "FAST"
+    type: direct
+  - name: "fast"
+    type: trojan
+    server: 198.51.100.64
+    port: 443
+    password: password
+proxy-groups:
+  - name: "Mixed"
+    type: select
+    proxies: ["DIRECT", "fast"]
+rule-providers:
+  my ads:
+    type: http
+    behavior: domain
+    url: https://provider.example/ads.yaml
+sub-rules:
+  parent:
+    - SUB-RULE,(NETWORK,TCP),child
+  child:
+    - GEOSITE,category-ru,DIRECT
+  corp:
+    - DOMAIN-SUFFIX,a.example,fast
+    - MATCH,fast
+rules:
+  - SUB-RULE,(NETWORK,TCP),parent
+  - SUB-RULE,(NETWORK,TCP),corp
+  - RULE-SET,my ads,Mixed
+  - DOMAIN-SUFFIX,video.example,fast
+  - MATCH,fast
+''')!.withoutProviderRules();
+      expect(tricky.map['rule-providers'], contains('my ads'));
+      expect((tricky.map['sub-rules'] as Map).containsKey('child'), isFalse);
+      expect((tricky.map['sub-rules'] as Map).containsKey('parent'), isFalse);
+      expect(
+        (tricky.map['sub-rules'] as Map)['corp'],
+        contains('MATCH,fast'),
+      );
+      expect(
+        tricky.map['rules'],
+        containsAll([
+          'SUB-RULE,(NETWORK,TCP),corp',
+          'RULE-SET,my ads,Mixed',
+          'DOMAIN-SUFFIX,video.example,fast',
+        ]),
+      );
+      expect(
+        tricky.map['rules'],
+        isNot(contains('SUB-RULE,(NETWORK,TCP),parent')),
+      );
+
+      final nestedGeo = CustomClashConfig.tryParse('''
+proxies:
+  - name: "NL"
+    type: trojan
+    server: 198.51.100.64
+    port: 443
+    password: password
+rules:
+  - OR,((NOT,((GEOSITE,ru-direct))),(NETWORK,UDP)),NL
+  - AND,((NOT,((GEOSITE,ru-direct))),(NETWORK,TCP)),NL
+  - OR,((AND,((GEOSITE,ru-direct),(DST-PORT,443))),(NETWORK,UDP)),NL
+  - AND,((GEOSITE,ru-direct),(GEOSITE,unknown-xyz)),DIRECT
+  - AND,((GEOSITE,ru-direct),(GEOSITE,ru-direct)),DIRECT
+  - MATCH,NL
+''')!.withKnownGeo(
+        const GeoAssetIndex(
+          geoipCodes: {'ru'},
+          geositeCodes: {'category-ru', 'ru-available-only-inside', 'tld-ru'},
+        ),
+      );
+      final nestedRules = [
+        for (final r in nestedGeo.config.map['rules'] as List) r.toString(),
+      ];
+      expect(nestedRules.any((r) => r.contains('ru-direct')), isFalse);
+      expect(nestedRules.any((r) => r.contains('unknown-xyz')), isFalse);
+      expect(nestedRules.any((r) => r.contains('NOT')), isFalse);
+      expect(nestedRules.any((r) => r.contains('DST-PORT,443')), isFalse);
+      expect(nestedRules.where((r) => r.startsWith('AND,')).length, 9);
+
+      final onlySelectedNoIgnore = jsonDecode(
+        MihomoConfigGen.generate(
+          '''
+proxies:
+  - name: "NL"
+    type: trojan
+    server: 198.51.100.64
+    port: 443
+    password: password
+rules:
+  - MATCH,NL
+''',
+          const AppSettings(blockedRules: 'ads.example'),
+          socksPort: 2080,
+          routingMode: AppRoutingMode.onlySelected,
+          managedProcessNames: const [],
+          tun: const MihomoTunOptions(
+            device: 'keq0',
+            mtu: 1500,
+            stack: 'gvisor',
+          ),
+        ),
+      ) as Map<String, dynamic>;
+      final tunRulesNoIgnore = [
+        for (final r in onlySelectedNoIgnore['rules'] as List) r.toString(),
+      ];
+      expect(
+        tunRulesNoIgnore.indexOf('DOMAIN-SUFFIX,ads.example,REJECT'),
+        lessThan(tunRulesNoIgnore.indexOf('IN-TYPE,TUN,DIRECT')),
+      );
+      expect(
+        tunRulesNoIgnore.indexOf('IN-TYPE,TUN,DIRECT'),
+        lessThan(tunRulesNoIgnore.indexOf('MATCH,NL')),
       );
 
       final onlySelectedEmpty = jsonDecode(

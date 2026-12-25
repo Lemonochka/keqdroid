@@ -665,12 +665,20 @@ class CustomClashConfig {
           def != null &&
           def.isNotEmpty &&
           members.any((m) => m == def || m.trim() == def.trim());
-      final initial = hasDef ? def : (members.isEmpty ? null : members.first);
-      if (initial != null &&
-          _isNonProxyTarget(initial, groupsByName, proxiesByName, {
-            ...visited,
-          })) {
-        return true;
+      // при use:/include-all default-selected может указывать на узел из провайдера (selector.go:103-112)
+      final defFromProvider =
+          !hasDef &&
+          def != null &&
+          def.isNotEmpty &&
+          _coreFillsGroup(group.cast<String, dynamic>());
+      if (!defFromProvider) {
+        final initial = hasDef ? def : (members.isEmpty ? null : members.first);
+        if (initial != null &&
+            _isNonProxyTarget(initial, groupsByName, proxiesByName, {
+              ...visited,
+            })) {
+          return true;
+        }
       }
     }
     if (!_coreFillsGroup(group.cast<String, dynamic>())) {
@@ -1094,7 +1102,7 @@ class CustomClashConfig {
       final parsed = _parseRule(rule);
       if (parsed == null ||
           parsed.type == 'SUB-RULE' ||
-          !_localTargets.contains(parsed.target.toUpperCase())) {
+          !_localTargets.contains(parsed.target.trim())) {
         return true;
       }
     }
@@ -1303,12 +1311,34 @@ class CustomClashConfig {
         }
         final kept = [
           for (final rule in value)
-            if (!_isProviderSiteRule(rule.toString(), local)) rule,
+            if (!_isProviderSiteRule(rule.toString(), local, inSubRule: true))
+              rule,
         ];
         if (kept.isEmpty) {
           emptySubRules.add(name);
         } else {
           nextSubRules[name] = kept;
+        }
+      }
+      // удаляем висячие SUB-RULE и внутри других sub-rules до неподвижной точки (config.go:1113)
+      var removedAny = emptySubRules.isNotEmpty;
+      while (removedAny) {
+        removedAny = false;
+        for (final name in nextSubRules.keys.toList()) {
+          final value = nextSubRules[name];
+          if (value is! List) continue;
+          final filtered = [
+            for (final rule in value)
+              if (!_referencesEmptySubRule(rule.toString(), emptySubRules))
+                rule,
+          ];
+          if (filtered.isEmpty) {
+            nextSubRules.remove(name);
+            emptySubRules.add(name);
+            removedAny = true;
+          } else if (filtered.length != value.length) {
+            nextSubRules[name] = filtered;
+          }
         }
       }
     }
@@ -1356,7 +1386,7 @@ class CustomClashConfig {
   }
 
   static final _ruleSetCondition = RegExp(
-    r'(?:^|\()\s*RULE-SET\s*,\s*([^,)\s]+)',
+    r'(?:^|\()\s*RULE-SET\s*,\s*([^,)]+)',
     caseSensitive: false,
   );
 
@@ -1453,37 +1483,11 @@ class CustomClashConfig {
               'GEOSITE,${s.substring('geosite:'.length)}$tail',
           ]);
         } else if (parsed != null &&
-            (parsed.type == 'AND' || parsed.type == 'OR') &&
-            subs != null &&
-            unknown.startsWith('geosite:')) {
-          final rawCode = unknown.substring('geosite:'.length);
-          final tokenRe = RegExp(
-            r'\(\s*GEOSITE\s*,\s*' +
-                RegExp.escape(rawCode) +
-                r'(@[^,)\s]+)?\s*\)',
-            caseSensitive: false,
-          );
-          if (tokenRe.hasMatch(text)) {
-            if (parsed.type == 'OR') {
-              out.add(
-                text.replaceFirstMapped(tokenRe, (m) {
-                  final attr = m.group(1) ?? '';
-                  return [
-                    for (final s in subs)
-                      '(GEOSITE,${s.substring('geosite:'.length)}$attr)',
-                  ].join(',');
-                }),
-              );
-            } else {
-              for (final s in subs) {
-                out.add(
-                  text.replaceFirstMapped(tokenRe, (m) {
-                    final attr = m.group(1) ?? '';
-                    return '(GEOSITE,${s.substring('geosite:'.length)}$attr)';
-                  }),
-                );
-              }
-            }
+            (parsed.type == 'AND' || parsed.type == 'OR')) {
+          final expanded = _expandDirectLogicGeosite(text, parsed, index);
+          if (expanded != null &&
+              expanded.every((r) => _unknownGeoIn(r, index) == null)) {
+            out.addAll(expanded);
           } else {
             dropped.add(unknown);
           }
@@ -1617,7 +1621,8 @@ class CustomClashConfig {
         ];
       }
       dns['fallback-filter'] = fb;
-    } else if (dns['fallback'] is List &&
+    } else if (dns['enable'] == true &&
+        dns['fallback'] is List &&
         (dns['fallback'] as List).isNotEmpty &&
         !isKnownGeoToken('geoip:cn', index)) {
       // без fallback-filter ядро включает geoip:cn по умолчанию (config/config.go:517-522)
@@ -1658,7 +1663,9 @@ class CustomClashConfig {
     if (subRules is Map) {
       for (final list in subRules.values) {
         if (list is List &&
-            list.any((r) => _isProviderSiteRule(r.toString(), local))) {
+            list.any(
+              (r) => _isProviderSiteRule(r.toString(), local, inSubRule: true),
+            )) {
           return true;
         }
       }
@@ -1690,6 +1697,90 @@ class CustomClashConfig {
     'COMPATIBLE',
   };
 
+  static List<String>? _expandDirectLogicGeosite(
+    String text,
+    ({String type, String payload, String target}) parsed,
+    GeoAssetIndex index,
+  ) {
+    final payload = parsed.payload;
+    if (!payload.startsWith('(') || !payload.endsWith(')')) return null;
+    final inner = payload.substring(1, payload.length - 1);
+    final payloadStart = text.indexOf(payload);
+    if (payloadStart < 0) return null;
+    final prefix = text.substring(0, payloadStart);
+    final suffix = text.substring(payloadStart + payload.length);
+
+    final clauses = <String>[];
+    var i = 0;
+    while (i < inner.length) {
+      while (i < inner.length &&
+          (inner[i] == ' ' || inner[i] == '\t' || inner[i] == ',')) {
+        i++;
+      }
+      if (i >= inner.length) break;
+      if (inner[i] != '(') return null;
+      var depth = 0;
+      var start = i;
+      while (i < inner.length) {
+        if (inner[i] == '(') depth++;
+        if (inner[i] == ')' && --depth == 0) {
+          i++;
+          break;
+        }
+        i++;
+      }
+      if (depth != 0) return null;
+      clauses.add(inner.substring(start, i));
+    }
+    if (clauses.isEmpty) return null;
+
+    // раскрываем только прямых детей внешнего AND/OR, не трогая вложенные NOT/AND
+    final directGeositeRe = RegExp(
+      r'^\(\s*GEOSITE\s*,\s*([^,@)\s]+)(@[^,)\s]+)?\s*\)$',
+      caseSensitive: false,
+    );
+    var branchLists = <List<String>>[[]];
+    var changed = false;
+    for (final clause in clauses) {
+      final m = directGeositeRe.firstMatch(clause);
+      if (m == null) {
+        if (_unknownGeoIn(clause, index) != null) return null;
+        for (final branch in branchLists) {
+          branch.add(clause);
+        }
+        continue;
+      }
+      final rawCode = m.group(1)!.trim();
+      final attr = m.group(2) ?? '';
+      final token = 'geosite:${rawCode.toLowerCase()}';
+      if (isKnownGeoToken(token, index)) {
+        for (final branch in branchLists) {
+          branch.add(clause);
+        }
+        continue;
+      }
+      final subs = geoSubstitutes(token, index);
+      if (subs == null || subs.isEmpty) return null;
+      changed = true;
+      final replaced = [
+        for (final s in subs) '(GEOSITE,${s.substring('geosite:'.length)}$attr)',
+      ];
+      if (parsed.type == 'OR') {
+        for (final branch in branchLists) {
+          branch.addAll(replaced);
+        }
+      } else {
+        if (branchLists.length * replaced.length > 64) return null;
+        branchLists = [
+          for (final branch in branchLists)
+            for (final rep in replaced) [...branch, rep],
+        ];
+      }
+    }
+    if (!changed) return null;
+    return [for (final branch in branchLists) '$prefix(${branch.join(',')})$suffix'];
+  }
+
   static Set<String> _localRuleTargets(Map<String, dynamic> source) {
     final groups = source['proxy-groups'];
     final groupsByName = <String, Map<Object?, Object?>>{
@@ -1705,16 +1796,56 @@ class CustomClashConfig {
     };
     final out = <String>{..._localTargets};
     for (final entry in proxiesByName.entries) {
-      if (_isNonProxyTarget(entry.key, groupsByName, proxiesByName)) {
-        out.add(entry.key.trim().toUpperCase());
+      if (_isAlwaysLocalTarget(entry.key, groupsByName, proxiesByName)) {
+        out.add(entry.key.trim());
       }
     }
     for (final entry in groupsByName.entries) {
-      if (_isNonProxyTarget(entry.key, groupsByName, proxiesByName)) {
-        out.add(entry.key.trim().toUpperCase());
+      if (_isAlwaysLocalTarget(entry.key, groupsByName, proxiesByName)) {
+        out.add(entry.key.trim());
       }
     }
     return out;
+  }
+
+  // в mihomo имена узлов и групп регистрозависимы (config.go:895-910); для удаления правил берём лишь строго локальные цели
+  static bool _isAlwaysLocalTarget(
+    String rawName,
+    Map<String, Map<Object?, Object?>> groupsByName,
+    Map<String, Map<String, dynamic>> proxiesByName, [
+    Set<String>? seen,
+  ]) {
+    final trimmed = rawName.trim();
+    if (_localTargets.contains(trimmed)) return true;
+    final proxy = proxiesByName[rawName] ??
+        proxiesByName.entries
+            .where((e) => e.key.trim() == trimmed)
+            .map((e) => e.value)
+            .firstOrNull;
+    if (proxy != null) {
+      final type = proxy['type']?.toString().trim().toLowerCase() ?? '';
+      return const {'direct', 'reject', 'reject-drop', 'dns', 'compatible'}
+          .contains(type);
+    }
+    final groupEntry = groupsByName.containsKey(rawName)
+        ? MapEntry(rawName, groupsByName[rawName]!)
+        : groupsByName.entries
+              .where((e) => e.key.trim() == trimmed)
+              .firstOrNull;
+    if (groupEntry == null) return false;
+    final visited = seen ?? <String>{};
+    if (!visited.add(groupEntry.key)) return true;
+    final group = groupEntry.value;
+    if (_coreFillsGroup(group.cast<String, dynamic>())) return false;
+    final members = group['proxies'] is List
+        ? [for (final m in group['proxies'] as List) m.toString()]
+        : const <String>[];
+    return members.isNotEmpty &&
+        members.every(
+          (m) => _isAlwaysLocalTarget(m, groupsByName, proxiesByName, {
+            ...visited,
+          }),
+        );
   }
 
   static final _logicSubRuleType = RegExp(r'\(\s*([A-Z0-9-]+)\s*,');
@@ -1725,22 +1856,24 @@ class CustomClashConfig {
     final slash = trimmed.indexOf('/');
     if (slash < 0 || trimmed.substring(slash + 1) != '0') return false;
     final addr = InternetAddress.tryParse(trimmed.substring(0, slash));
-    return addr != null &&
-        addr.type == InternetAddressType.IPv6 &&
-        addr.rawAddress.every((b) => b == 0);
+    return addr != null && addr.type == InternetAddressType.IPv6;
   }
 
-  static bool _isProviderSiteRule(String rule, Set<String> local) {
+  static bool _isProviderSiteRule(
+    String rule,
+    Set<String> local, {
+    bool inSubRule = false,
+  }) {
     final parsed = _parseRule(rule);
     if (parsed == null) return false;
-    if (parsed.type == 'MATCH') return true;
-    if (parsed.type == 'IP-CIDR' && parsed.payload.trim() == '0.0.0.0/0') {
-      return true;
+    final targetIsLocal = local.contains(parsed.target.trim());
+    if (parsed.type == 'MATCH') return !inSubRule || targetIsLocal;
+    if (parsed.type == 'IP-CIDR' || parsed.type == 'IP-CIDR6') {
+      final p = parsed.payload.trim();
+      final isAll = p == '0.0.0.0/0' || _isAllIpv6Prefix(p);
+      if (isAll) return !inSubRule || targetIsLocal;
     }
-    if (parsed.type == 'IP-CIDR6' && _isAllIpv6Prefix(parsed.payload)) {
-      return true;
-    }
-    if (!local.contains(parsed.target.trim().toUpperCase())) return false;
+    if (!targetIsLocal) return false;
     if (_siteRuleTypes.contains(parsed.type)) return true;
     if (const {'AND', 'OR', 'NOT'}.contains(parsed.type)) {
       final payload = parsed.payload.toUpperCase();
