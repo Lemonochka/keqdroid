@@ -1304,9 +1304,9 @@ class ConfigGeneratorV2 {
       routingEntries(s).where((e) => !isRuleListUrl(e)).toList();
 
   // цена правила без условия на вход: для этого хоста правила пользователя в xray не действуют
-  static Map<String, dynamic> _exitIpProbeFields(String outboundTag) => {
+  static Map<String, dynamic> _exitIpProbeFields(Map<String, String> exit) => {
     'domain': ['full:$kExitIpProbeHost'],
-    'outboundTag': outboundTag,
+    ...exit,
   };
 
   static List<String> _normalizeDomains(List<String> domains) {
@@ -1963,6 +1963,11 @@ class ConfigGeneratorV2 {
 
     final probeFollowsLocalCatchAll =
         !settings.ignoreProviderRules && custom.hasLocalCatchAll;
+    // через главный выход страна не совпала бы с трафиком, который общее правило ведёт в балансировщик
+    final probeExit =
+        providerExit ??
+        (settings.ignoreProviderRules ? null : custom.providerExit) ??
+        {'outboundTag': custom.primaryOutboundTag};
     final hasBootstrapDns =
         bootstrapDomains.isNotEmpty && (ownDns || custom.authorDns == null);
     final config = custom.buildSessionConfig(
@@ -1982,7 +1987,7 @@ class ConfigGeneratorV2 {
           {
             'type': 'field',
             'ruleTag': 'exit-ip-probe',
-            ..._exitIpProbeFields(custom.primaryOutboundTag),
+            ..._exitIpProbeFields(probeExit),
           },
         ..._routeServerDirectRules(
           routeServers,
@@ -2427,7 +2432,16 @@ class ConfigGeneratorV2 {
       final found = CoreConfigGuard.foldedKeyOf(map, key);
       if (found != null && map[found] != null) return true;
     }
-    return false;
+    // direct в proxy/dns шлёт запрос на адрес из пакета, а 172.19.0.2 живёт только внутри TUN
+    final rulesKey = CoreConfigGuard.foldedKeyOf(map, 'rules');
+    final rules = rulesKey != null ? map[rulesKey] : null;
+    if (rules is! List) return false;
+    return rules.whereType<Map<dynamic, dynamic>>().any((raw) {
+      final rule = raw.cast<String, dynamic>();
+      final actionKey = CoreConfigGuard.foldedKeyOf(rule, 'action');
+      return actionKey != null &&
+          rule[actionKey]?.toString().toLowerCase() == 'direct';
+    });
   }
 
   // иначе авторское правило могло увести пробу напрямую, и пинг мерил бы не сервер
@@ -3522,7 +3536,9 @@ class ConfigGeneratorV2 {
           }),
         );
       }
-      rules.add(rule('exit-ip-probe', _exitIpProbeFields('proxy')));
+      rules.add(
+        rule('exit-ip-probe', _exitIpProbeFields(const {'outboundTag': 'proxy'})),
+      );
       if (blockedDomains.isNotEmpty) {
         rules.add(
           rule('block-domains', {

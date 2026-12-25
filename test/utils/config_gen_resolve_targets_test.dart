@@ -257,11 +257,10 @@ void main() {
               )
               as Map<String, dynamic>;
       final casedDirect = _byTag(authorCased)['direct']!;
-      expect(casedDirect.containsKey('streamSettings'), isFalse);
-      final casedSockopt =
-          ((casedDirect['StreamSettings'] as Map)['SockOpt'] as Map)
-              .cast<String, dynamic>();
-      expect(casedSockopt, {'DomainStrategy': 'UseIP'});
+      expect(casedDirect.containsKey('StreamSettings'), isFalse);
+      expect(casedDirect['streamSettings'], {
+        'sockopt': {'domainStrategy': 'UseIP'},
+      });
 
       final emptyCased =
           jsonDecode(
@@ -284,11 +283,10 @@ void main() {
               )
               as Map<String, dynamic>;
       final emptyDirect = _byTag(emptyCased)['direct']!;
-      expect(emptyDirect.containsKey('streamSettings'), isFalse);
-      final emptySockopt =
-          ((emptyDirect['StreamSettings'] as Map)['SockOpt'] as Map)
-              .cast<String, dynamic>();
-      expect(emptySockopt, {'DomainStrategy': 'ForceIPv4'});
+      expect(emptyDirect.containsKey('StreamSettings'), isFalse);
+      expect(emptyDirect['streamSettings'], {
+        'sockopt': {'domainStrategy': 'ForceIPv4'},
+      });
     },
   );
 }

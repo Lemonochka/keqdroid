@@ -1386,16 +1386,31 @@ class CustomClashConfig {
   }
 
   static final _ruleSetCondition = RegExp(
-    r'(?:^|\()\s*RULE-SET\s*,\s*([^,)]+)',
+    r'(^|\()\s*RULE-SET\s*,',
     caseSensitive: false,
   );
+
+  // в имени набора бывают скобки: в простом правиле оно идёт до запятой, в логическом до парной скобки
+  static String _ruleSetName(String text, RegExpMatch match) {
+    final nested = match.group(1)!.isNotEmpty;
+    var depth = 0;
+    var end = match.end;
+    for (; end < text.length; end++) {
+      final c = text[end];
+      if (c == ',') break;
+      if (!nested) continue;
+      if (c == '(') depth++;
+      if (c == ')' && depth-- == 0) break;
+    }
+    return text.substring(match.end, end).trim();
+  }
 
   static Set<String> _referencedRuleProviders(Map<String, dynamic> source) {
     final used = <String>{};
     void scanRule(Object? raw) {
       final text = raw.toString();
       for (final m in _ruleSetCondition.allMatches(text)) {
-        final name = m.group(1)?.trim() ?? '';
+        final name = _ruleSetName(text, m);
         if (name.isNotEmpty) used.add(name);
       }
     }

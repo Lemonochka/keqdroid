@@ -349,6 +349,8 @@ bool _migrateNestedServers(Map<String, dynamic> outbound, String protocol) {
         'flow',
         'encryption',
         'seed',
+        'testpre',
+        'testseed',
       ]);
       putIfPresent('level', u['level']);
       putIfPresent('email', u['email']);
@@ -356,6 +358,8 @@ bool _migrateNestedServers(Map<String, dynamic> outbound, String protocol) {
       putIfPresent('flow', u['flow']);
       putIfPresent('encryption', u['encryption']);
       putIfPresent('seed', u['seed']);
+      putIfPresent('testpre', u['testpre']);
+      putIfPresent('testseed', u['testseed']);
       putEndpoint();
     case 'vmess':
       final u = _singleNestedUser(entry['users']);

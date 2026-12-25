@@ -10,6 +10,7 @@ import 'multi_ping_config.dart';
 import 'proxy_link.dart';
 import 'removed_tls_fields.dart';
 import 'rule_lists.dart';
+import 'xray_key_case.dart';
 
 class XrayRouteInfo {
   const XrayRouteInfo({
@@ -105,8 +106,7 @@ class CustomXrayConfig {
       return null;
     }
     if (decoded is! Map) return null;
-    final map = _asStringMap(decoded);
-    return _fromMap(map);
+    return _fromMap(canonicalXrayKeys(_asStringMap(decoded)));
   }
 
   static CustomXrayConfig? _fromMap(Map<String, dynamic> rawMap) {
@@ -618,21 +618,8 @@ class CustomXrayConfig {
       for (final o in _outboundsOf(json)) Map<String, dynamic>.of(o),
     ];
     _ensurePrimaryTag(outbounds);
-    final nonLocalTags = <String>{};
-    for (final o in outbounds) {
-      final tag = o['tag']?.toString().trim() ?? '';
-      if (tag.isEmpty) continue;
-      final proto = o['protocol']?.toString().toLowerCase() ?? '';
-      if (!_localOutboundProtocols.contains(proto)) {
-        nonLocalTags.add(tag);
-      }
-    }
-
-    final outboundsByTag = <String, Map<String, dynamic>>{
-      for (final o in outbounds)
-        if ((o['tag']?.toString().trim() ?? '').isNotEmpty)
-          o['tag'].toString().trim(): o,
-    };
+    final nonLocalTags = _proxyTags(outbounds);
+    final outboundsByTag = _outboundsByTag(outbounds);
 
     final routing = json['routing'];
     if (routing is Map) {
@@ -1459,17 +1446,7 @@ class CustomXrayConfig {
       for (final o in _outboundsOf(json)) Map<String, dynamic>.of(o),
     ];
     _ensurePrimaryTag(outbounds);
-    final out = <String>{};
-    for (final o in outbounds) {
-      final tag = _foldedFieldValue(o, 'tag')?.toString().trim() ?? '';
-      if (tag.isEmpty) continue;
-      final proto =
-          _foldedFieldValue(o, 'protocol')?.toString().toLowerCase() ?? '';
-      if (!_localOutboundProtocols.contains(proto)) {
-        out.add(tag);
-      }
-    }
-    return out;
+    return _proxyTags(outbounds);
   }
 
   bool get hasBalancerOrMultipleExits {
@@ -1494,18 +1471,8 @@ class CustomXrayConfig {
       for (final o in _outboundsOf(json)) Map<String, dynamic>.of(o),
     ];
     _ensurePrimaryTag(outbounds);
-    final outboundsByTag = <String, Map<String, dynamic>>{};
-    final proxyTags = <String>[];
-    for (final o in outbounds) {
-      final tag = o['tag']?.toString().trim() ?? '';
-      if (tag.isEmpty) continue;
-      outboundsByTag[tag] = o;
-      final proto = o['protocol']?.toString().toLowerCase() ?? '';
-      if (!_localOutboundProtocols.contains(proto) &&
-          !proxyTags.contains(tag)) {
-        proxyTags.add(tag);
-      }
-    }
+    final outboundsByTag = _outboundsByTag(outbounds);
+    final proxyTags = _proxyTags(outbounds).toList();
 
     final result = <XrayBalancerInfo>[];
     final claimed = <String>{};
@@ -1689,18 +1656,8 @@ class CustomXrayConfig {
         final lower = CoreConfigGuard.foldGoAsciiKey(k);
         return lower == 'observatory' || lower == 'burstobservatory';
       });
-    final local = <String>{
-      for (final o in _outboundsOf(copy))
-        if (_localOutboundProtocols.contains(
-          _foldedFieldValue(o, 'protocol')?.toString().toLowerCase(),
-        ))
-          _foldedFieldValue(o, 'tag')?.toString().trim() ?? '',
-    }..remove('');
-    final outboundsByTag = <String, Map<String, dynamic>>{
-      for (final o in _outboundsOf(copy))
-        if ((_foldedFieldValue(o, 'tag')?.toString().trim() ?? '').isNotEmpty)
-          _foldedFieldValue(o, 'tag')!.toString().trim(): o,
-    };
+    final local = _localTags(_outboundsOf(copy));
+    final outboundsByTag = _outboundsByTag(_outboundsOf(copy));
 
     final routingKey = CoreConfigGuard.foldedKeyOf(copy, 'routing');
     final routing = routingKey != null && copy[routingKey] is Map
@@ -1748,6 +1705,7 @@ class CustomXrayConfig {
         nextRules.add(rule);
       }
     }
+    _pinLoopbackDefaults(nextRules, outboundsByTag, local, target);
     if (!hasCatchAll && addCatchAll) {
       nextRules.add({
         'type': 'field',
@@ -1760,6 +1718,65 @@ class CustomXrayConfig {
     _removeOtherFoldedKeys(copy, 'routing');
     copy['routing'] = routing;
     return CustomXrayConfig._(copy);
+  }
+
+  // общее правило в loopback с частными правилами внутри не заменить целиком,
+  // закрепляем только остаток трафика, который дошёл бы до общего правила его входа
+  static void _pinLoopbackDefaults(
+    List<Map<String, dynamic>> rules,
+    Map<String, Map<String, dynamic>> outboundsByTag,
+    Set<String> local,
+    String target,
+  ) {
+    String? inboundOf(String tag) {
+      final node = outboundsByTag[tag];
+      if (node == null ||
+          _foldedFieldValue(node, 'protocol')?.toString().toLowerCase() !=
+              'loopback') {
+        return null;
+      }
+      final settings = _foldedFieldValue(node, 'settings');
+      if (settings is! Map) return null;
+      final inbound =
+          _foldedMapValue(settings, 'inboundtag')?.toString().trim() ?? '';
+      return inbound.isEmpty ? null : inbound;
+    }
+
+    String outOf(Map<String, dynamic> rule) =>
+        _foldedFieldValue(rule, 'outboundtag')?.toString().trim() ?? '';
+
+    final visited = <String>{};
+    final pending = [
+      for (final rule in rules)
+        if (_isCatchAll(rule)) ?inboundOf(outOf(rule)),
+    ];
+    while (pending.isNotEmpty) {
+      final inbound = pending.removeLast();
+      if (!visited.add(inbound)) continue;
+      for (var i = 0; i < rules.length; i++) {
+        final tags = _stringList(_foldedFieldValue(rules[i], 'inboundtag'));
+        if (!tags.contains(inbound)) continue;
+        final rest = Map<String, dynamic>.of(rules[i]);
+        _removeFoldedKeys(rest, 'inboundtag');
+        if (!_isCatchAll(rest)) continue;
+        final out = outOf(rest);
+        final next = inboundOf(out);
+        if (next != null) {
+          pending.add(next);
+        } else if (out.isNotEmpty && out != target && !local.contains(out)) {
+          // тот же вход может делить правило с чужим loopback, поэтому ставим своё выше
+          for (final key in const ['ruletag', 'outboundtag', 'balancertag']) {
+            _removeFoldedKeys(rest, key);
+          }
+          rules.insert(i, {
+            ...rest,
+            'inboundTag': [inbound],
+            'outboundTag': target,
+          });
+          i++;
+        }
+      }
+    }
   }
 
   // Не учитывать правила провайдера: уходят его сайты напрямую и в блок и его catch-all. Правила к его узлам
@@ -1775,11 +1792,7 @@ class CustomXrayConfig {
         if (item is Map) _asStringMap(item),
     ];
     final outbounds = _outboundsOf(json);
-    final outboundsByTag = <String, Map<String, dynamic>>{
-      for (final o in outbounds)
-        if ((_foldedFieldValue(o, 'tag')?.toString().trim() ?? '').isNotEmpty)
-          _foldedFieldValue(o, 'tag')!.toString().trim(): o,
-    };
+    final outboundsByTag = _outboundsByTag(outbounds);
     final local = <String>{
       for (final outbound in outbounds)
         if (const {
@@ -1787,11 +1800,9 @@ class CustomXrayConfig {
               'blackhole',
               'direct',
               'block',
-            }.contains(
-              _foldedFieldValue(outbound, 'protocol')?.toString().toLowerCase(),
-            ) &&
+            }.contains(_protocolOf(outbound)) &&
             !hasDialerProxy(outbound))
-          _foldedFieldValue(outbound, 'tag')?.toString().trim() ?? '',
+          _tagOf(outbound),
     }..remove('');
     for (final entry in outboundsByTag.entries) {
       final resolved = _resolveLoopbackExit(
@@ -1821,18 +1832,8 @@ class CustomXrayConfig {
     final catchAll = _rulesOf(routingMap)?.where(_isDefaultExitRule).firstOrNull;
     if (catchAll == null) return null;
     final outbounds = _outboundsOf(json);
-    final outboundsByTag = <String, Map<String, dynamic>>{
-      for (final o in outbounds)
-        if ((_foldedFieldValue(o, 'tag')?.toString().trim() ?? '').isNotEmpty)
-          _foldedFieldValue(o, 'tag')!.toString().trim(): o,
-    };
-    final local = <String>{
-      for (final o in outbounds)
-        if (_localOutboundProtocols.contains(
-          _foldedFieldValue(o, 'protocol')?.toString().toLowerCase(),
-        ))
-          _foldedFieldValue(o, 'tag')?.toString().trim() ?? '',
-    }..remove('');
+    final outboundsByTag = _outboundsByTag(outbounds);
+    final local = _localTags(outbounds);
     final outbound =
         _foldedFieldValue(catchAll, 'outboundtag')?.toString().trim() ?? '';
     if (outbound.isNotEmpty) {
@@ -1869,16 +1870,11 @@ class CustomXrayConfig {
         _foldedFieldValue(catchAll, 'outboundtag')?.toString().trim() ?? '';
     if (outbound.isEmpty) return false;
     final outbounds = _outboundsOf(json);
-    final outboundsByTag = <String, Map<String, dynamic>>{
-      for (final o in outbounds)
-        if ((_foldedFieldValue(o, 'tag')?.toString().trim() ?? '').isNotEmpty)
-          _foldedFieldValue(o, 'tag')!.toString().trim(): o,
-    };
+    final outboundsByTag = _outboundsByTag(outbounds);
     final loopback = _resolveLoopbackExit(routingMap, outboundsByTag, outbound);
     if (loopback != null) return loopback.isLocal;
     final target = outboundsByTag[outbound] ?? const {};
-    final proto =
-        _foldedFieldValue(target, 'protocol')?.toString().toLowerCase();
+    final proto = _protocolOf(target);
     return const {'freedom', 'blackhole', 'direct', 'block'}.contains(proto) &&
         !hasDialerProxy(target);
   }
@@ -1951,8 +1947,7 @@ class CustomXrayConfig {
     for (var step = 0; step < 32; step++) {
       final node = outboundsByTag[tag];
       if (node == null) return null;
-      final proto =
-          _foldedFieldValue(node, 'protocol')?.toString().toLowerCase() ?? '';
+      final proto = _protocolOf(node);
       if (proto != 'loopback') {
         if (!sawLoopback) return null;
         return (
@@ -2169,6 +2164,29 @@ class CustomXrayConfig {
         if (item is Map) _asStringMap(item),
     ];
   }
+
+  static String _tagOf(Map<String, dynamic> outbound) =>
+      _foldedFieldValue(outbound, 'tag')?.toString().trim() ?? '';
+
+  static String _protocolOf(Map<String, dynamic> outbound) =>
+      _foldedFieldValue(outbound, 'protocol')?.toString().toLowerCase() ?? '';
+
+  static Map<String, Map<String, dynamic>> _outboundsByTag(
+    List<Map<String, dynamic>> outbounds,
+  ) => {
+    for (final o in outbounds)
+      if (_tagOf(o).isNotEmpty) _tagOf(o): o,
+  };
+
+  static Set<String> _proxyTags(List<Map<String, dynamic>> outbounds) => {
+    for (final o in outbounds)
+      if (!_localOutboundProtocols.contains(_protocolOf(o))) _tagOf(o),
+  }..remove('');
+
+  static Set<String> _localTags(List<Map<String, dynamic>> outbounds) => {
+    for (final o in outbounds)
+      if (_localOutboundProtocols.contains(_protocolOf(o))) _tagOf(o),
+  }..remove('');
 
   static List<Map<String, dynamic>>? _rulesOf(Map<String, dynamic> routing) {
     final raw = _foldedFieldValue(routing, 'rules');

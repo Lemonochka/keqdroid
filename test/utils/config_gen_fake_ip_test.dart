@@ -251,7 +251,7 @@ void main() {
                     'rCode': 0,
                     'domain': ['only.example'],
                   },
-                  {'action': 'direct'},
+                  {'action': 'drop'},
                 ],
               },
             },
@@ -270,7 +270,7 @@ void main() {
           'rCode': 0,
           'domain': ['only.example'],
         },
-        {'action': 'direct'},
+        {'action': 'drop'},
       ]);
     });
 
@@ -289,7 +289,7 @@ void main() {
               'Settings': {
                 'Rules': [
                   {'Action': 'hijack', 'QType': '1,28'},
-                  {'Action': 'direct'},
+                  {'Action': 'drop'},
                 ],
               },
             },
@@ -300,13 +300,13 @@ void main() {
       final dnsOut = (c['outbounds'] as List)
           .cast<Map<String, dynamic>>()
           .firstWhere((o) => o['protocol'] == 'dns');
-      expect(dnsOut.containsKey('settings'), isFalse);
-      final settings = (dnsOut['Settings'] as Map).cast<String, dynamic>();
-      expect(settings.containsKey('rules'), isFalse);
-      expect(settings['Rules'], [
+      expect(dnsOut.containsKey('Settings'), isFalse);
+      final settings = (dnsOut['settings'] as Map).cast<String, dynamic>();
+      expect(settings.containsKey('Rules'), isFalse);
+      expect(settings['rules'], [
         {'action': 'return', 'qType': '28', 'rCode': 0},
-        {'Action': 'hijack', 'QType': '1'},
-        {'Action': 'direct'},
+        {'action': 'hijack', 'qType': '1'},
+        {'action': 'drop'},
       ]);
     });
   });

@@ -365,6 +365,50 @@ void main() {
         },
       );
 
+      group('страна выхода при включённых правилах провайдера', () {
+        Map<String, dynamic> probe(
+          Map<String, dynamic> catchAll, [
+          AppSettings settings = const AppSettings(),
+        ]) => tagged(rulesOf(catchAll, settings), 'exit-ip-probe');
+
+        test('идёт через балансировщик, как и трафик', () {
+          final rule = probe(toBalancer);
+          expect(rule['balancerTag'], 'auto-lb');
+          expect(rule.containsKey('outboundTag'), isFalse);
+        });
+
+        test('идёт через другой сервер, если туда ведёт общее правило', () {
+          final rule = probe(const {
+            'network': 'tcp,udp',
+            'outboundTag': 'auto-2',
+          });
+          expect(rule['outboundTag'], 'auto-2');
+          expect(rule.containsKey('balancerTag'), isFalse);
+        });
+
+        test('остаётся на главном сервере', () {
+          for (final catchAll in const [
+            {'network': 'tcp,udp', 'outboundTag': 'auto'},
+            {
+              'domain': ['domain:only.example'],
+              'balancerTag': 'auto-lb',
+            },
+          ]) {
+            final rule = probe(catchAll);
+            expect(rule['outboundTag'], 'auto', reason: '$catchAll');
+            expect(rule.containsKey('balancerTag'), isFalse);
+          }
+        });
+
+        test('свои proxy-домены по-прежнему идут на главный сервер', () {
+          final rules = rulesOf(
+            toBalancer,
+            const AppSettings(proxyRules: 'vpn.example'),
+          );
+          expect(tagged(rules, 'user-proxy-domains')['outboundTag'], 'auto');
+        });
+      });
+
       test('другой его сервер', () {
         final rules = rulesOf(const {
           'port': '0-65535',
@@ -403,8 +447,11 @@ void main() {
             own.copyWith(ignoreProviderRules: false),
           );
           expect(
-            rules.where((r) => r['balancerTag'] == 'auto-lb').single['ruleTag'],
-            isNull,
+            [
+              for (final r in rules)
+                if (r['balancerTag'] == 'auto-lb') r['ruleTag'],
+            ],
+            ['exit-ip-probe', null],
           );
           expect(tagged(rules, 'final')['outboundTag'], 'auto');
         },
