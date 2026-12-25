@@ -162,7 +162,7 @@ String? _portsText(TrafficRoute route) {
   ].join(', ');
 }
 
-// не plural: gen-l10n сводит =1 и русское one в один вариант, и диапазон из 21 порта стал бы «порт»
+// не plural: gen-l10n сводит =1 и русское one в один вариант, и диапазон из 21 порта стал бы "порт"
 String _portsLabel(AppLocalizations l10n, TrafficRoute route, String ports) {
   final count = (routePortRanges(route.ports) ?? const []).fold(
     0,
@@ -234,7 +234,7 @@ extension on String {
   String nonEmptyOr(String fallback) => isEmpty ? fallback : this;
 }
 
-// под кнопкой «Новый профиль» не должна прятаться последняя строка
+// под кнопкой "Новый профиль" не должна прятаться последняя строка
 const _fabClearance = 96.0;
 
 class _RoutingScreen extends ConsumerStatefulWidget {
@@ -328,7 +328,7 @@ class _RoutingScreenState extends ConsumerState<_RoutingScreen> {
     }
   }
 
-  // строки ленивые: под длинным «Основным» карточки ещё нет, до неё листаем экранами
+  // строки ленивые: под длинным "Основным" карточки ещё нет, до неё листаем экранами
   Future<void> _revealFocused() async {
     final anchor = _scrollAnchorKey.currentContext ?? _mainKey.currentContext;
     if (anchor == null) return;
@@ -368,7 +368,7 @@ class _RoutingScreenState extends ConsumerState<_RoutingScreen> {
         vpnStatus == VpnStatus.connected || vpnStatus == VpnStatus.connecting;
     final routesAsync = ref.watch(routesProvider);
     final profilesAsync = ref.watch(routingProfilesProvider);
-    // до загрузки карточек нет: «Основной» вырастал из пустого анимацией, и прокрутка к профилю промахивалась
+    // до загрузки карточек нет: "Основной" вырастал из пустого анимацией, и прокрутка к профилю промахивалась
     final loaded = routesAsync.hasValue && profilesAsync.hasValue;
     final routes = routesAsync.value ?? const <TrafficRoute>[];
     final profiles = profilesAsync.value ?? const <RoutingProfile>[];
@@ -653,7 +653,7 @@ class _RoutingScreenState extends ConsumerState<_RoutingScreen> {
             child: _ProfileCard(
               key: const ValueKey('routing-profile-main'),
               title: l10n.routingProfileMain,
-              // счёт своей строкой: «Все» и «Остальные» разной длины, и переключатель
+              // счёт своей строкой: "Все" и "Остальные" разной длины, и переключатель
               // чужого профиля перекидывал хвост строки туда-обратно
               summary: mainExpanded
                   ? mainScope
@@ -936,7 +936,7 @@ class _ReorderableRouteGroup extends StatefulWidget {
   final List<TrafficRoute> routes;
   final Widget Function(TrafficRoute route) tile;
 
-  // «Всё остальное» и «Новый маршрут»: стоят под списком и не переносятся
+  // "Всё остальное" и "Новый маршрут": стоят под списком и не переносятся
   final List<Widget> fixed;
 
   final void Function(int from, int to) onMove;

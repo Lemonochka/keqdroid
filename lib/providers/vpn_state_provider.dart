@@ -948,7 +948,7 @@ class VpnStateNotifier extends AsyncNotifier<VpnState> {
       server,
     );
     final saved = await storage.getSettings();
-    // «Всё остальное» профиля только в эту сессию: на диск настройки пишет лишь _saveDuringConnect
+    // "Всё остальное" профиля только в эту сессию: на диск настройки пишет лишь _saveDuringConnect
     final stored = profile == null
         ? saved
         : saved.copyWith(finalOutbound: profile.finalOutbound);

@@ -8,7 +8,7 @@ String _updatePromptLabel(AppLocalizations l10n, int days) => switch (days) {
   _ => l10n.behaviourEvery3Days,
 };
 
-// в подписи значение стоит посреди фразы: «Обновления: раз в 3 дня»
+// в подписи значение стоит посреди фразы: "Обновления: раз в 3 дня"
 String _lowerFirst(String s) =>
     s.isEmpty ? s : s[0].toLowerCase() + s.substring(1);
 

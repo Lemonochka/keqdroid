@@ -61,7 +61,7 @@ String _finalLabel(AppLocalizations l10n, String finalOutbound) =>
       _ => l10n.routeToVpn,
     };
 
-// «Основной» раскрыт, пока его не свернули, остальные наоборот
+// "Основной" раскрыт, пока его не свернули, остальные наоборот
 const _mainProfileKey = '';
 
 bool _profileExpanded(Map<String, bool> state, String key) =>
@@ -135,7 +135,7 @@ class _ProfileCard extends StatelessWidget {
   final List<Widget> body;
   final List<String> chips;
 
-  // null у «Основного»: его нельзя выключить
+  // null у "Основного": его нельзя выключить
   final bool? enabled;
   final ValueChanged<bool>? onEnabled;
   final Widget? menu;

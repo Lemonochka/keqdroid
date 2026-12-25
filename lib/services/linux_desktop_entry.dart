@@ -19,7 +19,7 @@ class LinuxDesktopEntry {
 
   static const marker = 'X-KeqDroid-AppImage=true';
 
-  // кнопки «Добавить в keqdroid» на страницах подписок, тот же список схем в tool/package_linux.sh
+  // кнопки "Добавить в keqdroid" на страницах подписок, тот же список схем в tool/package_linux.sh
   static const mimeTypes = 'x-scheme-handler/keqdroid;x-scheme-handler/keqdis;';
 
   @visibleForTesting

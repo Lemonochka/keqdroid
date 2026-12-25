@@ -52,7 +52,7 @@ const _xmux = <(String, _Kind)>[
 ];
 
 // extra XHTTP полями вместо одной строки JSON. строка остаётся источником: пока поля не трогали, она уходит
-// в ссылку байт в байт, а ключи, которых тут нет (headers, downloadSettings), живут в «остальном» как есть
+// в ссылку байт в байт, а ключи, которых тут нет (headers, downloadSettings), живут в "остальном" как есть
 class XhttpExtraFields extends StatefulWidget {
   const XhttpExtraFields({
     super.key,
@@ -108,7 +108,7 @@ class _XhttpExtraFieldsState extends State<XhttpExtraFields> {
   @override
   void didUpdateWidget(XhttpExtraFields old) {
     super.didUpdateWidget(old);
-    // чужая правка (переход из «Текста») пересобирает поля; своя пришла бы тем же текстом
+    // чужая правка (переход из "Текста") пересобирает поля; своя пришла бы тем же текстом
     if (widget.json != _emitted && widget.json != old.json) _load(widget.json);
   }
 

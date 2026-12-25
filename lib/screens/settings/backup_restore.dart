@@ -161,7 +161,7 @@ class _BackupRestoreScreenState extends ConsumerState<_BackupRestoreScreen> {
   bool get _canScan =>
       !PlatformBootstrap.isDesktop && !PlatformBootstrap.isTelevision;
 
-  // вид шторки тот же, что у меню «Добавить» на вкладке серверов
+  // вид шторки тот же, что у меню "Добавить" на вкладке серверов
   void _showTransferSheet() {
     unawaited(
       showModalBottomSheet<void>(

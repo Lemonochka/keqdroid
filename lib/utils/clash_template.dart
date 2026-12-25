@@ -11,7 +11,7 @@ import 'vpn_core_support.dart';
 enum ClashMemberKind { node, group, direct, block, other }
 
 // шаблон написан для mihomo: его серверы исполняет mihomo при любом ядре в настройках, как готовый конфиг Clash.
-// «Не учитывать правила провайдера» выключает шаблон целиком, как и профиль от провайдера, и ядро снова из настроек
+// "Не учитывать правила провайдера" выключает шаблон целиком, как и профиль от провайдера, и ядро снова из настроек
 bool clashTemplateApplies(AppSettings settings) =>
     !settings.ignoreProviderRules && mihomoShipsHere;
 

@@ -104,7 +104,7 @@ part 'servers/server_plaque.dart';
 part 'servers/template_groups.dart';
 part 'servers/connect_rehearsal.dart';
 
-// с выбранным сервером состояние показывает плашка, сюда доходят ошибка и «нет сервера»
+// с выбранным сервером состояние показывает плашка, сюда доходят ошибка и "нет сервера"
 Widget _serversStatusText(
   BuildContext context,
   VpnStatus status,
@@ -1014,7 +1014,7 @@ class _ServersTabState extends ConsumerState<ServersTab>
     await _importQrText(ctx, raw);
   }
 
-  // экран и картинка на ПК: вид шторки тот же, что у меню «Добавить»
+  // экран и картинка на ПК: вид шторки тот же, что у меню "Добавить"
   Future<void> _showDesktopQrSheet(BuildContext ctx) async {
     final screenWorks = await ScreenQrCapture.available();
     if (!ctx.mounted) return;

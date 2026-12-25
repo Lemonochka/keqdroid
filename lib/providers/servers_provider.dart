@@ -313,7 +313,7 @@ class ServersNotifier extends Notifier<ServersState> {
   }
 
   // пометка видна сразу, а на диск уходит одной записью, когда нажатия стихнут: запись
-  // переписывает все серверы (у неё 156, 190 КБ JSON, на Pixel 6a 40–80 мс), и каждое
+  // переписывает все серверы (156 штук, 190 КБ JSON, на Pixel 6a 40-80 мс), и каждое
   // нажатие туда-обратно дёргало анимацию
   void toggleAutoSkip(String id) {
     final idx = state.servers.indexWhere((s) => s.id == id);

@@ -43,6 +43,7 @@ import 'package:keqdroid/services/linux_firewall.dart';
 import 'package:keqdroid/services/macos_autostart.dart';
 import 'package:keqdroid/services/settings_backup_service.dart';
 import 'package:keqdroid/services/backup_transfer.dart';
+import 'package:keqdroid/services/tv_handoff.dart' show findLanAddress;
 import 'package:keqdroid/screens/backup_transfer_flow.dart';
 import 'package:keqdroid/screens/backup_transfer_screen.dart';
 import 'package:keqdroid/services/vpn_engine.dart';

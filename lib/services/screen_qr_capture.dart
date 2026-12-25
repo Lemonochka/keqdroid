@@ -126,7 +126,7 @@ class ScreenQrCapture {
     }
   }
 
-  // снимок портала ложится файлом (у GNOME в «Изображения»), он нужен был только нам
+  // снимок портала ложится файлом (у GNOME в "Изображения"), он нужен был только нам
   static Future<GrayImage?> _readPortalShot(String path) async {
     final file = File(path);
     try {

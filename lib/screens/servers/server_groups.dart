@@ -303,7 +303,7 @@ const _listTopPadding = 22.0;
 class _ListEdgeFade extends StatefulWidget {
   const _ListEdgeFade({this.underPanel = false, required this.child});
 
-  // над списком панель «Модерна»: верх тает по её контуру со скруглёнными углами
+  // над списком панель "Модерна": верх тает по её контуру со скруглёнными углами
   final bool underPanel;
   final Widget child;
 
@@ -1511,10 +1511,8 @@ class _SubCardState extends ConsumerState<_SubCard>
     return _groupIds = {for (final s in source) s.id};
   }
 
-  // Пинг раз в 200 мс перестраивает группу целиком. Плитка, у которой ничего не поменялось, уходит прежним
-  // виджетом и не собирается заново, свой пинг она и так слушает сама
-  // Запас на несколько экранов, в том числе в сетке. Иначе после длинной
-  // прокрутки в каждой группе оставались все просмотренные плитки с колбэками.
+  // пинг раз в 200 мс перестраивает группу целиком, поэтому плитка без изменений уходит прежним виджетом.
+  // запас на несколько экранов: иначе после длинной прокрутки копились все просмотренные плитки с колбэками
   static const _tileCacheLimit = 128;
   final _tiles = <String, ({Object inputs, Widget tile})>{};
   List<ServerItem> _shown = const [];

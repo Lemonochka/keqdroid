@@ -470,7 +470,7 @@ class UpdateService {
     return null;
   }
 
-  // без установщика в релизе установленная копия возьмёт zip: обновится, хоть версия в «Приложениях» и отстанет
+  // без установщика в релизе установленная копия возьмёт zip: обновится, хоть версия в "Приложениях" и отстанет
   static Map<String, dynamic>? _findWindowsAsset(
     List<Object?>? assets, {
     bool installed = false,

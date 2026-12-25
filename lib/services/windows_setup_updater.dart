@@ -6,7 +6,7 @@ import 'package:path/path.dart' as p;
 
 import 'windows_desktop_service.dart';
 
-// установленная копия обновляется своим установщиком, иначе версия в «Приложениях» застряла бы на старой
+// установленная копия обновляется своим установщиком, иначе версия в "Приложениях" застряла бы на старой
 class WindowsSetupUpdater {
   WindowsSetupUpdater._();
 

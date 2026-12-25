@@ -114,7 +114,7 @@ class QrImageDecoder {
   }
 
   // zxing2 0.2.4 отдаёт декодеру байты со знаком (Int8List), и каждый байт за 0x7F становится U+FFFD:
-  // кириллица в имени сервера читалась «�����». исходные байты сегментов лежат в метаданных
+  // кириллица в имени сервера читалась ромбиками. исходные байты сегментов лежат в метаданных
   @visibleForTesting
   static String restoreByteSegments(String text, Object? segments) {
     if (!text.contains('�') || segments is! List) return text;

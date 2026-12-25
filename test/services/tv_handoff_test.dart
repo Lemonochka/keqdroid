@@ -93,6 +93,69 @@ void main() {
       );
     });
 
+    // снято с живого ПК: адаптер VirtualBox называется просто Ethernet 3
+    const pc = [
+      (name: 'Tailscale', address: '100.114.15.114'),
+      (name: 'Ethernet 3', address: '192.168.56.1'),
+      (name: 'Ethernet 2', address: '192.168.1.190'),
+      (name: 'vEthernet (WSL (Hyper-V firewall))', address: '172.24.208.1'),
+    ];
+
+    test('берётся адрес той сети, через которую ПК выходит в интернет', () {
+      expect(
+        pickLanAddress(
+          pc,
+          homeSubnets: homeSubnetsOf(
+            'eth|guid=0-0|sub=192.168.1.0/24|gw=192.168.1.1',
+          ),
+        ),
+        '192.168.1.190',
+      );
+    });
+
+    test('мост Hyper-V годится, если интернет идёт через него', () {
+      expect(
+        pickLanAddress(
+          const [
+            (name: 'Ethernet 3', address: '192.168.56.1'),
+            (name: 'vEthernet (External)', address: '10.1.130.7'),
+          ],
+          homeSubnets: homeSubnetsOf('eth|guid=0|sub=10.1.128.0/20|gw='),
+        ),
+        '10.1.130.7',
+      );
+    });
+
+    test('подсеть неизвестна или чужая: выбор по имени, как раньше', () {
+      for (final tag in [null, '', 'cell', 'eth|guid=0|sub=|gw=', 'x|sub=a/b']) {
+        expect(
+          pickLanAddress(pc, homeSubnets: homeSubnetsOf(tag)),
+          '192.168.56.1',
+          reason: '$tag',
+        );
+      }
+      expect(
+        pickLanAddress(pc, homeSubnets: const ['10.9.0.0/16']),
+        '192.168.56.1',
+      );
+    });
+
+    test('публичный адрес только по просьбе и не с туннеля', () {
+      const office = [
+        (name: 'tun-keqdis', address: '172.19.0.1'),
+        (name: 'Ethernet', address: '203.0.113.7'),
+      ];
+      expect(pickLanAddress(office), isNull);
+      expect(pickLanAddress(office, allowPublic: true), '203.0.113.7');
+      expect(
+        pickLanAddress(const [
+          (name: 'Ethernet', address: '203.0.113.7'),
+          (name: 'Wi-Fi', address: '192.168.1.5'),
+        ], allowPublic: true),
+        '192.168.1.5',
+      );
+    });
+
     test('кабель годится так же, как Wi-Fi', () {
       expect(
         pickLanAddress([(name: 'eth0', address: '10.0.2.15')]),

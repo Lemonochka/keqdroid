@@ -3,7 +3,7 @@ import 'package:uuid/uuid.dart';
 import 'app_settings.dart';
 import 'traffic_route.dart';
 
-// «Основной» профиль не здесь: это маршруты из keqdis_routes и finalOutbound настроек
+// "Основной" профиль не здесь: это маршруты из keqdis_routes и finalOutbound настроек
 class RoutingProfile {
   const RoutingProfile({
     required this.id,

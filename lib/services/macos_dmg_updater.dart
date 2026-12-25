@@ -55,9 +55,7 @@ class MacosDmgUpdater {
     await AppLogger.instance.flush();
   }
 
-  /// Resolves the running `.app` bundle path when it is a regular installed
-  /// bundle that can safely be replaced in place (excludes mounted `/Volumes/`
-  /// images, Gatekeeper `/AppTranslocation/`, and symlinked bundles).
+  // образ в /Volumes, копию Gatekeeper из /AppTranslocation и симлинк заменить на месте нельзя
   static String? currentAppBundlePath({String? resolvedExecutable}) {
     final exe = p.normalize(resolvedExecutable ?? executablePath());
     final macosDir = p.dirname(exe);
@@ -88,9 +86,7 @@ class MacosDmgUpdater {
     }
   }
 
-  /// Returns the target `.app` bundle path if we have permissions to replace
-  /// it silently without elevating, or `null` if we should fall back to
-  /// opening the `.dmg` in Finder.
+  // null: без прав администратора не заменить, тогда dmg открывается в Finder
   static String? resolveWritableTarget({String? resolvedExecutable}) {
     final bundle = currentAppBundlePath(resolvedExecutable: resolvedExecutable);
     if (bundle == null) return null;
@@ -102,7 +98,6 @@ class MacosDmgUpdater {
     return bundle;
   }
 
-  /// Finds the `.app` payload inside a mounted `.dmg` directory.
   @visibleForTesting
   static String? findAppBundleInMount(Directory mountDir) {
     final preferred = Directory(p.join(mountDir.path, appBundleName));
@@ -128,12 +123,7 @@ class MacosDmgUpdater {
     return exe.existsSync() && plist.existsSync();
   }
 
-  /// Applies a verified `.dmg` update in place and relaunches the app.
-  ///
-  /// Returns `false` if in-place replacement is not applicable (for example,
-  /// running from a read-only `/Volumes/` image, Gatekeeper App Translocation,
-  /// or a non-writable directory), so the caller can fall back to opening the
-  /// `.dmg` normally.
+  // false: заменить на месте нельзя, вызывающий откроет dmg обычным способом
   static Future<bool> applyDmgUpdate({
     required String dmgPath,
     Future<void> Function()? beforeRestart,

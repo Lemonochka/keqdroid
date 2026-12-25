@@ -601,7 +601,7 @@ class SubscriptionsNotifier extends AsyncNotifier<List<Subscription>> {
     if (ref.mounted) ref.invalidate(liveTemplateGroupsProvider(id));
   }
 
-  // «Automatically» в url-test: закрепление снимается и в ядре, иначе оно держалось бы до переподключения
+  // "Automatically" в url-test: закрепление снимается и в ядре, иначе оно держалось бы до переподключения
   Future<void> unpinGroup(String id, String group) async {
     if (!await _saveGroupChoice(id, group, null) || !ref.mounted) return;
     if (!_templateRunsLive(id)) return;

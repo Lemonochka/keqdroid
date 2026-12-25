@@ -4,6 +4,8 @@ import 'dart:io';
 import 'dart:math';
 import 'dart:typed_data';
 
+import '../platform/vpn_native_bridge.dart';
+
 // единственный HTTP приложения мимо локального инбаунда: телевизор в той же Wi-Fi, с выхода VPN её не видно
 
 class TvPairing {
@@ -58,7 +60,17 @@ bool isPrivateIpv4(String host) {
 }
 
 // у туннеля тоже частный адрес, но телефону до него не достучаться; на ПК так же с адаптерами WSL, Hyper-V, Docker и виртуалок
-String? pickLanAddress(Iterable<({String name, String address})> candidates) {
+String? pickLanAddress(
+  Iterable<({String name, String address})> candidates, {
+  Iterable<String> homeSubnets = const [],
+  bool allowPublic = false,
+}) {
+  for (final c in candidates) {
+    if ((allowPublic || isPrivateIpv4(c.address)) &&
+        homeSubnets.any((s) => _inSubnet(c.address, s))) {
+      return c.address;
+    }
+  }
   const tunnels = [
     'tun',
     'ppp',
@@ -80,12 +92,15 @@ String? pickLanAddress(Iterable<({String name, String address})> candidates) {
     'hyper-v',
     'loopback',
   ];
-  final usable = [
+  final reachable = [
     for (final c in candidates)
-      if (isPrivateIpv4(c.address) &&
-          !tunnels.any((t) => c.name.toLowerCase().startsWith(t)))
-        c,
+      if (!tunnels.any((t) => c.name.toLowerCase().startsWith(t))) c,
   ];
+  final private = [
+    for (final c in reachable)
+      if (isPrivateIpv4(c.address)) c,
+  ];
+  final usable = private.isEmpty && allowPublic ? reachable : private;
   // wlan0/eth0 у Android, Wi-Fi/Ethernet у Windows, wlp/enp/eno у Linux
   int rank(String name) {
     final n = name.toLowerCase();
@@ -97,15 +112,53 @@ String? pickLanAddress(Iterable<({String name, String address})> candidates) {
   return usable.isEmpty ? null : usable.first.address;
 }
 
-Future<String?> findLanAddress() async {
+bool _inSubnet(String address, String subnet) {
+  final slash = subnet.indexOf('/');
+  if (slash < 0) return false;
+  final ip = InternetAddress.tryParse(address);
+  final net = InternetAddress.tryParse(subnet.substring(0, slash));
+  final bits = int.tryParse(subnet.substring(slash + 1));
+  if (ip == null || net == null || bits == null || bits < 1 || bits > 32) {
+    return false;
+  }
+  if (ip.type != InternetAddressType.IPv4 ||
+      net.type != InternetAddressType.IPv4) {
+    return false;
+  }
+  int value(InternetAddress a) => a.rawAddress.fold(0, (v, b) => v << 8 | b);
+  return value(ip) >> (32 - bits) == value(net) >> (32 - bits);
+}
+
+// подсети адаптера, через который ПК выходит в сеть, из строки GetPhysicalNetworkFingerprint
+List<String> homeSubnetsOf(String? networkTag) {
+  for (final part in (networkTag ?? '').split('|')) {
+    if (part.startsWith('sub=')) {
+      return part.substring(4).split(',').where((s) => s.isNotEmpty).toList();
+    }
+  }
+  return const [];
+}
+
+Future<String?> findLanAddress({bool allowPublic = false}) async {
   final interfaces = await NetworkInterface.list(
     type: InternetAddressType.IPv4,
     includeLoopback: false,
   );
-  return pickLanAddress([
-    for (final i in interfaces)
-      for (final a in i.addresses) (name: i.name, address: a.address),
-  ]);
+  // адаптер VirtualBox в Windows бывает назван просто Ethernet 3, по имени его не отсеять
+  final networkTag = Platform.isWindows
+      ? await VpnNativeBridge.physicalNetworkTag().timeout(
+          const Duration(seconds: 1),
+          onTimeout: () => null,
+        )
+      : null;
+  return pickLanAddress(
+    [
+      for (final i in interfaces)
+        for (final a in i.addresses) (name: i.name, address: a.address),
+    ],
+    homeSubnets: homeSubnetsOf(networkTag),
+    allowPublic: allowPublic,
+  );
 }
 
 // идентичность не передаём: телевизор другое устройство

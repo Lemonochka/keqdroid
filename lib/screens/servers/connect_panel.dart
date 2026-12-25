@@ -1,6 +1,6 @@
 part of '../servers_tab.dart';
 
-// режим «Модерн»: всё из шапки над списком собрано в одну панель, кнопка справа
+// режим "Модерн": всё из шапки над списком собрано в одну панель, кнопка справа
 class _ModernConnectPanel extends ConsumerWidget {
   const _ModernConnectPanel({
     required this.waveCtrl,

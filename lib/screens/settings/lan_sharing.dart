@@ -51,29 +51,8 @@ class _LanSharingCardState extends ConsumerState<_LanSharingCard> {
 
   Future<void> _fetchLocalIp() async {
     try {
-      final interfaces = await NetworkInterface.list(
-        type: InternetAddressType.IPv4,
-        includeLoopback: false,
-      );
-      for (final iface in interfaces) {
-        for (final addr in iface.addresses) {
-          if (!addr.isLoopback &&
-              (addr.address.startsWith('192.168') ||
-                  addr.address.startsWith('10.') ||
-                  addr.address.startsWith('172.'))) {
-            if (mounted) setState(() => _localIp = addr.address);
-            return;
-          }
-        }
-      }
-      for (final iface in interfaces) {
-        for (final addr in iface.addresses) {
-          if (!addr.isLoopback) {
-            if (mounted) setState(() => _localIp = addr.address);
-            return;
-          }
-        }
-      }
+      final address = await findLanAddress(allowPublic: true);
+      if (mounted) setState(() => _localIp = address);
     } catch (e) {
       AppLogger.instance.debug(
         'Local address for LAN sharing not found',

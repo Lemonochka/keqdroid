@@ -339,7 +339,7 @@ class _UpdateDialogState extends ConsumerState<_UpdateDialog> {
               ),
             ),
             // процент живёт под полосой, а ширина кнопки держит обе подписи: при крупном
-            // шрифте и смене «Обновить» на «Отмена» ряд кнопок не прыгает
+            // шрифте и смене "Обновить" на "Отмена" ряд кнопок не прыгает
             child: _StableActionLabel(
               active: showCancel ? cancelLabel : primaryLabel,
               other: showCancel ? primaryLabel : cancelLabel,
