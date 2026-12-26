@@ -1646,6 +1646,54 @@ class AppLocalizationsFa extends AppLocalizations {
   String get behaviourEveryWeek => 'هر هفته';
 
   @override
+  String get behaviourAutoSelectSection => 'انتخاب خودکار سرور';
+
+  @override
+  String get behaviourAutoSelectSpeed => 'سرعت واکنش';
+
+  @override
+  String get behaviourAutoSelectCalm => 'آرام';
+
+  @override
+  String get behaviourAutoSelectNormal => 'معمولی';
+
+  @override
+  String get behaviourAutoSelectFast => 'سریع';
+
+  @override
+  String get behaviourAutoSelectCalmHint => 'کمتر بررسی می‌کند و کمتر جابه‌جا می‌شود تا باتری ذخیره شود.';
+
+  @override
+  String get behaviourAutoSelectNormalHint => 'تعادل بین سرعت و پایداری. این حالت پیش‌فرض است.';
+
+  @override
+  String get behaviourAutoSelectFastHint => 'اختلال را زودتر تشخیص می‌دهد و سریع‌تر سرور را عوض می‌کند. ممکن است جابه‌جایی بیشتر و مصرف باتری کمی بالاتر باشد.';
+
+  @override
+  String get behaviourAutoSelectCustom => 'تنظیم دستی';
+
+  @override
+  String get behaviourAutoSelectCustomSubtitle => 'مقادیر دلخواه به ثانیه';
+
+  @override
+  String get behaviourAutoSelectCustomActive => 'اکنون فعال است';
+
+  @override
+  String get behaviourAutoSelectCustomHint => 'مقادیر زیر فعال هستند. انتخاب یک حالت از بالا تنظیمات آماده را برمی‌گرداند.';
+
+  @override
+  String get behaviourAutoSelectTimeout => 'مهلت پاسخ';
+
+  @override
+  String get behaviourAutoSelectSilence => 'سکوت هنگام باز بودن برنامه';
+
+  @override
+  String get behaviourAutoSelectProbe => 'بررسی در پس‌زمینه';
+
+  @override
+  String get behaviourAutoSelectQuiet => 'مکث پس از بررسی';
+
+  @override
   String get settingsLanguageSystem => 'پیش‌فرض سیستم';
 
   @override

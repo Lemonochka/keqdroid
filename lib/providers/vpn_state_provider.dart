@@ -374,6 +374,14 @@ class VpnStateNotifier extends AsyncNotifier<VpnState> {
       (_, next) => _onAutoSelectSubscriptions(next),
       fireImmediately: true,
     );
+    final autoSelectPace = ref.container.listen<AutoSelectPace?>(
+      settingsNotifierProvider.select((a) {
+        final s = a.value;
+        return s == null ? null : AutoSelectPace.fromSettings(s);
+      }),
+      (_, next) => _autoSelect.setPace(next ?? AutoSelectPace.normal),
+      fireImmediately: true,
+    );
     ProviderSubscription<bool>? desktopTraySub;
     ProviderSubscription<bool>? desktopLifecycleSub;
     if (!Platform.isAndroid) {
@@ -403,6 +411,7 @@ class VpnStateNotifier extends AsyncNotifier<VpnState> {
     }
     ref.onDispose(() {
       autoSelectSubscriptions.close();
+      autoSelectPace.close();
       desktopTraySub?.close();
       desktopLifecycleSub?.close();
       if (localProxyCredentialsSync == syncSocksCredentialsFromService) {

@@ -1,3 +1,93 @@
+import '../models/app_settings.dart';
+
+final class AutoSelectPace {
+  const AutoSelectPace({
+    required this.judgeTimeoutSeconds,
+    required this.silentSecondsBeforeCheck,
+    required this.desktopSilentSecondsBeforeCheck,
+    required this.probeEvery,
+    required this.quietAfterCheck,
+  });
+
+  final int judgeTimeoutSeconds;
+  final int silentSecondsBeforeCheck;
+  final int desktopSilentSecondsBeforeCheck;
+  final Duration probeEvery;
+  final Duration quietAfterCheck;
+
+  static const calm = AutoSelectPace(
+    judgeTimeoutSeconds: 5,
+    silentSecondsBeforeCheck: 4,
+    desktopSilentSecondsBeforeCheck: 8,
+    probeEvery: Duration(seconds: 60),
+    quietAfterCheck: Duration(seconds: 30),
+  );
+
+  static const normal = AutoSelectPace(
+    judgeTimeoutSeconds: AutoSelectWatchdog.judgeTimeoutSeconds,
+    silentSecondsBeforeCheck: AutoSelectWatchdog.silentSecondsBeforeCheck,
+    desktopSilentSecondsBeforeCheck:
+        AutoSelectWatchdog.desktopSilentSecondsBeforeCheck,
+    probeEvery: AutoSelectWatchdog.probeEvery,
+    quietAfterCheck: AutoSelectWatchdog.quietAfterCheck,
+  );
+
+  static const fast = AutoSelectPace(
+    judgeTimeoutSeconds: 3,
+    silentSecondsBeforeCheck: 1,
+    desktopSilentSecondsBeforeCheck: 2,
+    probeEvery: Duration(seconds: 10),
+    quietAfterCheck: Duration(seconds: 5),
+  );
+
+  static AutoSelectPace fromSetting(String speed) => switch (speed) {
+    AppSettings.autoSelectSpeedCalm => calm,
+    AppSettings.autoSelectSpeedFast => fast,
+    _ => normal,
+  };
+
+  static AutoSelectPace fromSettings(AppSettings settings) {
+    if (!settings.autoSelectCustom) return fromSetting(settings.autoSelectSpeed);
+    return AutoSelectPace(
+      judgeTimeoutSeconds: settings.autoSelectTimeoutSeconds,
+      silentSecondsBeforeCheck: settings.autoSelectSilenceSeconds,
+      desktopSilentSecondsBeforeCheck: settings.autoSelectSilenceSeconds,
+      probeEvery: Duration(seconds: settings.autoSelectProbeSeconds),
+      quietAfterCheck: Duration(seconds: settings.autoSelectQuietSeconds),
+    );
+  }
+
+  bool trafficStalled(int silentSeconds, {bool desktop = false}) =>
+      silentSeconds >=
+      (desktop ? desktopSilentSecondsBeforeCheck : silentSecondsBeforeCheck);
+
+  Duration quietAfterRound({required int deadRounds}) =>
+      AutoSelectWatchdog.quietAfterRound(
+        deadRounds: deadRounds,
+        baseQuiet: quietAfterCheck,
+      );
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is AutoSelectPace &&
+          judgeTimeoutSeconds == other.judgeTimeoutSeconds &&
+          silentSecondsBeforeCheck == other.silentSecondsBeforeCheck &&
+          desktopSilentSecondsBeforeCheck ==
+              other.desktopSilentSecondsBeforeCheck &&
+          probeEvery == other.probeEvery &&
+          quietAfterCheck == other.quietAfterCheck;
+
+  @override
+  int get hashCode => Object.hash(
+    judgeTimeoutSeconds,
+    silentSecondsBeforeCheck,
+    desktopSilentSecondsBeforeCheck,
+    probeEvery,
+    quietAfterCheck,
+  );
+}
+
 abstract final class AutoSelectWatchdog {
   static const listenEvery = Duration(seconds: 1);
 
@@ -55,9 +145,12 @@ abstract final class AutoSelectWatchdog {
     return inWindow.length < maxSwitchesPerWindow;
   }
 
-  static Duration quietAfterRound({required int deadRounds}) {
-    if (deadRounds <= 0) return quietAfterCheck;
-    final grown = quietAfterCheck * (1 << (deadRounds - 1).clamp(0, 6));
+  static Duration quietAfterRound({
+    required int deadRounds,
+    Duration baseQuiet = quietAfterCheck,
+  }) {
+    if (deadRounds <= 0) return baseQuiet;
+    final grown = baseQuiet * (1 << (deadRounds - 1).clamp(0, 6));
     return grown > deadZoneQuietMax ? deadZoneQuietMax : grown;
   }
 }

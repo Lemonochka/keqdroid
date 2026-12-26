@@ -76,6 +76,7 @@ class _Backend extends FakeTunnelBackend {
   final latency = <String, int>{};
   final measured = <String>[];
   final testUrls = <String>[];
+  final timeoutsMs = <int>[];
   Completer<void>? hold;
   bool held = false;
 
@@ -133,6 +134,7 @@ class _Backend extends FakeTunnelBackend {
     UrlTestProgress? onEach,
   }) async {
     testUrls.add(testUrl);
+    timeoutsMs.add(timeoutMs);
     final gate = hold;
     if (gate != null) {
       held = true;
@@ -152,6 +154,7 @@ class _Backend extends FakeTunnelBackend {
     bool keepAlive = true,
   }) async {
     testUrls.add(testUrl);
+    timeoutsMs.add(timeoutMs);
     return [
       for (final (id, config) in items)
         _answer(
@@ -1316,6 +1319,135 @@ void main() {
             (t) => t.isActive && t.period == const Duration(seconds: 1),
           ),
           isTrue,
+        );
+      },
+    );
+
+    test(
+      'смена скорости реакции на ходу меняет таймер, порог тишины, таймаут и паузу',
+      () async {
+        final rig = await _rig();
+        final settings = rig.container.read(settingsNotifierProvider.notifier);
+        final initial = await rig.container.read(
+          settingsNotifierProvider.future,
+        );
+
+        await rig.capture(() async {
+          await settings.save(
+            initial.copyWith(autoSelectSpeed: AppSettings.autoSelectSpeedCalm),
+          );
+        });
+        expect(
+          rig.timers
+              .where((t) => t.isActive && t.period == const Duration(seconds: 60))
+              .length,
+          2,
+        );
+        expect(
+          rig.timers.any(
+            (t) => t.isActive && t.period == const Duration(seconds: 30),
+          ),
+          isFalse,
+        );
+
+        rig.backend.latency['own1'] = 40;
+        for (var i = 0; i < 9; i++) {
+          await rig.second();
+        }
+        await _drain();
+        expect(rig.backend.timeoutsMs, contains(5000));
+
+        // переключение на быстрый режим посреди 30-секундной паузы обрезает её до 5 секунд
+        rig.backend.latency.clear();
+        rig.backend.latency['own2'] = 40;
+        rig.backend.timeoutsMs.clear();
+        await rig.capture(() async {
+          await settings.save(
+            initial.copyWith(autoSelectSpeed: AppSettings.autoSelectSpeedFast),
+          );
+        });
+        expect(
+          rig.timers.any(
+            (t) => t.isActive && t.period == const Duration(seconds: 10),
+          ),
+          isTrue,
+        );
+        expect(
+          rig.timers
+              .where((t) => t.isActive && t.period == const Duration(seconds: 60))
+              .length,
+          1,
+        );
+
+        _wait(const Duration(seconds: 5));
+        for (var i = 0; i < 3; i++) {
+          await rig.second();
+        }
+        await _drain();
+        expect(rig.active, 'own2');
+        expect(rig.backend.timeoutsMs, contains(3000));
+      },
+    );
+
+    test(
+      'ручные значения применяются на ходу и сбрасываются при возврате к пресету',
+      () async {
+        final rig = await _rig();
+        final settings = rig.container.read(settingsNotifierProvider.notifier);
+        final initial = await rig.container.read(
+          settingsNotifierProvider.future,
+        );
+
+        await rig.capture(() async {
+          await settings.save(
+            initial.copyWith(
+              autoSelectSpeed: AppSettings.autoSelectSpeedCalm,
+              autoSelectCustom: true,
+              autoSelectTimeoutSeconds: 7,
+              autoSelectSilenceSeconds: 3,
+              autoSelectProbeSeconds: 20,
+              autoSelectQuietSeconds: 6,
+            ),
+          );
+        });
+        expect(
+          rig.timers.any(
+            (t) => t.isActive && t.period == const Duration(seconds: 20),
+          ),
+          isTrue,
+        );
+
+        rig.backend.latency['own1'] = 40;
+        for (var i = 0; i < 3; i++) {
+          await rig.second();
+        }
+        await _drain();
+        expect(rig.backend.timeoutsMs, isEmpty);
+
+        // на четвёртом тике (после 1 базового чтения) набираются 3 секунды тишины
+        await rig.second();
+        await _drain();
+        expect(rig.backend.timeoutsMs, contains(7000));
+
+        await rig.capture(() async {
+          await settings.save(
+            initial.copyWith(
+              autoSelectSpeed: AppSettings.autoSelectSpeedCalm,
+              autoSelectCustom: false,
+            ),
+          );
+        });
+        expect(
+          rig.timers
+              .where((t) => t.isActive && t.period == const Duration(seconds: 60))
+              .length,
+          2,
+        );
+        expect(
+          rig.timers.any(
+            (t) => t.isActive && t.period == const Duration(seconds: 20),
+          ),
+          isFalse,
         );
       },
     );

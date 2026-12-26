@@ -3035,6 +3035,102 @@ abstract class AppLocalizations {
   /// **'Every week'**
   String get behaviourEveryWeek;
 
+  /// No description provided for @behaviourAutoSelectSection.
+  ///
+  /// In en, this message translates to:
+  /// **'Auto server selection'**
+  String get behaviourAutoSelectSection;
+
+  /// No description provided for @behaviourAutoSelectSpeed.
+  ///
+  /// In en, this message translates to:
+  /// **'Reaction speed'**
+  String get behaviourAutoSelectSpeed;
+
+  /// No description provided for @behaviourAutoSelectCalm.
+  ///
+  /// In en, this message translates to:
+  /// **'Calm'**
+  String get behaviourAutoSelectCalm;
+
+  /// No description provided for @behaviourAutoSelectNormal.
+  ///
+  /// In en, this message translates to:
+  /// **'Normal'**
+  String get behaviourAutoSelectNormal;
+
+  /// No description provided for @behaviourAutoSelectFast.
+  ///
+  /// In en, this message translates to:
+  /// **'Fast'**
+  String get behaviourAutoSelectFast;
+
+  /// No description provided for @behaviourAutoSelectCalmHint.
+  ///
+  /// In en, this message translates to:
+  /// **'Checks less often and switches less aggressively to save battery.'**
+  String get behaviourAutoSelectCalmHint;
+
+  /// No description provided for @behaviourAutoSelectNormalHint.
+  ///
+  /// In en, this message translates to:
+  /// **'Balanced speed and stability. This is the default.'**
+  String get behaviourAutoSelectNormalHint;
+
+  /// No description provided for @behaviourAutoSelectFastHint.
+  ///
+  /// In en, this message translates to:
+  /// **'Notices stalls sooner and switches away faster. May switch more often and use slightly more battery.'**
+  String get behaviourAutoSelectFastHint;
+
+  /// No description provided for @behaviourAutoSelectCustom.
+  ///
+  /// In en, this message translates to:
+  /// **'Set manually'**
+  String get behaviourAutoSelectCustom;
+
+  /// No description provided for @behaviourAutoSelectCustomSubtitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Your own values in seconds'**
+  String get behaviourAutoSelectCustomSubtitle;
+
+  /// No description provided for @behaviourAutoSelectCustomActive.
+  ///
+  /// In en, this message translates to:
+  /// **'Active now'**
+  String get behaviourAutoSelectCustomActive;
+
+  /// No description provided for @behaviourAutoSelectCustomHint.
+  ///
+  /// In en, this message translates to:
+  /// **'Your values below are active. Picking a mode above restores its defaults.'**
+  String get behaviourAutoSelectCustomHint;
+
+  /// No description provided for @behaviourAutoSelectTimeout.
+  ///
+  /// In en, this message translates to:
+  /// **'Response timeout'**
+  String get behaviourAutoSelectTimeout;
+
+  /// No description provided for @behaviourAutoSelectSilence.
+  ///
+  /// In en, this message translates to:
+  /// **'Silence while app is open'**
+  String get behaviourAutoSelectSilence;
+
+  /// No description provided for @behaviourAutoSelectProbe.
+  ///
+  /// In en, this message translates to:
+  /// **'Background check'**
+  String get behaviourAutoSelectProbe;
+
+  /// No description provided for @behaviourAutoSelectQuiet.
+  ///
+  /// In en, this message translates to:
+  /// **'Pause after a check'**
+  String get behaviourAutoSelectQuiet;
+
   /// No description provided for @settingsLanguageSystem.
   ///
   /// In en, this message translates to:

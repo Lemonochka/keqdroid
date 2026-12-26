@@ -47,12 +47,14 @@ where $\tilde r$ is the median (“typical ping”; for even $n$ the larger of t
 
 <AutoCycle />
 
-While the VPN is on, the app watches the traffic. A check starts if:
+While the VPN is on, the app watches the traffic. Under “Settings” → “Updates and notifications” → “Auto server selection” you can choose the reaction speed: Calm, Normal (default), or Fast, or enable “Set manually” to adjust the seconds with sliders (they start from the active preset, and the open-screen silence value is shared between phone and desktop when set manually). In Normal mode, a check starts if:
 
-- data goes out but nothing comes back for 2 seconds in a row (5 seconds on a computer);
+- data goes out but nothing comes back for 2 seconds in a row (5 seconds on a computer; Calm: 4/8 s, Fast: 1/2 s, manual: 1 to 15 s);
 - the core couldn't connect to the server;
-- nothing came in for 30 seconds even though something was sent;
+- nothing came in for 30 seconds even though something was sent (Calm: 60 s, Fast: 10 s, manual: 5 to 120 s);
 - a scheduled check is due (roughly every 5 minutes) and the traffic counters show activity.
+
+The response timeout for this check comes from the same section (5 s for Calm, 4 s for Normal, 3 s for Fast, or 2 to 10 s when set manually) rather than the slider in ping settings.
 
 Roughly once a minute, Auto runs an HTTP ping on the current server even when there is no traffic. If the server fails the test, Auto looks for a backup. On Android this check also runs in the background while the app is running. Traffic-triggered checks and scheduled checks of several servers require the app to be in the foreground on Android. If the phone has no network at all, Auto waits for it to return, while on restricted mobile networks that Android marks as having no internet access it keeps looking for a working server.
 
@@ -88,7 +90,7 @@ $$
 T_k = \min\left(15 \cdot 2^{\,k-1},\ 120\right) \text{ s},
 $$
 
-where $k$ is the attempt number in a row: 15, 30, 60 seconds, then every 2 minutes. On Android a network change, for example from mobile data to Wi-Fi, ends the pause right away.
+where $k$ is the attempt number in a row: in Normal mode that is 15, 30, 60 seconds, then every 2 minutes (Calm starts at 30 s, Fast at 5 s, manual mode at your chosen pause). On Android a network change, for example from mobile data to Wi-Fi, ends the pause right away.
 
 **The neighbors answer.** The next recovery check can try up to 30 servers in the current subscription. If only the neighbors respond again within 5 minutes, Auto can switch to one of their servers.
 
@@ -101,7 +103,7 @@ While you're on a server from a neighboring subscription, Auto can check its ret
 ## Limits
 
 - No more than 3 switches in 3 minutes. If servers go down one after another, the app doesn't hop around in circles, it waits.
-- No new check starts for 5 seconds after a switch and for 15 seconds after a regular check: the reconnect itself looks like a failure for a couple of seconds.
+- No new check starts for 5 seconds after a switch and for the selected mode's pause after a regular check (30 s for Calm, 15 s for Normal, 5 s for Fast, or 2 to 60 s when set manually): the reconnect itself looks like a failure for a couple of seconds.
 
 ## Servers that Auto skips
 

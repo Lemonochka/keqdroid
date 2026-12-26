@@ -1,4 +1,5 @@
 import 'package:flutter_test/flutter_test.dart';
+import 'package:keqdroid/models/app_settings.dart';
 import 'package:keqdroid/services/auto_select_home.dart';
 import 'package:keqdroid/services/auto_select_watchdog.dart';
 import 'package:keqdroid/services/auto_server_select.dart';
@@ -452,5 +453,95 @@ void main() {
     // выглядел бы мёртвым.
     expect(AutoSelectWatchdog.judgeTimeoutSeconds, greaterThanOrEqualTo(3));
     expect(AutoSelectWatchdog.judgeTimeoutSeconds, lessThanOrEqualTo(6));
+  });
+
+  group('режим реакции автовыбора', () {
+    test('пресеты и неизвестное значение возвращают обычный', () {
+      expect(AutoSelectPace.fromSetting('calm'), same(AutoSelectPace.calm));
+      expect(AutoSelectPace.fromSetting('normal'), same(AutoSelectPace.normal));
+      expect(AutoSelectPace.fromSetting('fast'), same(AutoSelectPace.fast));
+      expect(AutoSelectPace.fromSetting('other'), same(AutoSelectPace.normal));
+
+      expect(AutoSelectPace.normal.judgeTimeoutSeconds, 4);
+      expect(AutoSelectPace.fast.judgeTimeoutSeconds, 3);
+      expect(AutoSelectPace.calm.judgeTimeoutSeconds, 5);
+      expect(AutoSelectPace.fast.probeEvery, const Duration(seconds: 10));
+      expect(AutoSelectPace.calm.probeEvery, const Duration(seconds: 60));
+    });
+
+    test('порог тишины и рост паузы мёртвой зоны следуют выбранному режиму', () {
+      expect(AutoSelectPace.fast.trafficStalled(1), isTrue);
+      expect(AutoSelectPace.fast.trafficStalled(1, desktop: true), isFalse);
+      expect(AutoSelectPace.fast.trafficStalled(2, desktop: true), isTrue);
+      expect(AutoSelectPace.calm.trafficStalled(3), isFalse);
+      expect(AutoSelectPace.calm.trafficStalled(4), isTrue);
+      expect(AutoSelectPace.calm.trafficStalled(7, desktop: true), isFalse);
+      expect(AutoSelectPace.calm.trafficStalled(8, desktop: true), isTrue);
+
+      expect(
+        [
+          for (var n = 0; n <= 6; n++)
+            AutoSelectPace.fast.quietAfterRound(deadRounds: n).inSeconds,
+        ],
+        [5, 5, 10, 20, 40, 80, 120],
+      );
+      expect(
+        [
+          for (var n = 0; n <= 4; n++)
+            AutoSelectPace.calm.quietAfterRound(deadRounds: n).inSeconds,
+        ],
+        [30, 30, 60, 120, 120],
+      );
+    });
+
+    test('ручной режим применяет одно значение тишины и свои интервалы', () {
+      const preset = AppSettings(autoSelectSpeed: AppSettings.autoSelectSpeedCalm);
+      expect(AutoSelectPace.fromSettings(preset), AutoSelectPace.calm);
+
+      const custom = AppSettings(
+        autoSelectSpeed: AppSettings.autoSelectSpeedCalm,
+        autoSelectCustom: true,
+        autoSelectTimeoutSeconds: 7,
+        autoSelectSilenceSeconds: 6,
+        autoSelectProbeSeconds: 20,
+        autoSelectQuietSeconds: 9,
+      );
+      final pace = AutoSelectPace.fromSettings(custom);
+      expect(pace.judgeTimeoutSeconds, 7);
+      expect(pace.silentSecondsBeforeCheck, 6);
+      expect(pace.desktopSilentSecondsBeforeCheck, 6);
+      expect(pace.probeEvery, const Duration(seconds: 20));
+      expect(pace.quietAfterCheck, const Duration(seconds: 9));
+      expect(pace.trafficStalled(5), isFalse);
+      expect(pace.trafficStalled(6), isTrue);
+      expect(pace.trafficStalled(5, desktop: true), isFalse);
+      expect(pace.trafficStalled(6, desktop: true), isTrue);
+
+      final copy = AutoSelectPace.fromSettings(custom);
+      expect(pace, equals(copy));
+      expect(pace.hashCode, equals(copy.hashCode));
+      expect(pace, isNot(equals(AutoSelectPace.calm)));
+
+      final fastCustom = AutoSelectPace.fromSettings(
+        custom.copyWith(autoSelectQuietSeconds: 2),
+      );
+      expect(
+        [
+          for (var n = 0; n <= 7; n++)
+            fastCustom.quietAfterRound(deadRounds: n).inSeconds,
+        ],
+        [2, 2, 4, 8, 16, 32, 64, 120],
+      );
+      final slowCustom = AutoSelectPace.fromSettings(
+        custom.copyWith(autoSelectQuietSeconds: 60),
+      );
+      expect(
+        [
+          for (var n = 0; n <= 3; n++)
+            slowCustom.quietAfterRound(deadRounds: n).inSeconds,
+        ],
+        [60, 60, 120, 120],
+      );
+    });
   });
 }

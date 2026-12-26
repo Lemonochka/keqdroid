@@ -82,6 +82,12 @@ class AppSettings {
   final bool serversTwoColumns;
   final int serversColumns;
   final int updatePromptDays;
+  final String autoSelectSpeed;
+  final bool autoSelectCustom;
+  final int autoSelectTimeoutSeconds;
+  final int autoSelectSilenceSeconds;
+  final int autoSelectProbeSeconds;
+  final int autoSelectQuietSeconds;
   final bool modernConnectPanel;
   final String bottomBarStyle;
   final bool desktopRailExpanded;
@@ -142,6 +148,64 @@ class AppSettings {
   static int normalizeUpdatePromptDays(Object? v) =>
       v is num && (v == 1 || v == 7) ? v.toInt() : 3;
 
+  static const autoSelectSpeedCalm = 'calm';
+  static const autoSelectSpeedNormal = 'normal';
+  static const autoSelectSpeedFast = 'fast';
+  static const defaultAutoSelectSpeed = autoSelectSpeedNormal;
+
+  static const minAutoSelectTimeoutSeconds = 2;
+  static const maxAutoSelectTimeoutSeconds = 10;
+  static const defaultAutoSelectTimeoutSeconds = 4;
+
+  static const minAutoSelectSilenceSeconds = 1;
+  static const maxAutoSelectSilenceSeconds = 15;
+  static const defaultAutoSelectSilenceSeconds = 2;
+
+  static const minAutoSelectProbeSeconds = 5;
+  static const maxAutoSelectProbeSeconds = 120;
+  static const autoSelectProbeStepSeconds = 5;
+  static const defaultAutoSelectProbeSeconds = 30;
+
+  static const minAutoSelectQuietSeconds = 2;
+  static const maxAutoSelectQuietSeconds = 60;
+  static const defaultAutoSelectQuietSeconds = 15;
+
+  static String normalizeAutoSelectSpeed(Object? v) =>
+      v == autoSelectSpeedCalm || v == autoSelectSpeedFast
+      ? v as String
+      : defaultAutoSelectSpeed;
+
+  static int _clampInt(Object? v, int min, int max, int fallback) =>
+      v is num && v.isFinite ? v.toInt().clamp(min, max) : fallback;
+
+  static int normalizeAutoSelectTimeoutSeconds(Object? v) => _clampInt(
+    v,
+    minAutoSelectTimeoutSeconds,
+    maxAutoSelectTimeoutSeconds,
+    defaultAutoSelectTimeoutSeconds,
+  );
+
+  static int normalizeAutoSelectSilenceSeconds(Object? v) => _clampInt(
+    v,
+    minAutoSelectSilenceSeconds,
+    maxAutoSelectSilenceSeconds,
+    defaultAutoSelectSilenceSeconds,
+  );
+
+  static int normalizeAutoSelectProbeSeconds(Object? v) => _clampInt(
+    v,
+    minAutoSelectProbeSeconds,
+    maxAutoSelectProbeSeconds,
+    defaultAutoSelectProbeSeconds,
+  );
+
+  static int normalizeAutoSelectQuietSeconds(Object? v) => _clampInt(
+    v,
+    minAutoSelectQuietSeconds,
+    maxAutoSelectQuietSeconds,
+    defaultAutoSelectQuietSeconds,
+  );
+
   static String? normalizeBrightnessPin(Object? v) =>
       v == 'light' || v == 'dark' ? v as String : null;
 
@@ -200,6 +264,12 @@ class AppSettings {
     this.serversTwoColumns = false,
     this.serversColumns = 2,
     this.updatePromptDays = 3,
+    this.autoSelectSpeed = defaultAutoSelectSpeed,
+    this.autoSelectCustom = false,
+    this.autoSelectTimeoutSeconds = defaultAutoSelectTimeoutSeconds,
+    this.autoSelectSilenceSeconds = defaultAutoSelectSilenceSeconds,
+    this.autoSelectProbeSeconds = defaultAutoSelectProbeSeconds,
+    this.autoSelectQuietSeconds = defaultAutoSelectQuietSeconds,
     this.modernConnectPanel = false,
     this.bottomBarStyle = bottomBarModern,
     this.desktopRailExpanded = true,
@@ -278,6 +348,12 @@ class AppSettings {
     'serversTwoColumns': serversTwoColumns,
     'serversColumns': serversColumns,
     'updatePromptDays': updatePromptDays,
+    'autoSelectSpeed': autoSelectSpeed,
+    'autoSelectCustom': autoSelectCustom,
+    'autoSelectTimeoutSeconds': autoSelectTimeoutSeconds,
+    'autoSelectSilenceSeconds': autoSelectSilenceSeconds,
+    'autoSelectProbeSeconds': autoSelectProbeSeconds,
+    'autoSelectQuietSeconds': autoSelectQuietSeconds,
     'modernConnectPanel': modernConnectPanel,
     'bottomBarStyle': bottomBarStyle,
     'desktopRailExpanded': desktopRailExpanded,
@@ -386,6 +462,20 @@ class AppSettings {
       serversTwoColumns: json['serversTwoColumns'] as bool? ?? false,
       serversColumns: normalizeServersColumns(json['serversColumns']),
       updatePromptDays: normalizeUpdatePromptDays(json['updatePromptDays']),
+      autoSelectSpeed: normalizeAutoSelectSpeed(json['autoSelectSpeed']),
+      autoSelectCustom: json['autoSelectCustom'] as bool? ?? false,
+      autoSelectTimeoutSeconds: normalizeAutoSelectTimeoutSeconds(
+        json['autoSelectTimeoutSeconds'],
+      ),
+      autoSelectSilenceSeconds: normalizeAutoSelectSilenceSeconds(
+        json['autoSelectSilenceSeconds'],
+      ),
+      autoSelectProbeSeconds: normalizeAutoSelectProbeSeconds(
+        json['autoSelectProbeSeconds'],
+      ),
+      autoSelectQuietSeconds: normalizeAutoSelectQuietSeconds(
+        json['autoSelectQuietSeconds'],
+      ),
       modernConnectPanel: json['modernConnectPanel'] as bool? ?? false,
       bottomBarStyle: json['bottomBarStyle'] as String? ?? bottomBarModern,
       desktopRailExpanded: json['desktopRailExpanded'] as bool? ?? true,
@@ -562,6 +652,12 @@ class AppSettings {
     bool? serversTwoColumns,
     int? serversColumns,
     int? updatePromptDays,
+    String? autoSelectSpeed,
+    bool? autoSelectCustom,
+    int? autoSelectTimeoutSeconds,
+    int? autoSelectSilenceSeconds,
+    int? autoSelectProbeSeconds,
+    int? autoSelectQuietSeconds,
     bool? modernConnectPanel,
     String? bottomBarStyle,
     bool? desktopRailExpanded,
@@ -654,6 +750,22 @@ class AppSettings {
     updatePromptDays: normalizeUpdatePromptDays(
       updatePromptDays ?? this.updatePromptDays,
     ),
+    autoSelectSpeed: normalizeAutoSelectSpeed(
+      autoSelectSpeed ?? this.autoSelectSpeed,
+    ),
+    autoSelectCustom: autoSelectCustom ?? this.autoSelectCustom,
+    autoSelectTimeoutSeconds: normalizeAutoSelectTimeoutSeconds(
+      autoSelectTimeoutSeconds ?? this.autoSelectTimeoutSeconds,
+    ),
+    autoSelectSilenceSeconds: normalizeAutoSelectSilenceSeconds(
+      autoSelectSilenceSeconds ?? this.autoSelectSilenceSeconds,
+    ),
+    autoSelectProbeSeconds: normalizeAutoSelectProbeSeconds(
+      autoSelectProbeSeconds ?? this.autoSelectProbeSeconds,
+    ),
+    autoSelectQuietSeconds: normalizeAutoSelectQuietSeconds(
+      autoSelectQuietSeconds ?? this.autoSelectQuietSeconds,
+    ),
     modernConnectPanel: modernConnectPanel ?? this.modernConnectPanel,
     bottomBarStyle: bottomBarStyle ?? this.bottomBarStyle,
     desktopRailExpanded: desktopRailExpanded ?? this.desktopRailExpanded,
@@ -743,6 +855,12 @@ class AppSettings {
           serversTwoColumns == other.serversTwoColumns &&
           serversColumns == other.serversColumns &&
           updatePromptDays == other.updatePromptDays &&
+          autoSelectSpeed == other.autoSelectSpeed &&
+          autoSelectCustom == other.autoSelectCustom &&
+          autoSelectTimeoutSeconds == other.autoSelectTimeoutSeconds &&
+          autoSelectSilenceSeconds == other.autoSelectSilenceSeconds &&
+          autoSelectProbeSeconds == other.autoSelectProbeSeconds &&
+          autoSelectQuietSeconds == other.autoSelectQuietSeconds &&
           modernConnectPanel == other.modernConnectPanel &&
           bottomBarStyle == other.bottomBarStyle &&
           desktopRailExpanded == other.desktopRailExpanded &&
@@ -824,6 +942,12 @@ class AppSettings {
     serversTwoColumns,
     serversColumns,
     updatePromptDays,
+    autoSelectSpeed,
+    autoSelectCustom,
+    autoSelectTimeoutSeconds,
+    autoSelectSilenceSeconds,
+    autoSelectProbeSeconds,
+    autoSelectQuietSeconds,
     modernConnectPanel,
     bottomBarStyle,
     desktopRailExpanded,

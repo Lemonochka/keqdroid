@@ -33,6 +33,7 @@ import 'package:keqdroid/providers/system_theme_provider.dart';
 import 'package:keqdroid/services/app_icon_cache.dart';
 import 'package:keqdroid/services/app_internals_service.dart';
 import 'package:keqdroid/services/app_log_service.dart';
+import 'package:keqdroid/services/auto_select_watchdog.dart';
 import 'package:keqdroid/services/file_dialog_service.dart';
 import 'package:keqdroid/services/geo_base_downloader.dart';
 import 'package:keqdroid/services/connections_service.dart';

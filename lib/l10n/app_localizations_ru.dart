@@ -1669,6 +1669,54 @@ class AppLocalizationsRu extends AppLocalizations {
   String get behaviourEveryWeek => 'Раз в неделю';
 
   @override
+  String get behaviourAutoSelectSection => 'Автовыбор сервера';
+
+  @override
+  String get behaviourAutoSelectSpeed => 'Скорость реакции';
+
+  @override
+  String get behaviourAutoSelectCalm => 'Спокойный';
+
+  @override
+  String get behaviourAutoSelectNormal => 'Обычный';
+
+  @override
+  String get behaviourAutoSelectFast => 'Быстрый';
+
+  @override
+  String get behaviourAutoSelectCalmHint => 'Реже проверяет связь и реже переключается — бережёт заряд.';
+
+  @override
+  String get behaviourAutoSelectNormalHint => 'Баланс скорости и стабильности. Так работает по умолчанию.';
+
+  @override
+  String get behaviourAutoSelectFastHint => 'Быстрее замечает сбой и уходит на другой сервер. Может чаще переключаться и чуть сильнее тратить заряд.';
+
+  @override
+  String get behaviourAutoSelectCustom => 'Настроить вручную';
+
+  @override
+  String get behaviourAutoSelectCustomSubtitle => 'Свои значения в секундах';
+
+  @override
+  String get behaviourAutoSelectCustomActive => 'Сейчас активно';
+
+  @override
+  String get behaviourAutoSelectCustomHint => 'Действуют ваши значения ниже. Выбор режима сверху вернёт готовые.';
+
+  @override
+  String get behaviourAutoSelectTimeout => 'Ожидание ответа';
+
+  @override
+  String get behaviourAutoSelectSilence => 'Тишина на открытом экране';
+
+  @override
+  String get behaviourAutoSelectProbe => 'Проверка в фоне';
+
+  @override
+  String get behaviourAutoSelectQuiet => 'Пауза после проверки';
+
+  @override
   String get settingsLanguageSystem => 'Как в системе';
 
   @override

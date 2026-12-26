@@ -1653,6 +1653,54 @@ class AppLocalizationsDe extends AppLocalizations {
   String get behaviourEveryWeek => 'Wöchentlich';
 
   @override
+  String get behaviourAutoSelectSection => 'Automatische Serverwahl';
+
+  @override
+  String get behaviourAutoSelectSpeed => 'Reaktionsgeschwindigkeit';
+
+  @override
+  String get behaviourAutoSelectCalm => 'Ruhig';
+
+  @override
+  String get behaviourAutoSelectNormal => 'Normal';
+
+  @override
+  String get behaviourAutoSelectFast => 'Schnell';
+
+  @override
+  String get behaviourAutoSelectCalmHint => 'Prüft seltener und wechselt zurückhaltender, um Akku zu sparen.';
+
+  @override
+  String get behaviourAutoSelectNormalHint => 'Ausgewogenes Verhältnis aus Tempo und Stabilität. Das ist der Standard.';
+
+  @override
+  String get behaviourAutoSelectFastHint => 'Erkennt Ausfälle früher und wechselt schneller. Kann häufiger wechseln und etwas mehr Akku verbrauchen.';
+
+  @override
+  String get behaviourAutoSelectCustom => 'Manuell anpassen';
+
+  @override
+  String get behaviourAutoSelectCustomSubtitle => 'Eigene Werte in Sekunden';
+
+  @override
+  String get behaviourAutoSelectCustomActive => 'Gerade aktiv';
+
+  @override
+  String get behaviourAutoSelectCustomHint => 'Deine Werte unten sind aktiv. Ein Modus oben stellt die Vorgaben wieder her.';
+
+  @override
+  String get behaviourAutoSelectTimeout => 'Antwortzeit';
+
+  @override
+  String get behaviourAutoSelectSilence => 'Stille bei offener App';
+
+  @override
+  String get behaviourAutoSelectProbe => 'Hintergrundprüfung';
+
+  @override
+  String get behaviourAutoSelectQuiet => 'Pause nach Prüfung';
+
+  @override
   String get settingsLanguageSystem => 'Systemsprache';
 
   @override

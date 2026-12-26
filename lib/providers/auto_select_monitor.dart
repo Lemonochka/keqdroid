@@ -32,7 +32,9 @@ class _AutoSelectMonitor {
   VpnState? get _vpnState => _readVpnState();
 
   Timer? _probeTimer;
+  Duration? _probeTimerEvery;
   Timer? _listenTimer;
+  AutoSelectPace _pace = AutoSelectPace.normal;
   bool _foreground = true;
   int _generation = 0;
   DateTime? _lastHealthCheck;
@@ -64,13 +66,35 @@ class _AutoSelectMonitor {
   String? _searchServerId;
   final _checkedBackups = <String>{};
 
+  void setPace(AutoSelectPace pace) {
+    if (_pace == pace) return;
+    _pace = pace;
+    if (_probeTimer != null && _probeTimerEvery != pace.probeEvery) {
+      _probeTimer?.cancel();
+      _probeTimerEvery = pace.probeEvery;
+      _probeTimer = Timer.periodic(
+        pace.probeEvery,
+        (_) => unawaited(probe()),
+      );
+    }
+    final quietUntil = _quietUntil;
+    if (_deadRounds == 0 && quietUntil != null) {
+      final cap = _now().add(pace.quietAfterCheck);
+      if (quietUntil.isAfter(cap)) _quietUntil = cap;
+    }
+  }
+
   void start({required bool foreground}) {
     _foreground = foreground;
     _lastHealthCheck ??= _now();
-    _probeTimer ??= Timer.periodic(
-      AutoSelectWatchdog.probeEvery,
-      (_) => unawaited(probe()),
-    );
+    if (_probeTimer == null || _probeTimerEvery != _pace.probeEvery) {
+      _probeTimer?.cancel();
+      _probeTimerEvery = _pace.probeEvery;
+      _probeTimer = Timer.periodic(
+        _pace.probeEvery,
+        (_) => unawaited(probe()),
+      );
+    }
     if (!foreground) {
       _stopForegroundTimers();
       return;
@@ -89,6 +113,7 @@ class _AutoSelectMonitor {
     if (_probeTimer != null) _generation++;
     _probeTimer?.cancel();
     _probeTimer = null;
+    _probeTimerEvery = null;
     _lastHealthCheck = null;
     _seenReceived = 0;
     _seenSent = 0;
@@ -292,9 +317,7 @@ class _AutoSelectMonitor {
   void _rest(int? networkMark) {
     _deadRounds++;
     _networkMark = networkMark;
-    final until = _now().add(
-      AutoSelectWatchdog.quietAfterRound(deadRounds: _deadRounds),
-    );
+    final until = _now().add(_pace.quietAfterRound(deadRounds: _deadRounds));
     _quietUntil = until;
     _dialQuietUntil = until;
     _dialFailedInQuiet = false;
@@ -388,7 +411,9 @@ class _AutoSelectMonitor {
           servers,
           settings,
           testUrl: PingTestConfig.resolveTestUrl(settings),
-          timeoutSeconds: AutoSelectWatchdog.judgeTimeoutSeconds,
+          timeoutSeconds: AutoSelectPace.fromSettings(
+            settings,
+          ).judgeTimeoutSeconds,
           localHttpProxyPort: activeProxyPort,
           onResult: (r) => measure.add(entry(r)),
           templateServers: templateServerIds(
@@ -455,9 +480,7 @@ class _AutoSelectMonitor {
     }
     _syncTargetServer(target.server.id);
     if (_wokeTrafficAt != null &&
-        !_now().isBefore(
-          _wokeTrafficAt!.add(AutoSelectWatchdog.quietAfterCheck),
-        )) {
+        !_now().isBefore(_wokeTrafficAt!.add(_pace.quietAfterCheck))) {
       _wokeTrafficAt = null;
       _savedDeadRounds = 0;
     }
@@ -501,10 +524,7 @@ class _AutoSelectMonitor {
 
     final stalled =
         !(await _quiet()) &&
-        AutoSelectWatchdog.trafficStalled(
-          _silence.silent,
-          desktop: !_isAndroid,
-        );
+        _pace.trafficStalled(_silence.silent, desktop: !_isAndroid);
     final failed =
         AutoSelectWatchdog.dialFailuresSuggestDeadServer(newFailures) &&
         !(await _dialQuiet());
@@ -614,7 +634,7 @@ class _AutoSelectMonitor {
       ),
       generation,
       reason: trafficStalled
-          ? 'nothing received for ${AutoSelectWatchdog.probeEvery.inSeconds} s'
+          ? 'nothing received for ${_pace.probeEvery.inSeconds} s'
           : 'the periodic check did not get a response',
     );
   }
@@ -751,9 +771,7 @@ class _AutoSelectMonitor {
       if (switched) _outage = const SubscriptionOutage();
       if (dead) {
         if (_wokeTrafficAt != null &&
-            _now().isBefore(
-              _wokeTrafficAt!.add(AutoSelectWatchdog.quietAfterCheck),
-            )) {
+            _now().isBefore(_wokeTrafficAt!.add(_pace.quietAfterCheck))) {
           _deadRounds = _savedDeadRounds;
           _trafficWakeFailed = true;
         } else if (_sawRxWhileDead) {
@@ -774,9 +792,7 @@ class _AutoSelectMonitor {
         // подписка под подозрением, а сеть жива: второй раунд нужен скоро, пользователь сидит без связи
         final soon = switched || _outage.suspects(target.subId);
         _quietUntil = _now().add(
-          soon
-              ? AutoSelectWatchdog.quietAfterSwitch
-              : AutoSelectWatchdog.quietAfterCheck,
+          soon ? AutoSelectWatchdog.quietAfterSwitch : _pace.quietAfterCheck,
         );
       }
     }

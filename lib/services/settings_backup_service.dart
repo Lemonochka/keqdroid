@@ -287,6 +287,12 @@ class SettingsBackupService {
     'showSpeedInNotification',
     'showUptimeInNotification',
     'updatePromptDays',
+    'autoSelectSpeed',
+    'autoSelectCustom',
+    'autoSelectTimeoutSeconds',
+    'autoSelectSilenceSeconds',
+    'autoSelectProbeSeconds',
+    'autoSelectQuietSeconds',
     'appLanguageCode',
   };
 

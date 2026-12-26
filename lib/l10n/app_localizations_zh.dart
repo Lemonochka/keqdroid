@@ -1646,6 +1646,54 @@ class AppLocalizationsZh extends AppLocalizations {
   String get behaviourEveryWeek => '每周';
 
   @override
+  String get behaviourAutoSelectSection => '自动选择服务器';
+
+  @override
+  String get behaviourAutoSelectSpeed => '响应速度';
+
+  @override
+  String get behaviourAutoSelectCalm => '稳健';
+
+  @override
+  String get behaviourAutoSelectNormal => '常规';
+
+  @override
+  String get behaviourAutoSelectFast => '快速';
+
+  @override
+  String get behaviourAutoSelectCalmHint => '降低检查和切换频率，更省电。';
+
+  @override
+  String get behaviourAutoSelectNormalHint => '兼顾速度与稳定性，这是默认设置。';
+
+  @override
+  String get behaviourAutoSelectFastHint => '更快发现故障并切换服务器，但切换可能更频繁，耗电也会略高。';
+
+  @override
+  String get behaviourAutoSelectCustom => '手动设置';
+
+  @override
+  String get behaviourAutoSelectCustomSubtitle => '自定义秒数';
+
+  @override
+  String get behaviourAutoSelectCustomActive => '当前已启用';
+
+  @override
+  String get behaviourAutoSelectCustomHint => '下方为您的自定义数值。选择上方模式可恢复预设。';
+
+  @override
+  String get behaviourAutoSelectTimeout => '响应超时';
+
+  @override
+  String get behaviourAutoSelectSilence => '前台静默时间';
+
+  @override
+  String get behaviourAutoSelectProbe => '后台检查间隔';
+
+  @override
+  String get behaviourAutoSelectQuiet => '检查后暂停';
+
+  @override
   String get settingsLanguageSystem => '系统默认';
 
   @override
