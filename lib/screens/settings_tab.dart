@@ -459,6 +459,44 @@ class _SplitTunnelingSettingsCard extends ConsumerWidget {
   }
 }
 
+class _SettingsRadioGroup extends StatelessWidget {
+  const _SettingsRadioGroup({
+    required this.groupValue,
+    required this.onChanged,
+    required this.child,
+  });
+
+  final String groupValue;
+  final ValueChanged<String?> onChanged;
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) => RadioGroup<String>(
+    groupValue: groupValue,
+    onChanged: onChanged,
+    // RadioGroup меняет выбор по кругу стрелками, а на пульте нет Tab для выхода
+    child: TvFocus.enabled
+        ? Shortcuts(
+            shortcuts: const {
+              SingleActivator(LogicalKeyboardKey.arrowUp):
+                  DirectionalFocusIntent(TraversalDirection.up),
+              SingleActivator(LogicalKeyboardKey.arrowDown):
+                  DirectionalFocusIntent(TraversalDirection.down),
+              SingleActivator(LogicalKeyboardKey.arrowLeft):
+                  DirectionalFocusIntent(TraversalDirection.left),
+              SingleActivator(LogicalKeyboardKey.arrowRight):
+                  DirectionalFocusIntent(TraversalDirection.right),
+            },
+            // общая история со страницей, иначе стрелка назад перескакивает всю группу
+            child: FocusTraversalGroup(
+              policy: FocusTraversalGroup.of(context),
+              child: child,
+            ),
+          )
+        : child,
+  );
+}
+
 class _SettingsCard extends StatelessWidget {
   final String title;
   final String subtitle;

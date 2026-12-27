@@ -112,7 +112,7 @@ class _PingSettingsScreenState extends ConsumerState<_PingSettingsScreen> {
         ExpressiveSectionHeader(l10n.settingsPingMethodTitle),
         card(
           children: [
-            RadioGroup<String>(
+            _SettingsRadioGroup(
               groupValue: settings.pingType,
               onChanged: (v) {
                 if (v != null) _save(settings.copyWith(pingType: v));
@@ -245,7 +245,7 @@ class _PingSettingsScreenState extends ConsumerState<_PingSettingsScreen> {
           ExpressiveSectionHeader(l10n.settingsPingTargetTitle),
           card(
             children: [
-              RadioGroup<String>(
+              _SettingsRadioGroup(
                 groupValue: settings.pingTestTarget,
                 onChanged: (v) {
                   if (v != null) {

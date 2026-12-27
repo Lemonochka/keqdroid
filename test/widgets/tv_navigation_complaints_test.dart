@@ -110,6 +110,81 @@ void main() {
     PlatformBootstrap.debugIsTelevisionOverride = null;
   });
 
+  for (final section in ['Пинг серверов', 'UseIPv4']) {
+    testWidgets(
+      'Пульт выходит из группы вариантов без смены настройки ($section)',
+      (tester) async {
+        _setTvViewport(tester);
+        final ping = section == 'Пинг серверов';
+        final storage = await buildStorageService(
+          initialValues: {
+            'keqdis_settings': const AppSettings(
+              appLanguageCode: 'ru',
+              vpnCore: AppSettings.vpnCoreXray,
+              pingType: 'url',
+            ).toJsonString(),
+          },
+        );
+        await tester.pumpWidget(
+          ProviderScope(
+            overrides: [
+              storageProvider.overrideWithValue(storage),
+              vpnEngineProvider.overrideWithValue(
+                VpnEngine.withBackend(FakeTunnelBackend()),
+              ),
+              appInternalsProviderForTest.overrideWith(
+                (ref) async => _tvInternals,
+              ),
+            ],
+            child: KeqdroidApp(
+              home: ping
+                  ? advancedSettingsScreenForTest()
+                  : xrayCoreSettingsScreenForTest(),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        Future<void> press(LogicalKeyboardKey key) async {
+          await tester.sendKeyEvent(key);
+          await tester.pumpAndSettle();
+        }
+
+        await press(LogicalKeyboardKey.arrowDown);
+        for (var i = 0; i < 15 && !_focusContainsText(section); i++) {
+          await press(LogicalKeyboardKey.arrowDown);
+        }
+        expect(_focusContainsText(section), isTrue);
+        if (ping) {
+          await press(LogicalKeyboardKey.select);
+          await press(LogicalKeyboardKey.arrowDown);
+          expect(_focusContainsText('TCP пинг'), isTrue);
+          await press(LogicalKeyboardKey.arrowRight);
+          await press(LogicalKeyboardKey.arrowLeft);
+          for (var i = 0; i < 4; i++) {
+            await press(LogicalKeyboardKey.arrowDown);
+          }
+          expect(
+            FocusManager.instance.primaryFocus!.context!
+                .findAncestorWidgetOfExactType<Slider>(),
+            isNotNull,
+          );
+          expect((await storage.getSettings()).pingType, 'url');
+          await press(LogicalKeyboardKey.arrowUp);
+          expect(_focusContainsText('Тест скорости'), isTrue);
+          await press(LogicalKeyboardKey.select);
+          expect((await storage.getSettings()).pingType, 'speed');
+        } else {
+          for (var i = 0; i < 5; i++) {
+            await press(LogicalKeyboardKey.arrowDown);
+          }
+          expect(_focusContainsText('Отключить кэш DNS'), isTrue);
+          await press(LogicalKeyboardKey.arrowUp);
+          expect(_focusContainsText('PreferIPv6'), isTrue);
+        }
+      },
+    );
+  }
   testWidgets(
     'Настройки ядра на ТВ: пульт переключается между карточками ядер',
     (tester) async {

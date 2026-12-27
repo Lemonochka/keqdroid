@@ -339,7 +339,7 @@ class _XrayDnsSection extends ConsumerWidget {
                 ).textTheme.titleSmall?.copyWith(color: AppTheme.text(context)),
               ),
             ),
-            RadioGroup<String>(
+            _SettingsRadioGroup(
               groupValue: xray || core.dnsQueryStrategy == 'UseIPv4'
                   ? core.dnsQueryStrategy
                   : 'UseIP',
@@ -520,7 +520,7 @@ class _XrayMuxSection extends ConsumerWidget {
                       ),
                     ),
                   ),
-                  RadioGroup<String>(
+                  _SettingsRadioGroup(
                     groupValue: core.muxXudpProxyUDP443,
                     onChanged: (v) {
                       if (v != null) {
@@ -819,7 +819,7 @@ class _XrayFragmentSection extends ConsumerWidget {
                       ),
                     ),
                   ),
-                  RadioGroup<String>(
+                  _SettingsRadioGroup(
                     groupValue: core.fragmentPackets,
                     onChanged: (v) {
                       if (v != null) {
@@ -979,7 +979,7 @@ class _XrayNoiseSection extends ConsumerWidget {
                       ),
                     ),
                   ),
-                  RadioGroup<String>(
+                  _SettingsRadioGroup(
                     groupValue: core.noiseKind,
                     onChanged: (v) {
                       if (v != null) {
@@ -1159,7 +1159,7 @@ class _XrayGeneralSection extends ConsumerWidget {
                 ).textTheme.titleSmall?.copyWith(color: AppTheme.text(context)),
               ),
             ),
-            RadioGroup<String>(
+            _SettingsRadioGroup(
               groupValue: core.logLevel,
               onChanged: (v) {
                 if (v != null) {
@@ -1188,7 +1188,7 @@ class _XrayGeneralSection extends ConsumerWidget {
                 ).textTheme.titleSmall?.copyWith(color: AppTheme.text(context)),
               ),
             ),
-            RadioGroup<String>(
+            _SettingsRadioGroup(
               groupValue: core.routingDomainStrategy,
               onChanged: (v) {
                 if (v != null) {
@@ -1307,7 +1307,7 @@ class _XrayTunSection extends ConsumerWidget {
                   ),
                 ),
               ),
-              RadioGroup<String>(
+              _SettingsRadioGroup(
                 groupValue: tun.stack,
                 onChanged: (v) {
                   if (v != null) {
@@ -1452,7 +1452,7 @@ List<Widget> _ipv6Choice(
         ).textTheme.titleSmall?.copyWith(color: AppTheme.text(context)),
       ),
     ),
-    RadioGroup<String>(
+    _SettingsRadioGroup(
       // мимо VPN телефон не пускает: без адреса IPv6 у интерфейса Android закрывает его сам
       groupValue: !desktop && tun.ipv6 == TunSettings.ipv6Bypass
           ? TunSettings.ipv6Close
