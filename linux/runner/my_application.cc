@@ -8,9 +8,12 @@
 #include <gdk/gdkwayland.h>
 #endif
 
+#include <unistd.h>
+
 #include "flutter/generated_plugin_registrant.h"
 #include "global_hotkeys.h"
 #include "screen_capture.h"
+#include "single_instance.h"
 
 struct _MyApplication {
   GtkApplication parent_instance;
@@ -19,6 +22,7 @@ struct _MyApplication {
   gboolean first_frame_seen;
   gboolean start_in_tray;
   guint startup_watchdog_id;
+  keqdroid::SingleInstanceLock single_instance;
 };
 
 // с запасом на самый медленный честный старт
@@ -220,6 +224,22 @@ static gboolean my_application_local_command_line(GApplication* application,
   // Strip out the first argument as it is the binary name.
   self->dart_entrypoint_arguments = g_strdupv(*arguments + 1);
 
+  keqdroid::SingleInstanceOptions lock_options;
+  lock_options.xdg_runtime_dir = g_getenv("XDG_RUNTIME_DIR");
+  lock_options.tmp_root = "/tmp";
+  lock_options.uid = getuid();
+  lock_options.args = self->dart_entrypoint_arguments;
+  lock_options.start_in_tray = starts_in_tray(self->dart_entrypoint_arguments);
+  const keqdroid::SingleInstanceRole role =
+      keqdroid::AcquireSingleInstance(lock_options, &self->single_instance);
+  if (role == keqdroid::SingleInstanceRole::kSecondary) {
+    *exit_status = 0;
+    return TRUE;
+  }
+  if (role == keqdroid::SingleInstanceRole::kUnavailable) {
+    g_warning("Single-instance flock unavailable; continuing to Dart lock");
+  }
+
   g_autoptr(GError) error = nullptr;
   if (!g_application_register(application, nullptr, &error)) {
     g_warning("Failed to register: %s", error->message);
@@ -244,7 +264,9 @@ static void my_application_startup(GApplication* application) {
 
 // Implements GApplication::shutdown.
 static void my_application_shutdown(GApplication* application) {
+  MyApplication* self = MY_APPLICATION(application);
   keqdroid_global_hotkeys_shutdown();
+  keqdroid::ReleaseSingleInstance(&self->single_instance);
   G_APPLICATION_CLASS(my_application_parent_class)->shutdown(application);
 }
 
@@ -255,6 +277,7 @@ static void my_application_dispose(GObject* object) {
     g_source_remove(self->startup_watchdog_id);
     self->startup_watchdog_id = 0;
   }
+  keqdroid::ReleaseSingleInstance(&self->single_instance);
   g_clear_pointer(&self->dart_entrypoint_arguments, g_strfreev);
   G_OBJECT_CLASS(my_application_parent_class)->dispose(object);
 }
@@ -268,7 +291,10 @@ static void my_application_class_init(MyApplicationClass* klass) {
   G_OBJECT_CLASS(klass)->dispose = my_application_dispose;
 }
 
-static void my_application_init(MyApplication* self) {}
+static void my_application_init(MyApplication* self) {
+  // GObject зануляет поля, а fd 0 это stdin
+  self->single_instance.lock_fd = -1;
+}
 
 MyApplication* my_application_new() {
   // Set the program name to the application ID, which helps various systems
@@ -277,6 +303,7 @@ MyApplication* my_application_new() {
   // the application to be recognized beyond its binary name.
   g_set_prgname(APPLICATION_ID);
 
+  // один экземпляр держит flock в single_instance.cc до создания окна, без зависимости от D-Bus
   return MY_APPLICATION(g_object_new(my_application_get_type(),
                                      "application-id", APPLICATION_ID, "flags",
                                      G_APPLICATION_NON_UNIQUE, nullptr));

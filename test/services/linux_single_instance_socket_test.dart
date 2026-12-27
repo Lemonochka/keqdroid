@@ -460,4 +460,40 @@ void main() {
       },
     );
   });
+
+  group('native Linux runner single-instance guard', () {
+    test('runner builds flock guard, initializes fd to -1, and gates before register', () {
+      final cmake = File('linux/runner/CMakeLists.txt').readAsStringSync();
+      expect(cmake, contains('"single_instance.cc"'));
+
+      final runner = File('linux/runner/my_application.cc').readAsStringSync();
+      expect(runner, contains('self->single_instance.lock_fd = -1;'));
+      final acquirePos = runner.indexOf('keqdroid::AcquireSingleInstance(');
+      final registerPos = runner.indexOf('g_application_register(');
+      expect(acquirePos, greaterThan(0));
+      expect(registerPos, greaterThan(acquirePos));
+      expect(runner, contains('SingleInstanceRole::kSecondary'));
+      expect(runner, contains('keqdroid::ReleaseSingleInstance(&self->single_instance);'));
+    });
+
+    test('main.dart enables file log before Dart single-instance check and flushes on exit', () {
+      final mainSource = File('lib/main.dart').readAsStringSync();
+      final logPos = mainSource.indexOf('await AppLogger.instance.enableFileLog();');
+      final lockPos = mainSource.indexOf('ensureSingleInstance()');
+      expect(logPos, greaterThan(0));
+      expect(lockPos, greaterThan(logPos));
+      expect(mainSource, contains('await AppLogger.instance.flush();'));
+    });
+
+    test('single_instance.h keeps SingleInstanceLock a C POD safe for GObject zero-init', () {
+      final header = File('linux/runner/single_instance.h').readAsStringSync();
+      expect(header, contains('struct SingleInstanceLock {'));
+      expect(header, isNot(contains('std::string socket_path')));
+      final impl = File('linux/runner/single_instance.cc').readAsStringSync();
+      expect(impl, contains('O_NOFOLLOW | O_CLOEXEC'));
+      expect(impl, contains('flock(lock_fd, LOCK_EX | LOCK_NB)'));
+      expect(impl, contains('AT_SYMLINK_NOFOLLOW'));
+      expect(impl, contains('MSG_NOSIGNAL'));
+    });
+  });
 }

@@ -57,16 +57,17 @@ Future<void> main(List<String> args) async {
       if (Platform.isMacOS) {
         MacosAutostart.captureLaunchArgs(args);
       }
+      // до всего остального: ошибка до runApp (включая замок одного экземпляра) иначе не оставит следа
+      await AppLogger.instance.enableFileLog();
       if (Platform.isLinux) {
         LinuxDeepLinks.captureLaunchLink();
         final primary = await LinuxBackgroundService.instance
             .ensureSingleInstance();
         if (!primary) {
+          await AppLogger.instance.flush();
           exit(0);
         }
       }
-      // до всего остального: ошибка до runApp иначе не оставит следа
-      await AppLogger.instance.enableFileLog();
       KequiLog.onWarn = (msg, {error}) =>
           AppLogger.instance.warn(msg, error: error);
       if (Platform.isWindows) {

@@ -12,6 +12,7 @@ add_executable(${BINARY_NAME}
   "global_hotkeys.cc"
   "portal_request.cc"
   "screen_capture.cc"
+  "single_instance.cc"
   "${FLUTTER_MANAGED_DIR}/generated_plugin_registrant.cc"
 )
 
