@@ -6,6 +6,7 @@ Proxy and VPN client for Android, Android TV, Windows, Linux and macOS, built on
 [![Build](https://img.shields.io/github/actions/workflow/status/Lemonochka/keqdroid/ci.yml?branch=master&label=build)](https://github.com/Lemonochka/keqdroid/actions/workflows/ci.yml)
 [![License](https://img.shields.io/badge/license-AGPL--3.0-blue)](LICENSE)
 [![Telegram](https://img.shields.io/badge/Telegram-chat-26A5E4?logo=telegram&logoColor=white)](https://t.me/keqdroid)
+[![Boosty](https://img.shields.io/badge/Boosty-kequinq-F15F2C)](https://boosty.to/kequinq)
 
 English | [Русский](README.ru.md) | [Türkçe](README.tr.md)
 
