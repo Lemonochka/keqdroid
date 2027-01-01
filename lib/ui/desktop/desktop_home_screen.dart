@@ -332,8 +332,6 @@ class _DesktopHomeScreenState extends ConsumerState<DesktopHomeScreen>
   Future<void> _runLinuxStartupTasks() async {
     if (!Platform.isLinux || _startupTasksDone) return;
     _startupTasksDone = true;
-    final settings = await ref.read(storageProvider).getSettings();
-    await LinuxAutostart.setStartInTray(settings.autostartInTray);
     await LinuxAutostart.refresh();
     await _maybeAutostartConnect();
   }

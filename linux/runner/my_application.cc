@@ -20,7 +20,6 @@ struct _MyApplication {
   char** dart_entrypoint_arguments;
   GtkWindow* window;
   gboolean first_frame_seen;
-  gboolean start_in_tray;
   guint startup_watchdog_id;
   keqdroid::SingleInstanceLock single_instance;
 };
@@ -96,7 +95,7 @@ static void use_software_rendering_without_gl(GtkWindow* window) {
   g_setenv("FLUTTER_LINUX_RENDERER", "software", TRUE);
 }
 
-// файл кладёт LinuxAutostart.setStartInTray: окно решается до первого кадра, а настройки Dart к нему ещё не прочитаны
+// Dart синхронизирует файл с настройками до runApp. При создании окна он ещё может отсутствовать.
 static gboolean starts_in_tray(char** args) {
   if (args == nullptr || !g_strv_contains(args, "--autostart")) return FALSE;
   g_autofree gchar* path = g_build_filename(
@@ -111,7 +110,7 @@ static void first_frame_cb(MyApplication* self, FlView* view) {
     g_source_remove(self->startup_watchdog_id);
     self->startup_watchdog_id = 0;
   }
-  if (self->start_in_tray) return;
+  if (starts_in_tray(self->dart_entrypoint_arguments)) return;
   gtk_widget_show(gtk_widget_get_toplevel(GTK_WIDGET(view)));
 }
 
@@ -209,7 +208,6 @@ static void my_application_activate(GApplication* application) {
   self->window = window;
   g_signal_connect_swapped(window, "destroy", G_CALLBACK(window_destroy_cb),
                            self);
-  self->start_in_tray = starts_in_tray(self->dart_entrypoint_arguments);
   self->startup_watchdog_id =
       g_timeout_add_seconds(kStartupWatchdogSeconds, startup_watchdog_cb, self);
 
