@@ -400,6 +400,12 @@ class LinuxAutostart {
     }
   }
 
+  // До первого кадра GTK и Dart должны увидеть одно и то же состояние.
+  static Future<bool> prepareTrayLaunch(bool enabled) async {
+    await setStartInTray(enabled);
+    return startedInTray();
+  }
+
   static bool startedInTray() {
     try {
       return launchedAtLogin() && _inTrayFile().existsSync();

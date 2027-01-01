@@ -535,6 +535,26 @@ void main() {
       );
     });
 
+    test(
+      'login repairs a missing or stale marker before the first frame',
+      () async {
+        args.add(LinuxAutostart.flag);
+        expect(inTray().existsSync(), isFalse);
+        expect(await LinuxAutostart.prepareTrayLaunch(true), isTrue);
+        expect(inTray().existsSync(), isTrue);
+        expect(await LinuxAutostart.prepareTrayLaunch(false), isFalse);
+        expect(inTray().existsSync(), isFalse);
+      },
+    );
+
+    test(
+      'repairing the marker on manual launch keeps the window visible',
+      () async {
+        expect(await LinuxAutostart.prepareTrayLaunch(true), isFalse);
+        expect(inTray().existsSync(), isTrue);
+      },
+    );
+
     test('only a launch at login starts hidden', () async {
       expect(LinuxAutostart.startedInTray(), isFalse);
 

@@ -144,12 +144,16 @@ class LinuxBackgroundService with WindowListener, TrayListener {
 
   Future<void> initWindowAndTray() async {
     _bindSignalsOnce();
-    if (LinuxAutostart.startedInTray()) uiVisible.value = false;
+    final storage = await StorageService.init();
+    final hidden = await LinuxAutostart.prepareTrayLaunch(
+      storage.getSettingsSync().autostartInTray,
+    );
+    if (hidden) uiVisible.value = false;
     unawaited(LinuxDesktopEntry.sync());
     await windowManager.ensureInitialized();
     windowManager.addListener(this);
     await windowManager.setPreventClose(true);
-    await _restoreWindowBounds();
+    await _restoreWindowBounds(storage);
 
     trayManager.addListener(this);
     try {
@@ -298,9 +302,8 @@ class LinuxBackgroundService with WindowListener, TrayListener {
 
   Timer? _boundsSaveDebounce;
 
-  Future<void> _restoreWindowBounds() async {
+  Future<void> _restoreWindowBounds(StorageService storage) async {
     try {
-      final storage = await StorageService.init();
       final raw = storage.getWindowBoundsJson();
       if (raw == null) return;
       final data = jsonDecode(raw);
