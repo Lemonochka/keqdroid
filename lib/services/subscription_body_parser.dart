@@ -2060,32 +2060,35 @@ abstract final class SubscriptionBodyParser {
 
   // Панель может выдать «Traffic: 10 GB» даже с адресом узла. Одного слова
   // внутри названия («Зарубежный трафик») недостаточно, чтобы скрыть сервер.
-  static final _metadataField = RegExp(
-    r'^(?:(?:трафик|осталось дней|серверов доступно|до|remaining|days left|'
-    r'expires?|traffic)\s*:\s*\d|(?:пользователь|оплата|user)\s*:\s*\S)',
-  );
-
-  // Сообщение об отказе бывает и на домене самой панели с портом 443.
-  static const _trafficNotices = [
-    'traffic limit reached',
-    'quota exceeded',
-    'out of traffic',
-    'no traffic left',
-    'трафик исчерпан',
-    'закончился трафик',
-    'достигнут лимит трафика',
-    'трафик закончился',
-  ];
+  static final _trafficField = RegExp(r'^\s*(?:трафик|traffic)\s*:\s*\d');
 
   static bool _isMetadataRemark(String? name) {
     if (name == null || name.isEmpty) return false;
-    final text = name.trimLeft().toLowerCase();
-    return _metadataField.hasMatch(text) ||
-        text == 'expired' ||
-        text.contains('subscription expired') ||
-        text.contains('account expired') ||
-        text.contains('подписка истекла') ||
-        _trafficNotices.any(text.contains);
+    final n = name.toLowerCase();
+
+    const markers = <String>[
+      'пользователь',
+      'осталось дней',
+      'серверов доступно',
+      'оплата',
+      'лимит трафика',
+      'трафик исчерпан',
+      'закончился трафик',
+      'трафик закончился',
+      'до:',
+      'remaining',
+      'days left',
+      'expire',
+      'expires',
+      'traffic limit reached',
+      'out of traffic',
+      'no traffic left',
+      'user:',
+    ];
+    for (final m in markers) {
+      if (n.contains(m)) return true;
+    }
+    return _trafficField.hasMatch(n);
   }
 
   static bool _isHwidGateConfig(String raw) {
@@ -2145,10 +2148,22 @@ abstract final class SubscriptionBodyParser {
       }
     }
 
-    if (_trafficNotices.any(joined.contains) ||
-        joined.contains('лимит трафика')) {
-      return 'Provider reports traffic limit reached for this subscription. '
-          'Renew your plan or wait until quota resets.';
+    const trafficMarkers = <String>[
+      'traffic limit reached',
+      'quota exceeded',
+      'out of traffic',
+      'no traffic left',
+      'лимит трафика',
+      'трафик исчерпан',
+      'закончился трафик',
+      'достигнут лимит трафика',
+      'трафик закончился',
+    ];
+    for (final marker in trafficMarkers) {
+      if (joined.contains(marker)) {
+        return 'Provider reports traffic limit reached for this subscription. '
+            'Renew your plan or wait until quota resets.';
+      }
     }
 
     const expiredMarkers = <String>[
