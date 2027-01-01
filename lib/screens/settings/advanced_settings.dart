@@ -107,6 +107,7 @@ class _AdvancedSettingsScreen extends ConsumerWidget {
               ),
             ),
             _ShareHwidCard(settingsAsync: settingsAsync),
+            _FilterMetadataServersCard(settingsAsync: settingsAsync),
           ],
         ),
       ],

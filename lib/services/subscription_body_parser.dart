@@ -20,13 +20,22 @@ abstract final class SubscriptionBodyParser {
   // регулярки ссылок и base64 на строке в мегабайты переполняют стек в AOT: 10 МБ падают, 3 МБ проходят
   static const _maxVariantLength = 1024 * 1024;
 
-  static List<String> parseBody(String content) {
+  static List<String> parseBody(
+    String content, {
+    bool filterMetadataNames = true,
+  }) {
     final original = content.trim();
     // вариантов у такого тела нет вовсе: JSON Geodema на 1,09 МБ выпадал целиком, будто ссылок нет
     if (original.length > _maxVariantLength) {
-      final large = _parseLargeStructured(original);
+      final large = _parseLargeStructured(
+        original,
+        filterMetadataNames: filterMetadataNames,
+      );
       if (large.isNotEmpty) return large;
-      final listed = _parseLargeLinkList(original);
+      final listed = _parseLargeLinkList(
+        original,
+        filterMetadataNames: filterMetadataNames,
+      );
       if (listed.isNotEmpty) return listed;
     }
     final candidates = _collectTextVariants(original);
@@ -41,8 +50,18 @@ abstract final class SubscriptionBodyParser {
         ..._extractUriLinks(body),
         ..._extractUriLinks(_htmlUnescape(body)),
         ..._extractUriLinks(_jsUnescape(_htmlUnescape(body))),
-      }.where((c) => !_isMetadataConfig(c)).toList();
-      final customConfigs = _extractCustomConfigs(body);
+      }
+          .where(
+            (c) => !_isMetadataConfig(
+              c,
+              filterMetadataNames: filterMetadataNames,
+            ),
+          )
+          .toList();
+      final customConfigs = _extractCustomConfigs(
+        body,
+        filterMetadataNames: filterMetadataNames,
+      );
       if (extractedLinks.isNotEmpty || customConfigs.isNotEmpty) {
         return [...customConfigs, ...extractedLinks, ...awgConfigs];
       }
@@ -51,6 +70,7 @@ abstract final class SubscriptionBodyParser {
         final fromBody = _extractStructuredOrDecodedConfigs(
           body,
           decodeBase64: awgConfigs.isNotEmpty,
+          filterMetadataNames: filterMetadataNames,
         );
         if (fromBody.isNotEmpty) return [...fromBody, ...awgConfigs];
       }
@@ -60,14 +80,26 @@ abstract final class SubscriptionBodyParser {
       ).map((l) => l.trim()).where((l) => l.isNotEmpty).toList();
       final hasOnlyMetadataLinks =
           lines.isNotEmpty &&
-          lines.every((l) => !_isValidConfig(l) || _isMetadataConfig(l));
+          lines.every(
+            (l) =>
+                !_isValidConfig(l) ||
+                _isMetadataConfig(
+                  l,
+                  filterMetadataNames: filterMetadataNames,
+                ),
+          );
       final hasHwidGateMarkers = lines.any(_isHwidGateConfig);
       final providerGateMessage = _detectProviderGateMessage(lines);
 
       final configs = LineSplitter.split(body)
           .map((l) => l.trim())
           .where(_isValidConfig)
-          .where((c) => !_isMetadataConfig(c))
+          .where(
+            (c) => !_isMetadataConfig(
+              c,
+              filterMetadataNames: filterMetadataNames,
+            ),
+          )
           .toList();
       if (configs.isNotEmpty) return [...configs, ...awgConfigs];
       if (awgConfigs.isNotEmpty) return awgConfigs;
@@ -93,29 +125,46 @@ abstract final class SubscriptionBodyParser {
   }
 
   // порядок как в parseBody, но без регулярок по всему тексту, а YAML только у похожего на Clash
-  static List<String> _parseLargeStructured(String body) {
+  static List<String> _parseLargeStructured(
+    String body, {
+    bool filterMetadataNames = true,
+  }) {
     final (configs: awgConfigs, :remaining) = extractInlineAwgConfigs(body);
     final clean = awgConfigs.isEmpty ? body : remaining.trim();
     if (clean.startsWith('[') || clean.startsWith('{')) {
       final xray = CustomXrayConfig.extractConfigs(
         clean,
-        where: _isUsableParsedXray,
+        where: (c) => _isUsableParsedXray(
+          c,
+          filterMetadataNames: filterMetadataNames,
+        ),
       );
       if (xray.isNotEmpty) return [...xray, ...awgConfigs];
-      final singbox = SingboxOutbounds.translate(
-        clean,
-      ).links.where((c) => !_isMetadataConfig(c)).toList();
+      final singbox = SingboxOutbounds.translate(clean).links
+          .where(
+            (c) => !_isMetadataConfig(
+              c,
+              filterMetadataNames: filterMetadataNames,
+            ),
+          )
+          .toList();
       if (singbox.isNotEmpty) return [...singbox, ...awgConfigs];
     }
     if (!CustomClashConfig.looksLikeClash(clean)) return awgConfigs;
-    final nodes = _extractConfigsFromStructuredContent(clean);
+    final nodes = _extractConfigsFromStructuredContent(
+      clean,
+      filterMetadataNames: filterMetadataNames,
+    );
     if (nodes.isNotEmpty) return [...nodes, ...awgConfigs];
     final clash = _extractClashConfigs(clean);
     return clash.isNotEmpty ? [...clash, ...awgConfigs] : awgConfigs;
   }
 
   // сборники на тысячи ссылок: регулярка идёт по каждой строке отдельно, по всему тексту она роняла стек
-  static List<String> _parseLargeLinkList(String body) {
+  static List<String> _parseLargeLinkList(
+    String body, {
+    bool filterMetadataNames = true,
+  }) {
     var text = body;
     for (
       var i = 0;
@@ -139,7 +188,9 @@ abstract final class SubscriptionBodyParser {
         ..._extractUriLinks(_jsUnescape(_htmlUnescape(line))),
     };
     return [
-      ...links.where((c) => !_isMetadataConfig(c)),
+      ...links.where(
+        (c) => !_isMetadataConfig(c, filterMetadataNames: filterMetadataNames),
+      ),
       ...awgConfigs,
     ];
   }
@@ -176,13 +227,16 @@ abstract final class SubscriptionBodyParser {
     return text.isNotEmpty;
   }
 
-  static List<String> _extractCustomConfigs(String content) {
+  static List<String> _extractCustomConfigs(
+    String content, {
+    bool filterMetadataNames = true,
+  }) {
     var sawWhole = false;
     final whole = CustomXrayConfig.extractConfigs(
       content,
       where: (c) {
         sawWhole = true;
-        return _isUsableParsedXray(c);
+        return _isUsableParsedXray(c, filterMetadataNames: filterMetadataNames);
       },
     );
     if (sawWhole) {
@@ -195,7 +249,11 @@ abstract final class SubscriptionBodyParser {
       if (line.isEmpty || _isValidConfig(line)) continue;
       if (CustomXrayConfig.looksLikeJson(line) || line.startsWith('[')) {
         out.addAll(
-          CustomXrayConfig.extractConfigs(line, where: _isUsableParsedXray),
+          CustomXrayConfig.extractConfigs(
+            line,
+            where: (c) =>
+                _isUsableParsedXray(c, filterMetadataNames: filterMetadataNames),
+          ),
         );
         continue;
       }
@@ -203,7 +261,11 @@ abstract final class SubscriptionBodyParser {
       final decoded = tryDecodeBase64Flexible(line);
       if (decoded == null) continue;
       out.addAll(
-        CustomXrayConfig.extractConfigs(decoded, where: _isUsableParsedXray),
+        CustomXrayConfig.extractConfigs(
+          decoded,
+          where: (c) =>
+              _isUsableParsedXray(c, filterMetadataNames: filterMetadataNames),
+        ),
       );
     }
     return out;
@@ -212,8 +274,12 @@ abstract final class SubscriptionBodyParser {
   static List<String> _extractStructuredOrDecodedConfigs(
     String body, {
     required bool decodeBase64,
+    bool filterMetadataNames = true,
   }) {
-    final direct = _extractStructuredFormats(body);
+    final direct = _extractStructuredFormats(
+      body,
+      filterMetadataNames: filterMetadataNames,
+    );
     if (direct.isNotEmpty || !decodeBase64) return direct;
 
     var current = body;
@@ -227,25 +293,49 @@ abstract final class SubscriptionBodyParser {
         ..._extractUriLinks(text),
         ..._extractUriLinks(_htmlUnescape(text)),
         ..._extractUriLinks(_jsUnescape(_htmlUnescape(text))),
-      }.where((c) => !_isMetadataConfig(c)).toList();
-      final custom = _extractCustomConfigs(text);
+      }
+          .where(
+            (c) => !_isMetadataConfig(
+              c,
+              filterMetadataNames: filterMetadataNames,
+            ),
+          )
+          .toList();
+      final custom = _extractCustomConfigs(
+        text,
+        filterMetadataNames: filterMetadataNames,
+      );
       if (links.isNotEmpty || custom.isNotEmpty) {
         return [...custom, ...links];
       }
-      final structured = _extractStructuredFormats(text);
+      final structured = _extractStructuredFormats(
+        text,
+        filterMetadataNames: filterMetadataNames,
+      );
       if (structured.isNotEmpty) return structured;
       current = text;
     }
     return const [];
   }
 
-  static List<String> _extractStructuredFormats(String body) {
-    final singbox = SingboxOutbounds.translate(
-      body,
-    ).links.where((c) => !_isMetadataConfig(c)).toList();
+  static List<String> _extractStructuredFormats(
+    String body, {
+    bool filterMetadataNames = true,
+  }) {
+    final singbox = SingboxOutbounds.translate(body).links
+        .where(
+          (c) => !_isMetadataConfig(
+            c,
+            filterMetadataNames: filterMetadataNames,
+          ),
+        )
+        .toList();
     if (singbox.isNotEmpty) return singbox;
 
-    final structured = _extractConfigsFromStructuredContent(body);
+    final structured = _extractConfigsFromStructuredContent(
+      body,
+      filterMetadataNames: filterMetadataNames,
+    );
     if (structured.isNotEmpty) return structured;
 
     return _extractClashConfigs(body);
@@ -274,10 +364,13 @@ abstract final class SubscriptionBodyParser {
   }
 
   // без адреса сервера перед нами заглушка панели (истёкшая подписка, непривязанный HWID)
-  static bool _isUsableParsedXray(CustomXrayConfig custom) =>
+  static bool _isUsableParsedXray(
+    CustomXrayConfig custom, {
+    bool filterMetadataNames = true,
+  }) =>
       custom.address.isNotEmpty &&
       !_isNullRouteEndpoint(custom.address, custom.port) &&
-      !_isMetadataRemark(custom.remarks);
+      (!filterMetadataNames || !_isMetadataRemark(custom.remarks));
 
   static final _interfaceHeaderHint = RegExp(
     r'\[interface\]',
@@ -740,14 +833,21 @@ abstract final class SubscriptionBodyParser {
     return null;
   }
 
-  static List<String> _extractConfigsFromStructuredContent(String content) {
+  static List<String> _extractConfigsFromStructuredContent(
+    String content, {
+    bool filterMetadataNames = true,
+  }) {
     final found = <String>{};
 
     final trimmed = content.trimLeft();
     if (trimmed.startsWith('{') || trimmed.startsWith('[')) {
       try {
         final parsed = jsonDecode(content);
-        _walkStructured(parsed, found);
+        _walkStructured(
+          parsed,
+          found,
+          filterMetadataNames: filterMetadataNames,
+        );
       } on Object {
         // не json
       }
@@ -760,6 +860,7 @@ abstract final class SubscriptionBodyParser {
         proxies,
         groups: groups,
         standalone: standalone,
+        filterMetadataNames: filterMetadataNames,
       );
       if (config != null) found.add(config);
     }
@@ -820,10 +921,13 @@ abstract final class SubscriptionBodyParser {
     List<Map<String, dynamic>> all, {
     List<Map<String, dynamic>> groups = const [],
     required bool standalone,
+    bool filterMetadataNames = true,
   }) {
     final uri = _proxyMapToUri(node, encodeAnytlsColon: !standalone);
     if (uri != null) {
-      if (_isMetadataConfig(uri)) return null;
+      if (_isMetadataConfig(uri, filterMetadataNames: filterMetadataNames)) {
+        return null;
+      }
       return _linkKeepsNode(node, uri)
           ? uri
           : _singleNodeClash(node, all, groups) ?? uri;
@@ -834,7 +938,8 @@ abstract final class SubscriptionBodyParser {
     final server = CustomClashConfig.serverOf(node);
     if (server.address.isEmpty ||
         _isNullRouteEndpoint(server.address, server.port) ||
-        _isMetadataRemark(node['name']?.toString())) {
+        (filterMetadataNames &&
+            _isMetadataRemark(node['name']?.toString()))) {
       return null;
     }
     return _singleNodeClash(node, all, groups);
@@ -922,7 +1027,11 @@ abstract final class SubscriptionBodyParser {
   }
 
   // итеративно: рекурсия переполняла стек на глубоких json
-  static void _walkStructured(Object? node, Set<String> found) {
+  static void _walkStructured(
+    Object? node,
+    Set<String> found, {
+    bool filterMetadataNames = true,
+  }) {
     const maxTotalNodes = 5000;
     const maxQueueSize = 200;
     const maxDepth = 8;
@@ -936,12 +1045,22 @@ abstract final class SubscriptionBodyParser {
       if (depth > maxDepth) return;
       if (isDirect) {
         for (final uri in _extractUriLinks(value)) {
-          if (!_isMetadataConfig(uri)) found.add(uri);
+          if (!_isMetadataConfig(
+            uri,
+            filterMetadataNames: filterMetadataNames,
+          )) {
+            found.add(uri);
+          }
         }
       } else if (depth <= 2) {
         for (final v in _collectTextVariants(value)) {
           for (final uri in _extractUriLinks(v)) {
-            if (!_isMetadataConfig(uri)) found.add(uri);
+            if (!_isMetadataConfig(
+              uri,
+              filterMetadataNames: filterMetadataNames,
+            )) {
+              found.add(uri);
+            }
           }
         }
       }
@@ -992,7 +1111,11 @@ abstract final class SubscriptionBodyParser {
         });
 
         final uri = _proxyMapToUri(map, encodeAnytlsColon: true);
-        if (uri != null && !_isMetadataConfig(uri)) {
+        if (uri != null &&
+            !_isMetadataConfig(
+              uri,
+              filterMetadataNames: filterMetadataNames,
+            )) {
           found.add(uri);
         }
 
@@ -1595,7 +1718,10 @@ abstract final class SubscriptionBodyParser {
     return 'none';
   }
 
-  static List<String>? extractConfigsFromHtml(String html) {
+  static List<String>? extractConfigsFromHtml(
+    String html, {
+    bool filterMetadataNames = true,
+  }) {
     final candidates = <String>[];
 
     final blockMatches = RegExp(
@@ -1665,9 +1791,14 @@ abstract final class SubscriptionBodyParser {
         final (configs: awg, :remaining) = extractInlineAwgConfigs(cleaned);
         final scan = awg.isEmpty ? cleaned : remaining.trim();
 
-        final directLinks = _extractUriLinks(
-          scan,
-        ).where((c) => !_isMetadataConfig(c)).toList();
+        final directLinks = _extractUriLinks(scan)
+            .where(
+              (c) => !_isMetadataConfig(
+                c,
+                filterMetadataNames: filterMetadataNames,
+              ),
+            )
+            .toList();
         if (directLinks.isNotEmpty) {
           return [...directLinks, ...awg];
         }
@@ -1675,7 +1806,10 @@ abstract final class SubscriptionBodyParser {
         // без рекурсивного parseBody: в релизе он давал stack overflow
         final configs = scan.isEmpty
             ? const <String>[]
-            : _parseBodyNoRecursion(scan);
+            : _parseBodyNoRecursion(
+                scan,
+                filterMetadataNames: filterMetadataNames,
+              );
         if (configs.isNotEmpty || awg.isNotEmpty) {
           return [...configs, ...awg];
         }
@@ -1684,39 +1818,63 @@ abstract final class SubscriptionBodyParser {
     return null;
   }
 
-  static List<String> _parseBodyNoRecursion(String content) {
+  static List<String> _parseBodyNoRecursion(
+    String content, {
+    bool filterMetadataNames = true,
+  }) {
     final original = content.trim();
 
-    final custom = _extractCustomConfigs(original);
+    final custom = _extractCustomConfigs(
+      original,
+      filterMetadataNames: filterMetadataNames,
+    );
     if (custom.isNotEmpty) return custom;
 
     final singleDecoded = tryDecodeBase64Flexible(original);
     if (singleDecoded != null && singleDecoded.trim().isNotEmpty) {
-      final configs = _extractUrisDirectly(singleDecoded);
+      final configs = _extractUrisDirectly(
+        singleDecoded,
+        filterMetadataNames: filterMetadataNames,
+      );
       if (configs.isNotEmpty) return configs;
-      final customDecoded = _extractCustomConfigs(singleDecoded);
+      final customDecoded = _extractCustomConfigs(
+        singleDecoded,
+        filterMetadataNames: filterMetadataNames,
+      );
       if (customDecoded.isNotEmpty) return customDecoded;
     }
 
     if (singleDecoded != null) {
       final doubleDecoded = tryDecodeBase64Flexible(singleDecoded);
       if (doubleDecoded != null && doubleDecoded.trim().isNotEmpty) {
-        final configs = _extractUrisDirectly(doubleDecoded);
+        final configs = _extractUrisDirectly(
+          doubleDecoded,
+          filterMetadataNames: filterMetadataNames,
+        );
         if (configs.isNotEmpty) return configs;
       }
     }
 
-    final directConfigs = _extractUrisDirectly(original);
+    final directConfigs = _extractUrisDirectly(
+      original,
+      filterMetadataNames: filterMetadataNames,
+    );
     if (directConfigs.isNotEmpty) return directConfigs;
 
     return const [];
   }
 
-  static List<String> _extractUrisDirectly(String text) {
+  static List<String> _extractUrisDirectly(
+    String text, {
+    bool filterMetadataNames = true,
+  }) {
     final lines = LineSplitter.split(text)
         .map((l) => l.trim())
         .where(
-          (l) => l.isNotEmpty && _isValidConfig(l) && !_isMetadataConfig(l),
+          (l) =>
+              l.isNotEmpty &&
+              _isValidConfig(l) &&
+              !_isMetadataConfig(l, filterMetadataNames: filterMetadataNames),
         )
         .toList();
     return lines;
@@ -2049,12 +2207,16 @@ abstract final class SubscriptionBodyParser {
     return null;
   }
 
-  static bool _isMetadataConfig(String raw) {
+  static bool _isMetadataConfig(
+    String raw, {
+    bool filterMetadataNames = true,
+  }) {
     final endpoint = _extractConfigEndpoint(raw);
     if (endpoint != null &&
         _isNullRouteEndpoint(endpoint.host, endpoint.port)) {
       return true;
     }
+    if (!filterMetadataNames) return false;
 
     final name = _extractConfigName(raw);
     return _isMetadataRemark(name);

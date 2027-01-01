@@ -1557,6 +1557,15 @@ class AppLocalizationsEn extends AppLocalizations {
   String get settingsShareHwidOff => 'Not shared';
 
   @override
+  String get settingsFilterMetadataTitle => 'Filter info-only servers';
+
+  @override
+  String get settingsFilterMetadataOn => 'Hide traffic, expiry, and service entries';
+
+  @override
+  String get settingsFilterMetadataOff => 'Keep all servers with a real address';
+
+  @override
   String get settingsConnectionsLogsTitle => 'Connections and logs';
 
   @override

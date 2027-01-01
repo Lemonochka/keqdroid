@@ -139,6 +139,7 @@ part 'settings/routing_route_editor.dart';
 part 'settings/routing_who_picker.dart';
 part 'settings/routing_screen.dart';
 part 'settings/share_hwid.dart';
+part 'settings/filter_metadata_servers.dart';
 part 'settings/theme_customization.dart';
 part 'settings/windows_desktop_settings.dart';
 part 'settings/xray_core_settings.dart';

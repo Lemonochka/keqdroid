@@ -252,6 +252,7 @@ class SettingsBackupService {
     'fakeIp',
     'autoConnectLastServer',
     'shareDeviceHwid',
+    'filterMetadataServers',
     'notifySubscriptionUpdates',
     'pingType',
     'pingTestTarget',

@@ -2867,6 +2867,24 @@ abstract class AppLocalizations {
   /// **'Not shared'**
   String get settingsShareHwidOff;
 
+  /// No description provided for @settingsFilterMetadataTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Filter info-only servers'**
+  String get settingsFilterMetadataTitle;
+
+  /// No description provided for @settingsFilterMetadataOn.
+  ///
+  /// In en, this message translates to:
+  /// **'Hide traffic, expiry, and service entries'**
+  String get settingsFilterMetadataOn;
+
+  /// No description provided for @settingsFilterMetadataOff.
+  ///
+  /// In en, this message translates to:
+  /// **'Keep all servers with a real address'**
+  String get settingsFilterMetadataOff;
+
   /// No description provided for @settingsConnectionsLogsTitle.
   ///
   /// In en, this message translates to:
