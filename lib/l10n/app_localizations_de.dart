@@ -1560,12 +1560,10 @@ class AppLocalizationsDe extends AppLocalizations {
   String get settingsFilterMetadataTitle => 'Info-Einträge filtern';
 
   @override
-  String get settingsFilterMetadataOn =>
-      'Einträge zu Traffic und Ablaufdatum ausblenden';
+  String get settingsFilterMetadataOn => 'Einträge zu Traffic und Ablaufdatum ausblenden';
 
   @override
-  String get settingsFilterMetadataOff =>
-      'Alle Server mit echter Adresse behalten';
+  String get settingsFilterMetadataOff => 'Alle Server mit echter Adresse behalten';
 
   @override
   String get settingsConnectionsLogsTitle => 'Verbindungen und Protokolle';

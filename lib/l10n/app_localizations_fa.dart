@@ -1553,12 +1553,10 @@ class AppLocalizationsFa extends AppLocalizations {
   String get settingsFilterMetadataTitle => 'فیلتر سرورهای اطلاع‌رسانی';
 
   @override
-  String get settingsFilterMetadataOn =>
-      'پنهان کردن موارد ترافیک، انقضا و پشتیبانی';
+  String get settingsFilterMetadataOn => 'پنهان کردن موارد ترافیک، انقضا و پشتیبانی';
 
   @override
-  String get settingsFilterMetadataOff =>
-      'نگه‌داشتن همه سرورها با آدرس واقعی';
+  String get settingsFilterMetadataOff => 'نگه‌داشتن همه سرورها با آدرس واقعی';
 
   @override
   String get settingsConnectionsLogsTitle => 'اتصال‌ها و گزارش‌ها';

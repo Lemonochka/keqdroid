@@ -1576,12 +1576,10 @@ class AppLocalizationsRu extends AppLocalizations {
   String get settingsFilterMetadataTitle => 'Скрывать сервисные строки';
 
   @override
-  String get settingsFilterMetadataOn =>
-      'Фильтровать пункты с трафиком и сроком действия';
+  String get settingsFilterMetadataOn => 'Фильтровать пункты с трафиком и сроком действия';
 
   @override
-  String get settingsFilterMetadataOff =>
-      'Показывать все серверы с рабочим адресом';
+  String get settingsFilterMetadataOff => 'Показывать все серверы с рабочим адресом';
 
   @override
   String get settingsConnectionsLogsTitle => 'Соединения и журналы';

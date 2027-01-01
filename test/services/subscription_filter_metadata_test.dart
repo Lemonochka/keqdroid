@@ -38,7 +38,7 @@ class _StaticAdapter implements HttpClientAdapter {
 void main() {
   const realTrafficNode =
       'vless://11111111-1111-1111-1111-111111111111@198.51.100.10:443'
-      '?security=reality&type=tcp#${'🇷🇺 LTE | ∞ Зарубежный трафик  📱'}';
+      '?security=reality&type=tcp#🇷🇺 LTE | ∞ Зарубежный трафик  📱';
   const nullRouteStub =
       'vless://00000000-0000-0000-0000-000000000000@0.0.0.0:1'
       '?security=none&type=tcp#Info';
@@ -57,34 +57,40 @@ void main() {
     expect(restored.filterMetadataServers, isFalse);
   });
 
-  test('parseBody filters metadata remarks by default but keeps null-route filtering when disabled', () {
-    final payload = [realTrafficNode, nullRouteStub, normalNode].join('\n');
+  test(
+    'parseBody filters metadata remarks by default but keeps null-route filtering when disabled',
+    () {
+      final payload = [realTrafficNode, nullRouteStub, normalNode].join('\n');
 
-    final filtered = SubscriptionBodyParser.parseBody(payload);
-    expect(filtered, [normalNode]);
+      final filtered = SubscriptionBodyParser.parseBody(payload);
+      expect(filtered, [normalNode]);
 
-    final unfiltered = SubscriptionBodyParser.parseBody(
-      payload,
-      filterMetadataNames: false,
-    );
-    expect(unfiltered, [realTrafficNode, normalNode]);
-  });
+      final unfiltered = SubscriptionBodyParser.parseBody(
+        payload,
+        filterMetadataNames: false,
+      );
+      expect(unfiltered, [realTrafficNode, normalNode]);
+    },
+  );
 
-  test('SubscriptionService respects AppSettings.filterMetadataServers', () async {
-    final payload = [realTrafficNode, nullRouteStub, normalNode].join('\n');
-    final storage = _MockStorageService();
+  test(
+    'SubscriptionService respects AppSettings.filterMetadataServers',
+    () async {
+      final payload = [realTrafficNode, nullRouteStub, normalNode].join('\n');
+      final storage = _MockStorageService();
 
-    when(() => storage.getSettings()).thenAnswer(
-      (_) async => const AppSettings(
-        shareDeviceHwid: false,
-        filterMetadataServers: false,
-      ),
-    );
+      when(() => storage.getSettings()).thenAnswer(
+        (_) async => const AppSettings(
+          shareDeviceHwid: false,
+          filterMetadataServers: false,
+        ),
+      );
 
-    final dio = Dio()..httpClientAdapter = _StaticAdapter(payload);
-    final service = SubscriptionService(storage, dio: dio);
-    final result = await service.fetchSubscription('https://example.com/sub');
+      final dio = Dio()..httpClientAdapter = _StaticAdapter(payload);
+      final service = SubscriptionService(storage, dio: dio);
+      final result = await service.fetchRaw('https://example.com/sub');
 
-    expect(result.configs, [realTrafficNode, normalNode]);
-  });
+      expect(result.configs, [realTrafficNode, normalNode]);
+    },
+  );
 }

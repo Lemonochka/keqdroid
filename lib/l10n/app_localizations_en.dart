@@ -1560,8 +1560,7 @@ class AppLocalizationsEn extends AppLocalizations {
   String get settingsFilterMetadataTitle => 'Filter info-only servers';
 
   @override
-  String get settingsFilterMetadataOn =>
-      'Hide traffic, expiry, and service entries';
+  String get settingsFilterMetadataOn => 'Hide traffic, expiry, and service entries';
 
   @override
   String get settingsFilterMetadataOff => 'Keep all servers with a real address';
