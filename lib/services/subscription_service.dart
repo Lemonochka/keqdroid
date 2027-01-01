@@ -1047,7 +1047,9 @@ class SubscriptionService {
     }
 
     // настройку читаем на каждый запрос: в фоновых изолятах значение по умолчанию расходится с переключателем
-    final shareHwid = (await _storage.getSettings()).shareDeviceHwid;
+    final settings = await _storage.getSettings();
+    final shareHwid = settings.shareDeviceHwid;
+    final filterMetadataNames = settings.filterMetadataServers;
     // выключенный тумблер HWID главнее подмены
     final hwid = shareHwid
         ? await _getOrCreateHwid(override: identity.activeHwid)
@@ -1072,6 +1074,7 @@ class SubscriptionService {
         hwidHeaders: hwidHeaders,
         savedUserAgent: userAgent,
         pinnedUserAgent: pinnedUserAgent,
+        filterMetadataNames: filterMetadataNames,
       );
 
       return SubscriptionFetchResult(
@@ -1102,6 +1105,7 @@ class SubscriptionService {
             hwidHeaders: hwidHeaders,
             savedUserAgent: userAgent,
             pinnedUserAgent: pinnedUserAgent,
+            filterMetadataNames: filterMetadataNames,
           );
         }
       }
@@ -1117,6 +1121,7 @@ class SubscriptionService {
     required Map<String, String> hwidHeaders,
     String? savedUserAgent,
     String? pinnedUserAgent,
+    bool filterMetadataNames = true,
   }) async {
     String? usedUserAgent;
     var profile = SubscriptionProfileHeaders.empty;
@@ -1175,6 +1180,7 @@ class SubscriptionService {
             headerProfile: profile,
             needMeta: needMetaInitial,
             includeSkippedSummary: true,
+            filterMetadataNames: filterMetadataNames,
           );
           looksLikeHtml = false;
           usedUserAgent = initialUa;
@@ -1193,6 +1199,7 @@ class SubscriptionService {
           hwidHeaders: hwidHeaders,
           skipUserAgents: {initialUa},
           pinnedUserAgent: pinnedUserAgent,
+          filterMetadataNames: filterMetadataNames,
         );
         if (uaResponse != null) {
           _throwIfRemnawaveHwidHeadersIndicateError(
@@ -1224,7 +1231,10 @@ class SubscriptionService {
         payload = preParsedPayload;
       } else if (looksLikeHtml) {
         var htmlConfigs =
-            SubscriptionBodyParser.extractConfigsFromHtml(effectiveBody) ??
+            SubscriptionBodyParser.extractConfigsFromHtml(
+              effectiveBody,
+              filterMetadataNames: filterMetadataNames,
+            ) ??
             const [];
         if (htmlConfigs.isEmpty) {
           final realPageUrl = response.realUri.toString();
@@ -1234,6 +1244,7 @@ class SubscriptionService {
             userAgent: usedUserAgent ?? initialUa,
             hwidHeaders: hwidHeaders,
             cancelToken: cancelToken,
+            filterMetadataNames: filterMetadataNames,
           );
         }
         if (htmlConfigs.isEmpty) {
@@ -1283,6 +1294,7 @@ class SubscriptionService {
           headerProfile: profile,
           needMeta: needMeta,
           includeSkippedSummary: true,
+          filterMetadataNames: filterMetadataNames,
         );
       }
       if (payload.skippedSummary != null) {
@@ -1323,7 +1335,10 @@ class SubscriptionService {
         _throwIfRemnawaveHwidHeadersIndicateError(errResp.headers, url: url);
       }
       // бывает не-200 (502), а в теле уже валидный payload
-      final parsedFromError = await _tryParseFromErrorResponse(e);
+      final parsedFromError = await _tryParseFromErrorResponse(
+        e,
+        filterMetadataNames: filterMetadataNames,
+      );
       if (parsedFromError != null) {
         return parsedFromError;
       }
@@ -1337,6 +1352,7 @@ class SubscriptionService {
           hwidHeaders: hwidHeaders,
           skipUserAgents: {initialUa},
           pinnedUserAgent: pinnedUserAgent,
+          filterMetadataNames: filterMetadataNames,
         );
         if (parsedWithClientUa != null) {
           return parsedWithClientUa;
@@ -1351,6 +1367,7 @@ class SubscriptionService {
             hwid: hwid,
             hwidHeaders: hwidHeaders,
             pinnedUserAgent: pinnedUserAgent,
+            filterMetadataNames: filterMetadataNames,
           );
           if (parsedViaHttpClient != null) {
             return parsedViaHttpClient;
@@ -1377,6 +1394,7 @@ class SubscriptionService {
           hwidHeaders: hwidHeaders,
           savedUserAgent: savedUserAgent,
           pinnedUserAgent: pinnedUserAgent,
+          filterMetadataNames: filterMetadataNames,
         );
       }
 
@@ -1397,8 +1415,9 @@ class SubscriptionService {
   }
 
   Future<SubscriptionFetchResult?> _tryParseFromErrorResponse(
-    DioException e,
-  ) async {
+    DioException e, {
+    bool filterMetadataNames = true,
+  }) async {
     final response = e.response;
     if (response == null) {
       return null;
@@ -1427,6 +1446,7 @@ class SubscriptionService {
         headerProfile: _parseProfileHeaders(response.headers),
         needMeta: needMeta,
         includeSkippedSummary: false,
+        filterMetadataNames: filterMetadataNames,
       );
       if (payload.configs.isEmpty) {
         return null;
@@ -1473,6 +1493,7 @@ class SubscriptionService {
     required Map<String, String> hwidHeaders,
     Set<String> skipUserAgents = const {},
     String? pinnedUserAgent,
+    bool filterMetadataNames = true,
   }) async {
     final response = await _retryWithSubscriptionUserAgents(
       url,
@@ -1480,6 +1501,7 @@ class SubscriptionService {
       hwidHeaders: hwidHeaders,
       skipUserAgents: skipUserAgents,
       pinnedUserAgent: pinnedUserAgent,
+      filterMetadataNames: filterMetadataNames,
     );
     if (response == null) {
       return null;
@@ -1501,6 +1523,7 @@ class SubscriptionService {
         headerProfile: _parseProfileHeaders(response.headers),
         needMeta: needMeta,
         includeSkippedSummary: false,
+        filterMetadataNames: filterMetadataNames,
       );
     } on FormatException {
       return null;
@@ -1536,7 +1559,11 @@ class SubscriptionService {
     Map<String, String>? hwidHeaders,
     String? pinnedUserAgent,
     Duration requestTimeout = const Duration(seconds: 20),
+    bool? filterMetadataNames,
   }) async {
+    final shouldFilterMetadataNames =
+        filterMetadataNames ??
+        (await _storage.getSettings()).filterMetadataServers;
     final effectiveHwidHeaders =
         hwidHeaders ??
         (hwid == null
@@ -1653,13 +1680,18 @@ class SubscriptionService {
           _ParsedSubscriptionPayload? payload;
           if (looksLikeHtml) {
             var htmlConfigs =
-                SubscriptionBodyParser.extractConfigsFromHtml(body) ?? const [];
+                SubscriptionBodyParser.extractConfigsFromHtml(
+                  body,
+                  filterMetadataNames: shouldFilterMetadataNames,
+                ) ??
+                const [];
             if (htmlConfigs.isEmpty && resp.statusCode < 400) {
               htmlConfigs = await _crawlHtmlForSubscriptionConfigs(
                 html: body,
                 pageUrl: currentUri.toString(),
                 userAgent: pinnedUserAgent ?? browserUserAgent,
                 hwidHeaders: effectiveHwidHeaders,
+                filterMetadataNames: shouldFilterMetadataNames,
               );
             }
             if (htmlConfigs.isNotEmpty) {
@@ -1677,10 +1709,14 @@ class SubscriptionService {
                 headerProfile: headerProfile,
                 needMeta: needMeta,
                 includeSkippedSummary: false,
+                filterMetadataNames: shouldFilterMetadataNames,
               );
             } on FormatException {
               final htmlConfigs =
-                  SubscriptionBodyParser.extractConfigsFromHtml(body) ??
+                  SubscriptionBodyParser.extractConfigsFromHtml(
+                    body,
+                    filterMetadataNames: shouldFilterMetadataNames,
+                  ) ??
                   const [];
               if (htmlConfigs.isEmpty) rethrow;
               payload = await _enrichHtmlPayloadOffThread(
@@ -2191,6 +2227,7 @@ class SubscriptionService {
     required Map<String, String> hwidHeaders,
     Set<String> skipUserAgents = const {},
     String? pinnedUserAgent,
+    bool filterMetadataNames = true,
   }) async {
     if (pinnedUserAgent != null) return null;
     final userAgents = <String>[
@@ -2221,7 +2258,10 @@ class SubscriptionService {
         final type = (resp.headers.value('content-type') ?? '').toLowerCase();
         if (type.contains('text/html')) {
           try {
-            final parsed = await _parseBodyOffThread(body);
+            final parsed = await _parseBodyOffThread(
+              body,
+              filterMetadataNames: filterMetadataNames,
+            );
             if (parsed.isEmpty) continue;
           } on Object {
             continue;
@@ -2705,23 +2745,33 @@ class SubscriptionService {
     );
   }
 
-  static Future<List<String>> _parseBodyOffThread(String content) =>
-      OffUiIsolate.run(
-        SubscriptionBodyParser.parseBody,
-        content,
-        debugName: 'parseSubscriptionBody',
-      );
+  static Future<List<String>> _parseBodyOffThread(
+    String content, {
+    bool filterMetadataNames = true,
+  }) => OffUiIsolate.run(_parseBodySync, (
+    content: content,
+    filterMetadataNames: filterMetadataNames,
+  ), debugName: 'parseSubscriptionBody');
+
+  static List<String> _parseBodySync(
+    ({String content, bool filterMetadataNames}) input,
+  ) => SubscriptionBodyParser.parseBody(
+    input.content,
+    filterMetadataNames: input.filterMetadataNames,
+  );
 
   static Future<_ParsedSubscriptionPayload> _parsePayloadOffThread(
     String body, {
     required SubscriptionProfileHeaders headerProfile,
     required bool needMeta,
     required bool includeSkippedSummary,
+    bool filterMetadataNames = true,
   }) => OffUiIsolate.run(_parsePayloadSync, (
     body: body,
     headerProfile: headerProfile,
     needMeta: needMeta,
     includeSkippedSummary: includeSkippedSummary,
+    filterMetadataNames: filterMetadataNames,
   ), debugName: 'parseSubscriptionPayload');
 
   static Future<_ParsedSubscriptionPayload> _enrichHtmlPayloadOffThread(
@@ -2743,11 +2793,15 @@ class SubscriptionService {
       SubscriptionProfileHeaders headerProfile,
       bool needMeta,
       bool includeSkippedSummary,
+      bool filterMetadataNames,
     })
     input,
   ) {
     final body = input.body;
-    final configs = SubscriptionBodyParser.parseBody(body);
+    final configs = SubscriptionBodyParser.parseBody(
+      body,
+      filterMetadataNames: input.filterMetadataNames,
+    );
     final (:remaining, configs: _) =
         SubscriptionBodyParser.extractInlineAwgConfigs(body);
     final structuredBody = remaining.length == body.length
@@ -2842,6 +2896,7 @@ class SubscriptionService {
     required String userAgent,
     required Map<String, String> hwidHeaders,
     CancelToken? cancelToken,
+    bool filterMetadataNames = true,
   }) async {
     final baseUri = Uri.tryParse(pageUrl);
     final baseHost = _normalizeSafeHost(baseUri?.host ?? '');
@@ -2896,17 +2951,22 @@ class SubscriptionService {
           final looksHtml = _hasHtmlMarkup(body);
           if (!looksHtml) {
             try {
-              final parsed = await _parseBodyOffThread(body);
+              final parsed = await _parseBodyOffThread(
+                body,
+                filterMetadataNames: filterMetadataNames,
+              );
               if (parsed.isNotEmpty) return parsed;
             } on Object {
               final extracted = SubscriptionBodyParser.extractConfigsFromHtml(
                 body,
+                filterMetadataNames: filterMetadataNames,
               );
               if (extracted != null && extracted.isNotEmpty) return extracted;
             }
           } else {
             final extracted = SubscriptionBodyParser.extractConfigsFromHtml(
               body,
+              filterMetadataNames: filterMetadataNames,
             );
             if (extracted != null && extracted.isNotEmpty) return extracted;
             next.addAll(
@@ -3044,11 +3104,14 @@ class SubscriptionService {
     String body,
     SubscriptionProfileHeaders headers,
   ) async {
+    final filterMetadataNames =
+        (await _storage.getSettings()).filterMetadataServers;
     final payload = await _parsePayloadOffThread(
       body,
       headerProfile: headers,
       needMeta: true,
       includeSkippedSummary: true,
+      filterMetadataNames: filterMetadataNames,
     );
     if (payload.skippedSummary != null) {
       AppLogger.instance.warn(

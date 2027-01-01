@@ -1550,6 +1550,15 @@ class AppLocalizationsZh extends AppLocalizations {
   String get settingsShareHwidOff => '不发送';
 
   @override
+  String get settingsFilterMetadataTitle => '过滤信息类节点';
+
+  @override
+  String get settingsFilterMetadataOn => '隐藏流量、到期时间等提示条目';
+
+  @override
+  String get settingsFilterMetadataOff => '保留所有具有真实地址的服务器';
+
+  @override
   String get settingsConnectionsLogsTitle => '连接和日志';
 
   @override

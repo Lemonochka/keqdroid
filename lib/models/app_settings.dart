@@ -52,6 +52,7 @@ class AppSettings {
   final String lanUsername;
   final String lanPassword;
   final bool shareDeviceHwid;
+  final bool filterMetadataServers;
   final XrayCoreSettings xrayCore;
   final TunSettings tun;
   final String connectionMode;
@@ -243,6 +244,7 @@ class AppSettings {
     this.lanUsername = '',
     this.lanPassword = '',
     this.shareDeviceHwid = true,
+    this.filterMetadataServers = true,
     this.xrayCore = const XrayCoreSettings(),
     this.tun = const TunSettings(),
     this.connectionMode = 'proxy',
@@ -327,6 +329,7 @@ class AppSettings {
     'lanUsername': lanUsername,
     'lanPassword': lanPassword,
     'shareDeviceHwid': shareDeviceHwid,
+    'filterMetadataServers': filterMetadataServers,
     'xrayCore': xrayCore.toJson(),
     'tun': tun.toJson(),
     'connectionMode': connectionMode,
@@ -433,6 +436,7 @@ class AppSettings {
       lanUsername: json['lanUsername'] as String? ?? '',
       lanPassword: json['lanPassword'] as String? ?? '',
       shareDeviceHwid: json['shareDeviceHwid'] as bool? ?? true,
+      filterMetadataServers: json['filterMetadataServers'] as bool? ?? true,
       xrayCore: XrayCoreSettings.fromJson(
         json['xrayCore'] as Map<String, dynamic>?,
       ),
@@ -631,6 +635,7 @@ class AppSettings {
     String? lanUsername,
     String? lanPassword,
     bool? shareDeviceHwid,
+    bool? filterMetadataServers,
     XrayCoreSettings? xrayCore,
     TunSettings? tun,
     String? connectionMode,
@@ -724,6 +729,8 @@ class AppSettings {
     lanUsername: lanUsername ?? this.lanUsername,
     lanPassword: lanPassword ?? this.lanPassword,
     shareDeviceHwid: shareDeviceHwid ?? this.shareDeviceHwid,
+    filterMetadataServers:
+        filterMetadataServers ?? this.filterMetadataServers,
     xrayCore: xrayCore ?? this.xrayCore,
     tun: tun ?? this.tun,
     connectionMode: connectionMode ?? this.connectionMode,
@@ -835,6 +842,7 @@ class AppSettings {
           lanUsername == other.lanUsername &&
           lanPassword == other.lanPassword &&
           shareDeviceHwid == other.shareDeviceHwid &&
+          filterMetadataServers == other.filterMetadataServers &&
           xrayCore == other.xrayCore &&
           tun == other.tun &&
           connectionMode == other.connectionMode &&
@@ -922,6 +930,7 @@ class AppSettings {
     lanUsername,
     lanPassword,
     shareDeviceHwid,
+    filterMetadataServers,
     xrayCore,
     tun,
     connectionMode,
