@@ -256,11 +256,9 @@ abstract final class SubscriptionBodyParser {
 
   static bool _isNullRouteEndpoint(String host, int port) {
     final lower = ProxyLink.unbracketHost(host).trim().toLowerCase();
-    return (lower == '0.0.0.0' ||
-            lower == '127.0.0.1' ||
-            lower == '::' ||
-            lower == '::1') &&
-        port <= 1;
+    // Нулевой адрес не задаёт сервер. На loopback может работать локальный прокси.
+    if (lower == '0.0.0.0' || lower == '::') return true;
+    return (lower == '127.0.0.1' || lower == '::1') && port <= 1;
   }
 
   // профиль на proxy-providers без адресов, узлы ядро скачает само
@@ -2060,29 +2058,16 @@ abstract final class SubscriptionBodyParser {
     return _isMetadataRemark(name);
   }
 
-  static bool _isMetadataRemark(String? name) {
-    if (name == null || name.isEmpty) return false;
-    final n = name.toLowerCase();
+  // Панель может выдать «Traffic: 10 GB» даже с адресом узла. Одного слова
+  // внутри названия («Зарубежный трафик») недостаточно, чтобы скрыть сервер.
+  static final _metadataField = RegExp(
+    r'^(?:(?:трафик|осталось дней|серверов доступно|до|remaining|days left|'
+    r'expires?|traffic)\s*:\s*\d|(?:пользователь|оплата|user)\s*:\s*\S)',
+    caseSensitive: false,
+  );
 
-    const markers = <String>[
-      'пользователь',
-      'осталось дней',
-      'серверов доступно',
-      'оплата',
-      'трафик',
-      'до:',
-      'remaining',
-      'days left',
-      'expire',
-      'expires',
-      'traffic',
-      'user:',
-    ];
-    for (final m in markers) {
-      if (n.contains(m)) return true;
-    }
-    return false;
-  }
+  static bool _isMetadataRemark(String? name) =>
+      name != null && _metadataField.hasMatch(name.trimLeft());
 
   static bool _isHwidGateConfig(String raw) {
     final name = _extractConfigName(raw)?.toLowerCase() ?? '';
