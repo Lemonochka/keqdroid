@@ -32,6 +32,36 @@ const _dir = 'test/fixtures/subscription_payloads';
 // Ничего настоящего: URL подписки секретен, и в фикстурах ему не место.
 // Все адреса из TEST-NET-2/3, UUID нулевой, пароли буквально password.
 void main() {
+  group('Служебные строки подписки', () {
+    const name = '🇷🇺 LTE | ∞ Зарубежный трафик  📱';
+    String link(String endpoint, String title) =>
+        'vless://00000000-0000-4000-8000-000000000000@$endpoint'
+        '?type=tcp#${Uri.encodeComponent(title)}';
+
+    test('слова в названии не скрывают узел, заглушки отсеиваются', () {
+      final mobile = link('198.51.100.10:443', name);
+      final local = link('127.0.0.1:1080', 'Traffic relay');
+      final body = [
+        mobile,
+        link('0.0.0.0:443', 'Berlin'),
+        link('[::]:443', 'London'),
+        link('127.0.0.1:1', 'Info'),
+        link('[::1]:1', 'Info'),
+        link('198.51.100.11:443', 'Traffic: 10 GB'),
+        local,
+      ].join('\n');
+      expect(SubscriptionBodyParser.parseBody(body), [mobile, local]);
+    });
+
+    test('Xray с трафиком в названии остаётся в подписке', () {
+      final body = _read(
+        'xray-json-object',
+      ).replaceFirst('Ready Config One', name);
+      final config = SubscriptionBodyParser.parseBody(body).single;
+      expect(jsonDecode(config)['remarks'], name);
+    });
+  });
+
   group('golden: формы payload как есть', () {
     _golden('plain-uri-list');
     _golden('json-proxy-array');
