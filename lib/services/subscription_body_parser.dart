@@ -2063,11 +2063,30 @@ abstract final class SubscriptionBodyParser {
   static final _metadataField = RegExp(
     r'^(?:(?:трафик|осталось дней|серверов доступно|до|remaining|days left|'
     r'expires?|traffic)\s*:\s*\d|(?:пользователь|оплата|user)\s*:\s*\S)',
-    caseSensitive: false,
   );
 
-  static bool _isMetadataRemark(String? name) =>
-      name != null && _metadataField.hasMatch(name.trimLeft());
+  // Сообщение об отказе бывает и на домене самой панели с портом 443.
+  static const _trafficNotices = [
+    'traffic limit reached',
+    'quota exceeded',
+    'out of traffic',
+    'no traffic left',
+    'трафик исчерпан',
+    'закончился трафик',
+    'достигнут лимит трафика',
+    'трафик закончился',
+  ];
+
+  static bool _isMetadataRemark(String? name) {
+    if (name == null || name.isEmpty) return false;
+    final text = name.trimLeft().toLowerCase();
+    return _metadataField.hasMatch(text) ||
+        text == 'expired' ||
+        text.contains('subscription expired') ||
+        text.contains('account expired') ||
+        text.contains('подписка истекла') ||
+        _trafficNotices.any(text.contains);
+  }
 
   static bool _isHwidGateConfig(String raw) {
     final name = _extractConfigName(raw)?.toLowerCase() ?? '';
@@ -2126,22 +2145,10 @@ abstract final class SubscriptionBodyParser {
       }
     }
 
-    const trafficMarkers = <String>[
-      'traffic limit reached',
-      'quota exceeded',
-      'out of traffic',
-      'no traffic left',
-      'лимит трафика',
-      'трафик исчерпан',
-      'закончился трафик',
-      'достигнут лимит трафика',
-      'трафик закончился',
-    ];
-    for (final marker in trafficMarkers) {
-      if (joined.contains(marker)) {
-        return 'Provider reports traffic limit reached for this subscription. '
-            'Renew your plan or wait until quota resets.';
-      }
+    if (_trafficNotices.any(joined.contains) ||
+        joined.contains('лимит трафика')) {
+      return 'Provider reports traffic limit reached for this subscription. '
+          'Renew your plan or wait until quota resets.';
     }
 
     const expiredMarkers = <String>[
