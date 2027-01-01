@@ -318,6 +318,8 @@ APPDIR="$WORK/$APP.AppDir"
 mkdir -p "$APPDIR/usr/lib/$APP"
 cp -a "$PAYLOAD/." "$APPDIR/usr/lib/$APP/"
 write_desktop "$APP" "$APPDIR/$APP.desktop"
+# Shelly reads the release version from the embedded desktop entry.
+printf 'X-AppImage-Version=%s\n' "$VERSION" >> "$APPDIR/$APP.desktop"
 if [ -n "$ICON_SRC" ]; then
   cp "$ICON_SRC" "$APPDIR/$APP.png"
 else
