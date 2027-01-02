@@ -68,6 +68,11 @@ PAYLOAD="$WORK/payload"
 mkdir -p "$PAYLOAD"
 cp -a "$BUNDLE/." "$PAYLOAD/"
 rm -f "$PAYLOAD"/*.dat
+# Local builds use file-based routing. Keep only the two databases installed
+# by CMake; official releases still discard all legacy .dat files.
+if [ ! -f secrets/backup_key.json ]; then
+  cp "$BUNDLE/geoip.dat" "$BUNDLE/geosite.dat" "$PAYLOAD/"
+fi
 rm -rf "$PAYLOAD/data/flutter_assets/assets/bin/windows"
 rm -rf "$PAYLOAD/data/flutter_assets/assets/geo"
 echo "payload size: $(du -sh "$PAYLOAD" | cut -f1)"
