@@ -137,6 +137,15 @@ install(DIRECTORY "${CMAKE_SOURCE_DIR}/../assets/bin/linux/"
     PATTERN "xray"
     PATTERN "mihomo")
 
+# Without the release key the app generates ordinary geoip:/geosite: rules.
+# Xray needs the local databases beside the executable in these builds.
+if(NOT EXISTS "${CMAKE_SOURCE_DIR}/../secrets/backup_key.json")
+  install(FILES
+    "${CMAKE_SOURCE_DIR}/../assets/bin/linux/geoip.dat"
+    "${CMAKE_SOURCE_DIR}/../assets/bin/linux/geosite.dat"
+    DESTINATION "${CMAKE_INSTALL_PREFIX}" COMPONENT Runtime)
+endif()
+
 # Install the AOT library on non-Debug builds only.
 if(NOT CMAKE_BUILD_TYPE MATCHES "Debug")
   install(FILES "${AOT_LIBRARY}" DESTINATION "${INSTALL_BUNDLE_LIB_DIR}"
